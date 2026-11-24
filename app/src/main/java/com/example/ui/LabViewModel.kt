@@ -1,9 +1,14 @@
 package com.example.ui
 
 import android.app.Application
+import android.content.ContentValues
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.widget.Toast
+import androidx.annotation.RequiresApi
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -94,6 +99,13 @@ data class DashboardState(
     val recentEntries: List<PatientEntryWithDetails> = emptyList()
 )
 
+data class SnackbarActionEvent(
+    val message: String,
+    val actionLabel: String? = null,
+    val openUri: Uri? = null,
+    val mimeType: String = "application/pdf"
+)
+
 class LabViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as MedicoApp
     private val repository = app.repository
@@ -102,6 +114,9 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _events = MutableSharedFlow<String>()
     val events: SharedFlow<String> = _events.asSharedFlow()
+
+    private val _actionEvents = MutableSharedFlow<SnackbarActionEvent>()
+    val actionEvents: SharedFlow<SnackbarActionEvent> = _actionEvents.asSharedFlow()
 
     private val _isAppLocked = MutableStateFlow(false)
     val isAppLocked: StateFlow<Boolean> = _isAppLocked.asStateFlow()
@@ -123,8 +138,7 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile
     private var ignoreNextLock: Boolean = false
 
-    private var pendingSavePdfBytes: ByteArray? = null
-    private var pendingSaveCsvBytes: ByteArray? = null
+    private var pendingCommissionReport: DoctorCommissionReport? = null
 
     val preferences: StateFlow<AppPreferences> = settingsStore.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppPreferences())
@@ -694,55 +708,45 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun prepareDoctorCommissionPdfForSave(
-        report: DoctorCommissionReport,
-        onReady: (suggestedFileName: String) -> Unit
-    ) {
-        viewModelScope.launch {
-            _isGeneratingPdf.value = true
-            try {
-                val fileName = withContext(Dispatchers.IO) {
-                    val tempPdf = DoctorStatementPdfGenerator.generateDoctorCommissionPdf(app, report)
-                    val bytes = try {
-                        tempPdf.readBytes()
-                    } finally {
-                        runCatching { tempPdf.delete() }
-                    }
-                    if (bytes.isEmpty()) {
-                        throw IllegalStateException("Generated PDF was empty")
-                    }
-                    pendingSavePdfBytes = bytes
-                    val safeDoc = report.doctor.name.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "Doctor" }.take(20)
-                    "Commission_${safeDoc}_${report.fromDate}_to_${report.toDate}.pdf"
-                }
-                onReady(fileName)
-            } catch (e: Exception) {
-                pendingSavePdfBytes = null
-                val msg = "Save failed: ${e.message ?: "Unable to prepare PDF"}"
-                emitMessage(msg)
-                Toast.makeText(app, msg, Toast.LENGTH_LONG).show()
-            } finally {
-                _isGeneratingPdf.value = false
-            }
-        }
+    fun setPendingCommissionReport(report: DoctorCommissionReport) {
+        pendingCommissionReport = report
     }
 
-    fun writePendingDoctorCommissionPdfToUri(uri: Uri?) {
-        if (uri == null) {
-            pendingSavePdfBytes = null
+    fun consumePendingCommissionReport(): DoctorCommissionReport? =
+        pendingCommissionReport.also { pendingCommissionReport = null }
+
+    fun suggestedDoctorCommissionFileName(
+        report: DoctorCommissionReport,
+        extension: String
+    ): String {
+        val safeDoc = report.doctor.name.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "Doctor" }.take(20)
+        return "Commission_${safeDoc}_${report.fromDate}_to_${report.toDate}.$extension"
+    }
+
+    fun saveDoctorCommissionPdfToUri(uri: Uri?, report: DoctorCommissionReport?) {
+        if (uri == null) return
+        if (report == null) {
+            val msg = "Save failed: No commission report available"
+            emitMessage(msg)
+            Toast.makeText(app, msg, Toast.LENGTH_LONG).show()
             return
         }
         viewModelScope.launch {
             _isGeneratingPdf.value = true
             try {
                 withContext(Dispatchers.IO) {
-                    val bytes = pendingSavePdfBytes
-                        ?: throw IllegalStateException("No PDF bytes available to write")
-                    val stream = app.contentResolver.openOutputStream(uri, "w")
-                        ?: throw IllegalStateException("Cannot open destination file")
-                    stream.use { out ->
-                        out.write(bytes)
-                        out.flush()
+                    val tempPdf = DoctorStatementPdfGenerator.generateDoctorCommissionPdf(app, report)
+                    try {
+                        val stream = app.contentResolver.openOutputStream(uri, "w")
+                            ?: throw IllegalStateException("Cannot open destination file")
+                        stream.use { out ->
+                            tempPdf.inputStream().use { input ->
+                                input.copyTo(out)
+                            }
+                            out.flush()
+                        }
+                    } finally {
+                        runCatching { tempPdf.delete() }
                     }
                 }
                 emitMessage("Saved")
@@ -752,7 +756,48 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
                 emitMessage(msg)
                 Toast.makeText(app, msg, Toast.LENGTH_LONG).show()
             } finally {
-                pendingSavePdfBytes = null
+                _isGeneratingPdf.value = false
+            }
+        }
+    }
+
+    fun saveDoctorCommissionPdfToDownloads(report: DoctorCommissionReport) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            emitMessage("Save failed: MediaStore Downloads requires Android 10+")
+            return
+        }
+        viewModelScope.launch {
+            _isGeneratingPdf.value = true
+            try {
+                val savedUri = withContext(Dispatchers.IO) {
+                    val tempPdf = DoctorStatementPdfGenerator.generateDoctorCommissionPdf(app, report)
+                    val bytes = try {
+                        tempPdf.readBytes()
+                    } finally {
+                        runCatching { tempPdf.delete() }
+                    }
+                    if (bytes.isEmpty()) {
+                        throw IllegalStateException("Generated PDF was empty")
+                    }
+                    saveBytesToDownloadsFolder(
+                        displayName = suggestedDoctorCommissionFileName(report, "pdf"),
+                        mimeType = "application/pdf",
+                        bytes = bytes
+                    )
+                }
+                _actionEvents.emit(
+                    SnackbarActionEvent(
+                        message = "Saved to Downloads/MedicoCommission",
+                        actionLabel = "Open",
+                        openUri = savedUri,
+                        mimeType = "application/pdf"
+                    )
+                )
+            } catch (e: Exception) {
+                val msg = "Save failed: ${e.message ?: "Downloads write error"}"
+                emitMessage(msg)
+                Toast.makeText(app, msg, Toast.LENGTH_LONG).show()
+            } finally {
                 _isGeneratingPdf.value = false
             }
         }
@@ -784,42 +829,19 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun prepareDoctorCommissionCsvForSave(
-        report: DoctorCommissionReport,
-        onReady: (suggestedFileName: String) -> Unit
-    ) {
-        viewModelScope.launch {
-            _isGeneratingCsv.value = true
-            try {
-                val fileName = withContext(Dispatchers.IO) {
-                    val csv = CsvBackupManager.exportDoctorCommissionCsv(report)
-                    pendingSaveCsvBytes = csv.toByteArray(Charsets.UTF_8)
-                    val safeDoc = report.doctor.name.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "Doctor" }.take(20)
-                    "Commission_${safeDoc}_${report.fromDate}_to_${report.toDate}.csv"
-                }
-                onReady(fileName)
-            } catch (e: Exception) {
-                pendingSaveCsvBytes = null
-                val msg = "Save failed: ${e.message ?: "Unable to prepare CSV"}"
-                emitMessage(msg)
-                Toast.makeText(app, msg, Toast.LENGTH_LONG).show()
-            } finally {
-                _isGeneratingCsv.value = false
-            }
-        }
-    }
-
-    fun writePendingDoctorCommissionCsvToUri(uri: Uri?) {
-        if (uri == null) {
-            pendingSaveCsvBytes = null
+    fun saveDoctorCommissionCsvToUri(uri: Uri?, report: DoctorCommissionReport?) {
+        if (uri == null) return
+        if (report == null) {
+            val msg = "Save failed: No commission report available"
+            emitMessage(msg)
+            Toast.makeText(app, msg, Toast.LENGTH_LONG).show()
             return
         }
         viewModelScope.launch {
             _isGeneratingCsv.value = true
             try {
                 withContext(Dispatchers.IO) {
-                    val bytes = pendingSaveCsvBytes
-                        ?: throw IllegalStateException("No CSV bytes available to write")
+                    val bytes = CsvBackupManager.exportDoctorCommissionCsv(report).toByteArray(Charsets.UTF_8)
                     val stream = app.contentResolver.openOutputStream(uri, "w")
                         ?: throw IllegalStateException("Cannot open destination file")
                     stream.use { out ->
@@ -834,9 +856,75 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
                 emitMessage(msg)
                 Toast.makeText(app, msg, Toast.LENGTH_LONG).show()
             } finally {
-                pendingSaveCsvBytes = null
                 _isGeneratingCsv.value = false
             }
+        }
+    }
+
+    fun saveDoctorCommissionCsvToDownloads(report: DoctorCommissionReport) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            emitMessage("Save failed: MediaStore Downloads requires Android 10+")
+            return
+        }
+        viewModelScope.launch {
+            _isGeneratingCsv.value = true
+            try {
+                val savedUri = withContext(Dispatchers.IO) {
+                    val bytes = CsvBackupManager.exportDoctorCommissionCsv(report).toByteArray(Charsets.UTF_8)
+                    saveBytesToDownloadsFolder(
+                        displayName = suggestedDoctorCommissionFileName(report, "csv"),
+                        mimeType = "text/csv",
+                        bytes = bytes
+                    )
+                }
+                _actionEvents.emit(
+                    SnackbarActionEvent(
+                        message = "Saved to Downloads/MedicoCommission",
+                        actionLabel = "Open",
+                        openUri = savedUri,
+                        mimeType = "text/csv"
+                    )
+                )
+            } catch (e: Exception) {
+                val msg = "Save failed: ${e.message ?: "Downloads write error"}"
+                emitMessage(msg)
+                Toast.makeText(app, msg, Toast.LENGTH_LONG).show()
+            } finally {
+                _isGeneratingCsv.value = false
+            }
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun saveBytesToDownloadsFolder(
+        displayName: String,
+        mimeType: String,
+        bytes: ByteArray
+    ): Uri {
+        val resolver = app.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, displayName)
+            put(MediaStore.Downloads.MIME_TYPE, mimeType)
+            put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/MedicoCommission")
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: throw IllegalStateException("Unable to create Downloads entry")
+        try {
+            val stream = resolver.openOutputStream(itemUri, "w")
+                ?: throw IllegalStateException("Cannot open Downloads output stream")
+            stream.use { out ->
+                out.write(bytes)
+                out.flush()
+            }
+            val completed = ContentValues().apply {
+                put(MediaStore.Downloads.IS_PENDING, 0)
+            }
+            resolver.update(itemUri, completed, null, null)
+            return itemUri
+        } catch (e: Exception) {
+            runCatching { resolver.delete(itemUri, null, null) }
+            throw e
         }
     }
 

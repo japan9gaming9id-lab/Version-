@@ -127,6 +127,7 @@
     <string name="patients_count_fmt">%1$d मरीज़</string>
     <string name="download_pdf">फ़ोन में सहेजें</string>
     <string name="download_csv">फ़ोन में सहेजें</string>
+    <string name="save_to_downloads">डाउनलोड में सहेजें</string>
     <string name="share_action">शेयर करें</string>
     <string name="preview_pdf">देखें</string>
     <string name="a4_pdf_label">A4 PDF स्टेटमेंट</string>

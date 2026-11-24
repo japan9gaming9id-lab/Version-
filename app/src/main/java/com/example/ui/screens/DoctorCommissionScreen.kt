@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.DownloadDone
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.PersonSearch
@@ -48,6 +51,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -127,16 +131,24 @@ fun DoctorCommissionScreen(
         }
     }
 
+    val latestReport by rememberUpdatedState(report)
+
     val savePdfLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/pdf")
-    ) { uri ->
-        viewModel.writePendingDoctorCommissionPdfToUri(uri)
+    ) { uri: Uri? ->
+        val pending = viewModel.consumePendingCommissionReport()
+        if (uri != null) {
+            viewModel.saveDoctorCommissionPdfToUri(uri, latestReport ?: pending)
+        }
     }
 
     val saveCsvLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/csv")
-    ) { uri ->
-        viewModel.writePendingDoctorCommissionCsvToUri(uri)
+    ) { uri: Uri? ->
+        val pending = viewModel.consumePendingCommissionReport()
+        if (uri != null) {
+            viewModel.saveDoctorCommissionCsvToUri(uri, latestReport ?: pending)
+        }
     }
 
     Scaffold(
@@ -425,11 +437,12 @@ fun DoctorCommissionScreen(
                             ) {
                                 Button(
                                     onClick = {
-                                        viewModel.prepareDoctorCommissionPdfForSave(report) { fileName ->
-                                            viewModel.markIgnoreNextLock()
-                                            runCatching { savePdfLauncher.launch(fileName) }.onFailure { err ->
-                                                viewModel.emitMessage("Save failed: ${err.message ?: "Unable to open file picker"}")
-                                            }
+                                        val fileName = viewModel.suggestedDoctorCommissionFileName(report, "pdf")
+                                        viewModel.setPendingCommissionReport(report)
+                                        viewModel.markIgnoreNextLock()
+                                        runCatching { savePdfLauncher.launch(fileName) }.onFailure { err ->
+                                            viewModel.consumePendingCommissionReport()
+                                            viewModel.emitMessage("Save failed: ${err.message ?: "Unable to open file picker"}")
                                         }
                                     },
                                     enabled = !isGeneratingPdf,
@@ -476,6 +489,29 @@ fun DoctorCommissionScreen(
                                     }
                                 }
                             }
+                            OutlinedButton(
+                                onClick = {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                        viewModel.saveDoctorCommissionPdfToDownloads(report)
+                                    } else {
+                                        val fileName = viewModel.suggestedDoctorCommissionFileName(report, "pdf")
+                                        viewModel.setPendingCommissionReport(report)
+                                        viewModel.markIgnoreNextLock()
+                                        runCatching { savePdfLauncher.launch(fileName) }.onFailure { err ->
+                                            viewModel.consumePendingCommissionReport()
+                                            viewModel.emitMessage("Save failed: ${err.message ?: "Unable to open file picker"}")
+                                        }
+                                    }
+                                },
+                                enabled = !isGeneratingPdf,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("doctor_commission_save_downloads_pdf_btn")
+                            ) {
+                                Icon(Icons.Outlined.DownloadDone, contentDescription = str(R.string.save_to_downloads), modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(str(R.string.save_to_downloads), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
 
                             HorizontalDivider()
 
@@ -490,11 +526,12 @@ fun DoctorCommissionScreen(
                             ) {
                                 OutlinedButton(
                                     onClick = {
-                                        viewModel.prepareDoctorCommissionCsvForSave(report) { fileName ->
-                                            viewModel.markIgnoreNextLock()
-                                            runCatching { saveCsvLauncher.launch(fileName) }.onFailure { err ->
-                                                viewModel.emitMessage("Save failed: ${err.message ?: "Unable to open file picker"}")
-                                            }
+                                        val fileName = viewModel.suggestedDoctorCommissionFileName(report, "csv")
+                                        viewModel.setPendingCommissionReport(report)
+                                        viewModel.markIgnoreNextLock()
+                                        runCatching { saveCsvLauncher.launch(fileName) }.onFailure { err ->
+                                            viewModel.consumePendingCommissionReport()
+                                            viewModel.emitMessage("Save failed: ${err.message ?: "Unable to open file picker"}")
                                         }
                                     },
                                     enabled = !isGeneratingCsv,
@@ -536,6 +573,29 @@ fun DoctorCommissionScreen(
                                         Text(str(R.string.share_action), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                 }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                        viewModel.saveDoctorCommissionCsvToDownloads(report)
+                                    } else {
+                                        val fileName = viewModel.suggestedDoctorCommissionFileName(report, "csv")
+                                        viewModel.setPendingCommissionReport(report)
+                                        viewModel.markIgnoreNextLock()
+                                        runCatching { saveCsvLauncher.launch(fileName) }.onFailure { err ->
+                                            viewModel.consumePendingCommissionReport()
+                                            viewModel.emitMessage("Save failed: ${err.message ?: "Unable to open file picker"}")
+                                        }
+                                    }
+                                },
+                                enabled = !isGeneratingCsv,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("doctor_commission_save_downloads_csv_btn")
+                            ) {
+                                Icon(Icons.Outlined.DownloadDone, contentDescription = str(R.string.save_to_downloads), modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(str(R.string.save_to_downloads), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }

@@ -197,8 +197,10 @@ class CsvBackupValidationTest {
             dateGroupsChronological = listOf(g1, g2)
         )
         val csv = CsvBackupManager.exportDoctorCommissionCsv(report)
-        assertTrue(csv.contains("Sr. No.,Date,Day Sr.,Patient Name,Tests Performed,Total Price,Total Commission"))
-        assertTrue(csv.contains("1,2026-11-23,#2,Ramesh,CBC"))
+        val lines = csv.lines()
+        val headerIdx = lines.indexOfFirst { it.startsWith("Sr. No.,Date,Day Sr.,") }
+        assertTrue(headerIdx >= 0)
+        assertTrue(lines[headerIdx + 1].startsWith("1,2026-11-23,#2,Ramesh,CBC"))
         assertTrue(csv.contains("2,2026-11-24,#1,Sita,HEAD AP"))
         assertTrue(csv.contains(",SUBTOTAL,"))
         assertTrue(csv.contains(",GRAND TOTAL,"))

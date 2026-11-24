@@ -55,11 +55,6 @@ object DoctorStatementPdfGenerator {
     )
 
     sealed class PdfSectionItem {
-        data class DateHeader(
-            val dateIso: String,
-            val patientCount: Int
-        ) : PdfSectionItem()
-
         data class PatientRow(
             val row: TableRowData,
             val zebra: Boolean
@@ -90,11 +85,6 @@ object DoctorStatementPdfGenerator {
 
     private sealed class MeasuredItem {
         abstract val height: Float
-
-        data class DateHeader(
-            val title: String,
-            override val height: Float = 22f
-        ) : MeasuredItem()
 
         data class PatientRow(
             val data: TableRowData,
@@ -156,7 +146,6 @@ object DoctorStatementPdfGenerator {
         var grandCommission = 0L
 
         dateGroups.sortedBy { it.dateIso }.forEach { group ->
-            out.add(PdfSectionItem.DateHeader(dateIso = group.dateIso, patientCount = group.patientCount))
             group.rows
                 .sortedWith(compareBy<com.example.domain.DoctorCommissionPatientRow> {
                     if (it.runningSerialNo > 0) it.runningSerialNo else it.serialNo
@@ -310,9 +299,6 @@ object DoctorStatementPdfGenerator {
         val measuredItems: List<MeasuredItem> = if (summary.dateGroups != null) {
             buildSectionedItems(summary.dateGroups).map { sectionItem ->
                 when (sectionItem) {
-                    is PdfSectionItem.DateHeader -> MeasuredItem.DateHeader(
-                        title = "${DateUtils.formatDisplayDate(sectionItem.dateIso)} (${sectionItem.dateIso})  •  ${sectionItem.patientCount} Patients"
-                    )
                     is PdfSectionItem.PatientRow -> measureRow(sectionItem.row, sectionItem.zebra)
                     is PdfSectionItem.DateSubtotal -> MeasuredItem.DateSubtotal(
                         label = "Date Subtotal (${sectionItem.patientCount} patients)",
@@ -367,7 +353,6 @@ object DoctorStatementPdfGenerator {
                     } else {
                         pageObj.rows.forEach { item ->
                             when (item) {
-                                is MeasuredItem.DateHeader -> drawDateHeaderRow(canvas, item, y)
                                 is MeasuredItem.PatientRow -> drawMeasuredRow(canvas, item, y)
                                 is MeasuredItem.DateSubtotal -> drawDateSubtotalRow(canvas, item, y)
                                 is MeasuredItem.GrandTotal -> drawGrandTotalRow(canvas, item, y)
@@ -523,22 +508,6 @@ object DoctorStatementPdfGenerator {
             }
             x += colWidths[idx]
         }
-    }
-
-    private fun drawDateHeaderRow(canvas: Canvas, item: MeasuredItem.DateHeader, y: Float) {
-        val bgPaint = Paint().apply { color = Color.parseColor("#EFF6FF") }
-        val linePaint = Paint().apply {
-            color = Color.parseColor("#BFDBFE")
-            strokeWidth = 0.8f
-        }
-        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#0B4F6C")
-            textSize = 8.6f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        }
-        canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + item.height, bgPaint)
-        canvas.drawLine(MARGIN, y + item.height, PAGE_WIDTH - MARGIN, y + item.height, linePaint)
-        canvas.drawText(item.title, MARGIN + 6f, y + 14.5f, textPaint)
     }
 
     private fun drawMeasuredRow(canvas: Canvas, row: MeasuredItem.PatientRow, y: Float) {

@@ -127,6 +127,7 @@
     <string name="patients_count_fmt">%1$d patients</string>
     <string name="download_pdf">Save to phone</string>
     <string name="download_csv">Save to phone</string>
+    <string name="save_to_downloads">Save to Downloads</string>
     <string name="share_action">Share</string>
     <string name="preview_pdf">Preview</string>
     <string name="a4_pdf_label">A4 PDF Statement</string>
