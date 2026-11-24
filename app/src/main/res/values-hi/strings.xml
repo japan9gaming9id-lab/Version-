@@ -27,7 +27,7 @@
     <string name="doctors_pending_balances">डॉक्टरों का बकाया</string>
     <string name="recent_entries">हाल की प्रविष्टियाँ</string>
     <string name="no_data_yet">अभी तक कोई डेटा दर्ज नहीं है</string>
-    <string name="empty_dashboard_tip">डॉक्टर जोड़ें, USG जांच लोड करें और पहली मरीज़ प्रविष्टि बनाएँ।</string>
+    <string name="empty_dashboard_tip">डॉक्टर जोड़ें, USG या पैथोलॉजी जांच लोड करें और पहली मरीज़ प्रविष्टि बनाएँ।</string>
     <string name="total_label">कुल</string>
     <string name="peak_label">शिखर</string>
     <string name="paid_label">भुगतान</string>
@@ -48,7 +48,7 @@
     <string name="self_no_doctor">स्वयं / बिना डॉक्टर (0% कमीशन)</string>
     <string name="tests_performed">की गई जांचें</string>
     <string name="add_test">+ जांच जोड़ें</string>
-    <string name="pick_test">USG जांच चुनें</string>
+    <string name="pick_test">USG / पैथोलॉजी जांच चुनें</string>
     <string name="price_rs">शुल्क (₹)</string>
     <string name="discount_rs">छूट (₹)</string>
     <string name="manual_commission_override">मैनुअल कमीशन ओवरराइड</string>
@@ -66,6 +66,7 @@
     <string name="keep_editing">संपादन जारी रखें</string>
     <string name="month_locked_banner">यह महीना लॉक है। जोड़ने, बदलने या हटाने के लिए माह लॉक से अनलॉक करें।</string>
     <string name="serial_preview">सीरियल #</string>
+    <string name="previous_patients_hint">पिछले मरीज़ (भरने के लिए टैप करें)</string>
 
     <!-- Entries -->
     <string name="entries_title">मरीज़ प्रविष्टियाँ</string>
@@ -101,7 +102,43 @@
     <string name="special_rates">विशेष जांच दरें</string>
     <string name="generate_statement_pdf">कमीशन स्टेटमेंट PDF</string>
     <string name="no_doctors_yet">अभी तक कोई डॉक्टर नहीं जोड़ा गया</string>
-    <string name="search_doctors_hint">डॉक्टर या क्लिनिक खोजें…</string>
+    <string name="search_doctors_hint">डॉक्टर, क्लिनिक या फ़ोन खोजें…</string>
+
+    <!-- Doctor Commission Screen -->
+    <string name="doctor_commission_title">डॉक्टर कमीशन</string>
+    <string name="doctor_commission_sub">दिनांक-वार डॉक्टर स्टेटमेंट, PDF और CSV</string>
+    <string name="select_doctor">डॉक्टर चुनें</string>
+    <string name="tap_to_pick_doctor">डॉक्टर खोजने और चुनने के लिए टैप करें</string>
+    <string name="preset_today">आज</string>
+    <string name="preset_yesterday">कल</string>
+    <string name="preset_this_week">इस सप्ताह</string>
+    <string name="preset_this_month">इस माह</string>
+    <string name="preset_last_month">पिछले माह</string>
+    <string name="preset_custom">कस्टम</string>
+    <string name="from_date">से</string>
+    <string name="to_date">तक</string>
+    <string name="total_patients">मरीज़</string>
+    <string name="total_tests">जांचें</string>
+    <string name="range_paid">भुगतान (अवधि)</string>
+    <string name="range_pending">अवधि बकाया</string>
+    <string name="overall_pending">कुल बकाया</string>
+    <string name="department_split">विभागवार विवरण</string>
+    <string name="date_wise_entries">दिनांक-वार कमीशन</string>
+    <string name="patients_count_fmt">%1$d मरीज़</string>
+    <string name="download_pdf">PDF सहेजें</string>
+    <string name="download_csv">CSV सहेजें</string>
+    <string name="generating_pdf">PDF बन रहा है…</string>
+    <string name="generating_csv">CSV बन रहा है…</string>
+    <string name="no_doctor_selected_title">कमीशन देखने के लिए डॉक्टर चुनें</string>
+    <string name="no_doctor_selected_sub">दिनांक-वार मरीज़ सूची, विभागवार बंटवारा और PDF/CSV निर्यात देखने के लिए किसी डॉक्टर को चुनें।</string>
+
+    <!-- Departments & Pickers -->
+    <string name="dept_all">सभी</string>
+    <string name="dept_usg">USG</string>
+    <string name="dept_pathology">पैथोलॉजी</string>
+    <string name="test_department">विभाग</string>
+    <string name="search_test_hint">जांच या श्रेणी खोजें…</string>
+    <string name="no_result">कोई परिणाम नहीं</string>
 
     <!-- Payments -->
     <string name="payments_title">डॉक्टर भुगतान</string>
@@ -124,11 +161,11 @@
     <!-- More & Sub-screens -->
     <string name="more_title">लैब प्रबंधन</string>
     <string name="tests_catalog">जांच कैटलॉग</string>
-    <string name="tests_catalog_sub">USG जांच शुल्क और कमीशन स्तर</string>
+    <string name="tests_catalog_sub">USG और पैथोलॉजी जांच शुल्क व कमीशन नियम</string>
     <string name="special_rates_title">डॉक्टर + जांच विशेष दरें</string>
     <string name="special_rates_sub">प्रत्येक डॉक्टर के लिए विशेष कमीशन नियम</string>
     <string name="reports_title">रिपोर्ट और PDF</string>
-    <string name="reports_sub">दैनिक, मासिक, डॉक्टर और जांच विश्लेषण</string>
+    <string name="reports_sub">दैनिक, मासिक, विभागवार और डॉक्टर विश्लेषण</string>
     <string name="backup_restore_title">बैकअप और रीस्टोर</string>
     <string name="backup_restore_sub">UTF-8 CSV निर्यात, ऑटो-बैकअप और रीस्टोर</string>
     <string name="month_lock_title">माह लॉक</string>
@@ -142,6 +179,8 @@
 
     <!-- Tests Catalog -->
     <string name="load_standard_usg">मानक USG जांचें लोड करें</string>
+    <string name="load_standard_pathology">मानक पैथोलॉजी जांचें लोड करें</string>
+    <string name="sample_prices_note">डिफ़ॉल्ट शुल्क केवल नमूना हैं — किसी भी जांच को टैप करके शुल्क कभी भी बदलें।</string>
     <string name="add_test_catalog">जांच जोड़ें</string>
     <string name="edit_test_catalog">जांच संपादित करें</string>
     <string name="test_name">जांच का नाम *</string>
@@ -158,8 +197,9 @@
     <string name="close">बंद करें</string>
 
     <!-- Settings -->
-    <string name="normal_level_pct">सामान्य जांच कमीशन (%)</string>
-    <string name="level2_pct">लेवल 2 जांच कमीशन (%)</string>
+    <string name="normal_level_pct">USG सामान्य जांच कमीशन (%)</string>
+    <string name="level2_pct">USG लेवल 2 जांच कमीशन (%)</string>
+    <string name="pathology_pct">पैथोलॉजी कमीशन (%)</string>
     <string name="global_pct">ग्लोबल फ़ॉलबैक कमीशन (%)</string>
     <string name="theme_mode">थीम</string>
     <string name="theme_light">लाइट</string>

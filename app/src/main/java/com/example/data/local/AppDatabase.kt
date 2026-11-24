@@ -6,6 +6,8 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverter
 import androidx.room.TypeConverters
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.data.local.dao.AuditLogDao
 import com.example.data.local.dao.CommissionSettingsDao
 import com.example.data.local.dao.DoctorDao
@@ -31,6 +33,7 @@ import com.example.data.model.CommissionRateType
 import com.example.data.model.CommissionRuleSource
 import com.example.data.model.Gender
 import com.example.data.model.PaymentMethod
+import com.example.data.model.TestDepartment
 import com.example.data.model.TestLevel
 
 class RoomEnumConverters {
@@ -39,6 +42,10 @@ class RoomEnumConverters {
 
     @TypeConverter fun fromTestLevel(value: TestLevel): String = value.name
     @TypeConverter fun toTestLevel(value: String): TestLevel = TestLevel.valueOf(value)
+
+    @TypeConverter fun fromDepartment(value: TestDepartment): String = value.name
+    @TypeConverter fun toDepartment(value: String): TestDepartment =
+        runCatching { TestDepartment.valueOf(value) }.getOrDefault(TestDepartment.USG)
 
     @TypeConverter fun fromGender(value: Gender): String = value.name
     @TypeConverter fun toGender(value: String): Gender = Gender.valueOf(value)
@@ -67,7 +74,7 @@ class RoomEnumConverters {
         AuditLogEntity::class,
         CommissionSettingsEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 @TypeConverters(RoomEnumConverters::class)
@@ -86,6 +93,14 @@ abstract class AppDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tests_catalog ADD COLUMN department TEXT NOT NULL DEFAULT 'USG'")
+                db.execSQL("ALTER TABLE entry_tests ADD COLUMN departmentSnapshot TEXT NOT NULL DEFAULT 'USG'")
+                db.execSQL("ALTER TABLE commission_settings ADD COLUMN pathologyPercentBps INTEGER NOT NULL DEFAULT 5000")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -93,6 +108,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "medico_lab_commission.db"
                 )
+                    .addMigrations(MIGRATION_1_2)
                     .fallbackToDestructiveMigration(false)
                     .build()
                     .also { INSTANCE = it }

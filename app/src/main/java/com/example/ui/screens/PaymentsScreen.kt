@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -20,17 +22,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -58,6 +57,7 @@ import com.example.domain.MoneyUtils
 import com.example.ui.LabViewModel
 import com.example.ui.components.DatePickerField
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.SearchableDoctorPickerDialog
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.MedicoAmberTertiary
 import com.example.ui.theme.MedicoEmerald
@@ -298,9 +298,12 @@ private fun RecordPaymentDialog(
     onDismiss: () -> Unit
 ) {
     var selectedDoctorId by remember { mutableStateOf(initialDoctorId ?: balances.firstOrNull()?.doctor?.id ?: "") }
-    var docMenuExpanded by remember { mutableStateOf(false) }
+    var showDoctorPicker by remember { mutableStateOf(false) }
     val selectedBalance = balances.firstOrNull { it.doctor.id == selectedDoctorId }
     val pendingPaise = selectedBalance?.pendingPaise ?: 0L
+    val pendingByDoctorId = remember(balances) {
+        balances.associate { it.doctor.id to it.pendingPaise }
+    }
 
     var paymentDate by remember { mutableStateOf(DateUtils.todayIso()) }
     var amountText by remember(selectedDoctorId) {
@@ -319,33 +322,24 @@ private fun RecordPaymentDialog(
                 if (!errorMsg.isNullOrBlank()) {
                     Text(errorMsg!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
-                ExposedDropdownMenuBox(
-                    expanded = docMenuExpanded,
-                    onExpandedChange = { docMenuExpanded = it }
-                ) {
+                Box(modifier = Modifier.fillMaxWidth()) {
                     OutlinedTextField(
-                        value = selectedBalance?.doctor?.name ?: "Select Doctor",
+                        value = selectedBalance?.doctor?.name ?: str(R.string.select_doctor),
                         onValueChange = {},
                         readOnly = true,
-                        label = { Text("Doctor") },
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = docMenuExpanded) },
+                        label = { Text(str(R.string.select_doctor)) },
+                        trailingIcon = {
+                            Icon(Icons.Outlined.Search, contentDescription = str(R.string.select_doctor))
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                            .testTag("payment_doctor_picker_field")
                     )
-                    ExposedDropdownMenu(expanded = docMenuExpanded, onDismissRequest = { docMenuExpanded = false }) {
-                        balances.forEach { bal ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text("${bal.doctor.name} (Due ${MoneyUtils.formatPaise(bal.pendingPaise)})")
-                                },
-                                onClick = {
-                                    selectedDoctorId = bal.doctor.id
-                                    docMenuExpanded = false
-                                }
-                            )
-                        }
-                    }
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .clickable { showDoctorPicker = true }
+                    )
                 }
 
                 Text(
@@ -440,4 +434,19 @@ private fun RecordPaymentDialog(
             TextButton(onClick = onDismiss) { Text(str(R.string.cancel)) }
         }
     )
+
+    if (showDoctorPicker) {
+        SearchableDoctorPickerDialog(
+            doctors = balances.map { it.doctor },
+            allowSelf = false,
+            pendingByDoctorId = pendingByDoctorId,
+            onSelectDoctor = { doc ->
+                if (doc != null) {
+                    selectedDoctorId = doc.id
+                }
+                showDoctorPicker = false
+            },
+            onDismiss = { showDoctorPicker = false }
+        )
+    }
 }

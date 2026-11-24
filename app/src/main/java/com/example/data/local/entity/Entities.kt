@@ -11,6 +11,7 @@ import com.example.data.model.CommissionRateType
 import com.example.data.model.CommissionRuleSource
 import com.example.data.model.Gender
 import com.example.data.model.PaymentMethod
+import com.example.data.model.TestDepartment
 import com.example.data.model.TestLevel
 import java.util.UUID
 
@@ -35,6 +36,7 @@ data class TestCatalogEntity(
     val category: String = "Ultrasound",
     val defaultPricePaise: Long,
     val level: TestLevel = TestLevel.NORMAL,
+    val department: TestDepartment = TestDepartment.USG,
     val isActive: Boolean = true,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
@@ -118,6 +120,7 @@ data class EntryTestEntity(
     val testNameSnapshot: String,
     val categorySnapshot: String,
     val levelSnapshot: TestLevel,
+    val departmentSnapshot: TestDepartment = TestDepartment.USG,
     val catalogPricePaise: Long,
     val entryPricePaise: Long,
     val updatedAt: Long = System.currentTimeMillis()
@@ -224,6 +227,7 @@ data class CommissionSettingsEntity(
     val normalPercentBps: Int = 5000, // 50.00%
     val level2PercentBps: Int = 3000, // 30.00%
     val globalPercentBps: Int = 4000, // 40.00%
+    val pathologyPercentBps: Int = 5000, // 50.00%
     val updatedAt: Long = System.currentTimeMillis()
 )
 

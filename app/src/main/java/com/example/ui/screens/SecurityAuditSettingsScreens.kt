@@ -87,6 +87,7 @@ fun SettingsScreen(
 
     var normalPct by remember(commSettings) { mutableStateOf(MoneyUtils.bpsToEditablePercent(commSettings.normalPercentBps)) }
     var level2Pct by remember(commSettings) { mutableStateOf(MoneyUtils.bpsToEditablePercent(commSettings.level2PercentBps)) }
+    var pathologyPct by remember(commSettings) { mutableStateOf(MoneyUtils.bpsToEditablePercent(commSettings.pathologyPercentBps)) }
     var globalPct by remember(commSettings) { mutableStateOf(MoneyUtils.bpsToEditablePercent(commSettings.globalPercentBps)) }
 
     Scaffold(
@@ -134,6 +135,16 @@ fun SettingsScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
+                            value = pathologyPct,
+                            onValueChange = { pathologyPct = it },
+                            label = { Text(str(R.string.pathology_pct)) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_pathology_pct_input")
+                        )
+                        OutlinedTextField(
                             value = globalPct,
                             onValueChange = { globalPct = it },
                             label = { Text(str(R.string.global_pct)) },
@@ -145,8 +156,9 @@ fun SettingsScreen(
                             onClick = {
                                 val n = MoneyUtils.parsePercentToBps(normalPct) ?: 5000
                                 val l2 = MoneyUtils.parsePercentToBps(level2Pct) ?: 3000
+                                val p = MoneyUtils.parsePercentToBps(pathologyPct) ?: 5000
                                 val g = MoneyUtils.parsePercentToBps(globalPct) ?: 4000
-                                viewModel.updateCommissionSettings(n, l2, g)
+                                viewModel.updateCommissionSettings(n, l2, g, p)
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) { Text(str(R.string.save)) }

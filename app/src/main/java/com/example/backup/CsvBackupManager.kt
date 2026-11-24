@@ -18,8 +18,11 @@ import com.example.data.model.CommissionRateType
 import com.example.data.model.CommissionRuleSource
 import com.example.data.model.Gender
 import com.example.data.model.PaymentMethod
+import com.example.data.model.TestDepartment
 import com.example.data.model.TestLevel
 import com.example.data.repository.LabRepository
+import com.example.domain.DoctorCommissionReport
+import com.example.domain.MoneyUtils
 import org.json.JSONObject
 
 class CsvValidationException(message: String) : IllegalArgumentException(message)
@@ -63,6 +66,73 @@ class CsvBackupManager(
 
         fun parseAndValidate(csvContent: String): Pair<BackupPreviewCounts, ParsedBackupPayload> {
             return parseAndValidateInternal(csvContent)
+        }
+
+        fun exportDoctorCommissionCsv(report: DoctorCommissionReport): String {
+            val sb = StringBuilder()
+            sb.append('\uFEFF')
+            sb.appendLine(encodeRow(listOf("MEDICO ULTRASOUND — DOCTOR COMMISSION STATEMENT")))
+            sb.appendLine(encodeRow(listOf("Doctor", report.doctor.name, "Clinic", report.doctor.clinic, "Phone", report.doctor.phone)))
+            sb.appendLine(encodeRow(listOf("Period", "${report.fromDate} to ${report.toDate}", "Department", report.departmentFilter.name)))
+            sb.appendLine(
+                encodeRow(
+                    listOf(
+                        "Total Patients", report.totalPatients.toString(),
+                        "Total Tests", report.totalTests.toString(),
+                        "Total Billed", MoneyUtils.formatPaise(report.totalBilledPaise, false),
+                        "Total Commission", MoneyUtils.formatPaise(report.totalCommissionPaise, false),
+                        "Paid (Range)", MoneyUtils.formatPaise(report.paidInRangePaise, false),
+                        "Pending (Range)", MoneyUtils.formatPaise(report.rangePendingPaise, false),
+                        "Pending (Overall)", MoneyUtils.formatPaise(report.overallPendingPaise, false)
+                    )
+                )
+            )
+            sb.appendLine(
+                encodeRow(
+                    listOf(
+                        "USG Tests", report.departmentSplit.usgTestCount.toString(),
+                        "USG Billed", MoneyUtils.formatPaise(report.departmentSplit.usgBilledPaise, false),
+                        "USG Commission", MoneyUtils.formatPaise(report.departmentSplit.usgCommissionPaise, false),
+                        "Pathology Tests", report.departmentSplit.pathologyTestCount.toString(),
+                        "Pathology Billed", MoneyUtils.formatPaise(report.departmentSplit.pathologyBilledPaise, false),
+                        "Pathology Commission", MoneyUtils.formatPaise(report.departmentSplit.pathologyCommissionPaise, false)
+                    )
+                )
+            )
+            sb.appendLine()
+            sb.appendLine(encodeRow(listOf("Date", "Serial No", "Patient Name", "Departments", "Tests", "Billed (Rs)", "Commission (Rs)")))
+
+            report.dateGroupsChronological.forEach { group ->
+                group.rows.forEach { row ->
+                    sb.appendLine(
+                        encodeRow(
+                            listOf(
+                                row.entryDate,
+                                "#${row.serialNo}",
+                                row.patientName,
+                                row.departments.joinToString("+") { it.name },
+                                row.testsSummary,
+                                MoneyUtils.paiseToEditableRupees(row.billedPaise),
+                                MoneyUtils.paiseToEditableRupees(row.commissionPaise)
+                            )
+                        )
+                    )
+                }
+                sb.appendLine(
+                    encodeRow(
+                        listOf(
+                            group.dateIso,
+                            "SUBTOTAL",
+                            "${group.patientCount} patients",
+                            "${group.testCount} tests",
+                            "Date Subtotal",
+                            MoneyUtils.paiseToEditableRupees(group.totalBilledPaise),
+                            MoneyUtils.paiseToEditableRupees(group.totalCommissionPaise)
+                        )
+                    )
+                )
+            }
+            return sb.toString()
         }
 
         internal fun encodeRow(fields: List<String>): String {
@@ -167,21 +237,26 @@ class CsvBackupManager(
                 }
             }
 
-            fun rowsFor(section: String, expectedCols: Int): List<List<String>> {
-                val all = sections[section] ?: return emptyList()
-                if (all.isEmpty()) return emptyList()
+            fun rowsWithAllowedCols(section: String, vararg allowedCols: Int): Pair<List<String>, List<List<String>>> {
+                val all = sections[section] ?: return emptyList<String>() to emptyList()
+                if (all.isEmpty()) return emptyList<String>() to emptyList()
                 val header = all[0]
-                if (header.size != expectedCols) {
-                    throw CsvValidationException("Section $section header has ${header.size} columns, expected $expectedCols.")
+                if (!allowedCols.contains(header.size)) {
+                    throw CsvValidationException(
+                        "Section $section header has ${header.size} columns, expected ${allowedCols.joinToString(" or ")}."
+                    )
                 }
                 val data = all.drop(1)
                 data.forEachIndexed { idx, row ->
-                    if (row.size != expectedCols) {
-                        throw CsvValidationException("Section $section row ${idx + 1} has ${row.size} columns, expected $expectedCols.")
+                    if (row.size != header.size) {
+                        throw CsvValidationException("Section $section row ${idx + 1} has ${row.size} columns, expected ${header.size}.")
                     }
                 }
-                return data
+                return header to data
             }
+
+            fun rowsFor(section: String, expectedCols: Int): List<List<String>> =
+                rowsWithAllowedCols(section, expectedCols).second
 
             fun parseLong(s: String, field: String): Long =
                 s.toLongOrNull() ?: throw CsvValidationException("Invalid integer '$s' for $field")
@@ -195,15 +270,27 @@ class CsvBackupManager(
                 else -> throw CsvValidationException("Invalid boolean '$s' for $field")
             }
 
-            val settingsRows = rowsFor("SETTINGS", 5)
+            val (settingsHeader, settingsRows) = rowsWithAllowedCols("SETTINGS", 5, 6)
             val settings = settingsRows.firstOrNull()?.let { r ->
-                CommissionSettingsEntity(
-                    id = r[0].ifBlank { "default" },
-                    normalPercentBps = parseInt(r[1], "normalPercentBps"),
-                    level2PercentBps = parseInt(r[2], "level2PercentBps"),
-                    globalPercentBps = parseInt(r[3], "globalPercentBps"),
-                    updatedAt = parseLong(r[4], "settings.updatedAt")
-                )
+                if (settingsHeader.size == 5) {
+                    CommissionSettingsEntity(
+                        id = r[0].ifBlank { "default" },
+                        normalPercentBps = parseInt(r[1], "normalPercentBps"),
+                        level2PercentBps = parseInt(r[2], "level2PercentBps"),
+                        globalPercentBps = parseInt(r[3], "globalPercentBps"),
+                        pathologyPercentBps = 5000,
+                        updatedAt = parseLong(r[4], "settings.updatedAt")
+                    )
+                } else {
+                    CommissionSettingsEntity(
+                        id = r[0].ifBlank { "default" },
+                        normalPercentBps = parseInt(r[1], "normalPercentBps"),
+                        level2PercentBps = parseInt(r[2], "level2PercentBps"),
+                        globalPercentBps = parseInt(r[3], "globalPercentBps"),
+                        pathologyPercentBps = parseInt(r[4], "pathologyPercentBps"),
+                        updatedAt = parseLong(r[5], "settings.updatedAt")
+                    )
+                }
             }
 
             val doctors = rowsFor("DOCTORS", 10).map { r ->
@@ -221,17 +308,33 @@ class CsvBackupManager(
                 )
             }
 
-            val tests = rowsFor("TESTS", 8).map { r ->
-                TestCatalogEntity(
-                    id = r[0].ifBlank { throw CsvValidationException("Test id cannot be blank") },
-                    name = r[1].ifBlank { throw CsvValidationException("Test name cannot be blank") },
-                    category = r[2],
-                    defaultPricePaise = parseLong(r[3], "defaultPricePaise"),
-                    level = parseEnum<TestLevel>(r[4], "test.level"),
-                    isActive = parseBool(r[5], "test.isActive"),
-                    createdAt = parseLong(r[6], "test.createdAt"),
-                    updatedAt = parseLong(r[7], "test.updatedAt")
-                )
+            val (testsHeader, testRows) = rowsWithAllowedCols("TESTS", 8, 9)
+            val tests = testRows.map { r ->
+                if (testsHeader.size == 8) {
+                    TestCatalogEntity(
+                        id = r[0].ifBlank { throw CsvValidationException("Test id cannot be blank") },
+                        name = r[1].ifBlank { throw CsvValidationException("Test name cannot be blank") },
+                        category = r[2],
+                        defaultPricePaise = parseLong(r[3], "defaultPricePaise"),
+                        level = parseEnum<TestLevel>(r[4], "test.level"),
+                        department = TestDepartment.USG,
+                        isActive = parseBool(r[5], "test.isActive"),
+                        createdAt = parseLong(r[6], "test.createdAt"),
+                        updatedAt = parseLong(r[7], "test.updatedAt")
+                    )
+                } else {
+                    TestCatalogEntity(
+                        id = r[0].ifBlank { throw CsvValidationException("Test id cannot be blank") },
+                        name = r[1].ifBlank { throw CsvValidationException("Test name cannot be blank") },
+                        category = r[2],
+                        defaultPricePaise = parseLong(r[3], "defaultPricePaise"),
+                        level = parseEnum<TestLevel>(r[4], "test.level"),
+                        department = parseEnum<TestDepartment>(r[5], "test.department"),
+                        isActive = parseBool(r[6], "test.isActive"),
+                        createdAt = parseLong(r[7], "test.createdAt"),
+                        updatedAt = parseLong(r[8], "test.updatedAt")
+                    )
+                }
             }
 
             val rates = rowsFor("DOCTOR_TEST_RATES", 6).map { r ->
@@ -268,18 +371,35 @@ class CsvBackupManager(
                 )
             }
 
-            val entryTests = rowsFor("ENTRY_TESTS", 9).map { r ->
-                EntryTestEntity(
-                    id = r[0].ifBlank { throw CsvValidationException("EntryTest id cannot be blank") },
-                    entryId = r[1],
-                    testId = r[2].takeIf { it.isNotBlank() },
-                    testNameSnapshot = r[3],
-                    categorySnapshot = r[4],
-                    levelSnapshot = parseEnum<TestLevel>(r[5], "entryTest.levelSnapshot"),
-                    catalogPricePaise = parseLong(r[6], "catalogPricePaise"),
-                    entryPricePaise = parseLong(r[7], "entryPricePaise"),
-                    updatedAt = parseLong(r[8], "entryTest.updatedAt")
-                )
+            val (entryTestsHeader, entryTestsRows) = rowsWithAllowedCols("ENTRY_TESTS", 9, 10)
+            val entryTests = entryTestsRows.map { r ->
+                if (entryTestsHeader.size == 9) {
+                    EntryTestEntity(
+                        id = r[0].ifBlank { throw CsvValidationException("EntryTest id cannot be blank") },
+                        entryId = r[1],
+                        testId = r[2].takeIf { it.isNotBlank() },
+                        testNameSnapshot = r[3],
+                        categorySnapshot = r[4],
+                        levelSnapshot = parseEnum<TestLevel>(r[5], "entryTest.levelSnapshot"),
+                        departmentSnapshot = TestDepartment.USG,
+                        catalogPricePaise = parseLong(r[6], "catalogPricePaise"),
+                        entryPricePaise = parseLong(r[7], "entryPricePaise"),
+                        updatedAt = parseLong(r[8], "entryTest.updatedAt")
+                    )
+                } else {
+                    EntryTestEntity(
+                        id = r[0].ifBlank { throw CsvValidationException("EntryTest id cannot be blank") },
+                        entryId = r[1],
+                        testId = r[2].takeIf { it.isNotBlank() },
+                        testNameSnapshot = r[3],
+                        categorySnapshot = r[4],
+                        levelSnapshot = parseEnum<TestLevel>(r[5], "entryTest.levelSnapshot"),
+                        departmentSnapshot = parseEnum<TestDepartment>(r[6], "entryTest.departmentSnapshot"),
+                        catalogPricePaise = parseLong(r[7], "catalogPricePaise"),
+                        entryPricePaise = parseLong(r[8], "entryPricePaise"),
+                        updatedAt = parseLong(r[9], "entryTest.updatedAt")
+                    )
+                }
             }
 
             val entryCommissions = rowsFor("ENTRY_COMMISSIONS", 10).map { r ->
@@ -398,13 +518,14 @@ class CsvBackupManager(
 
         writeSection(
             name = "SETTINGS",
-            header = listOf("id", "normalPercentBps", "level2PercentBps", "globalPercentBps", "updatedAt"),
+            header = listOf("id", "normalPercentBps", "level2PercentBps", "globalPercentBps", "pathologyPercentBps", "updatedAt"),
             rows = listOf(
                 listOf(
                     settings.id,
                     settings.normalPercentBps.toString(),
                     settings.level2PercentBps.toString(),
                     settings.globalPercentBps.toString(),
+                    settings.pathologyPercentBps.toString(),
                     settings.updatedAt.toString()
                 )
             )
@@ -428,12 +549,12 @@ class CsvBackupManager(
         writeSection(
             name = "TESTS",
             header = listOf(
-                "id", "name", "category", "defaultPricePaise", "level", "isActive", "createdAt", "updatedAt"
+                "id", "name", "category", "defaultPricePaise", "level", "department", "isActive", "createdAt", "updatedAt"
             ),
             rows = tests.map {
                 listOf(
                     it.id, it.name, it.category, it.defaultPricePaise.toString(),
-                    it.level.name, it.isActive.toString(), it.createdAt.toString(), it.updatedAt.toString()
+                    it.level.name, it.department.name, it.isActive.toString(), it.createdAt.toString(), it.updatedAt.toString()
                 )
             }
         )
@@ -474,12 +595,12 @@ class CsvBackupManager(
             name = "ENTRY_TESTS",
             header = listOf(
                 "id", "entryId", "testId", "testNameSnapshot", "categorySnapshot",
-                "levelSnapshot", "catalogPricePaise", "entryPricePaise", "updatedAt"
+                "levelSnapshot", "departmentSnapshot", "catalogPricePaise", "entryPricePaise", "updatedAt"
             ),
             rows = entryTests.map {
                 listOf(
                     it.id, it.entryId, it.testId ?: "", it.testNameSnapshot, it.categorySnapshot,
-                    it.levelSnapshot.name, it.catalogPricePaise.toString(),
+                    it.levelSnapshot.name, it.departmentSnapshot.name, it.catalogPricePaise.toString(),
                     it.entryPricePaise.toString(), it.updatedAt.toString()
                 )
             }
@@ -553,11 +674,9 @@ class CsvBackupManager(
         mode: RestoreMode,
         writeSafetyBackup: suspend (String) -> Unit
     ) {
-        // 1. Always create an automatic timestamped safety backup before mutating the database
         val currentCsv = exportToCsv()
         writeSafetyBackup(currentCsv)
 
-        // 2. Execute restore inside a single atomic Room transaction (automatic rollback on exception)
         db.withTransaction {
             when (mode) {
                 RestoreMode.REPLACE_ALL -> {
@@ -683,5 +802,4 @@ class CsvBackupManager(
             )
         }
     }
-
 }

@@ -1,7 +1,9 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -22,22 +24,20 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MedicalServices
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -53,6 +53,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -60,17 +61,21 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.local.entity.DoctorEntity
-import com.example.data.local.entity.TestCatalogEntity
 import com.example.data.model.CommissionRateType
 import com.example.data.model.Gender
+import com.example.data.model.TestDepartment
 import com.example.data.repository.EntrySaveRequest
 import com.example.data.repository.EntryTestDraft
 import com.example.domain.CommissionEngine
 import com.example.domain.DateUtils
+import com.example.domain.DoctorCommissionCalculator
 import com.example.domain.MoneyUtils
 import com.example.ui.LabViewModel
 import com.example.ui.components.DatePickerField
+import com.example.ui.components.DepartmentBadge
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.SearchableDoctorPickerDialog
+import com.example.ui.components.SearchableTestPickerDialog
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.str
 import java.util.UUID
@@ -110,7 +115,10 @@ fun PatientEntryScreen(
     var isDirty by remember { mutableStateOf(false) }
 
     var showTestPicker by remember { mutableStateOf(false) }
+    var showDoctorPicker by remember { mutableStateOf(false) }
     var showDiscardDialog by remember { mutableStateOf(false) }
+    var nameFocused by remember { mutableStateOf(false) }
+    var suppressSuggestions by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var serialPreview by remember { mutableStateOf(1) }
 
@@ -129,11 +137,13 @@ fun PatientEntryScreen(
                     testId = t.testId,
                     testName = t.testNameSnapshot,
                     category = t.categorySnapshot,
+                    department = t.departmentSnapshot,
                     level = t.levelSnapshot,
                     catalogPricePaise = t.catalogPricePaise,
                     entryPricePaise = t.entryPricePaise
                 )
             }
+            suppressSuggestions = true
             discountText = MoneyUtils.paiseToEditableRupees(e.discountPaise)
             overrideType = e.manualOverrideType
             overrideValueText = when (e.manualOverrideType) {
@@ -186,6 +196,7 @@ fun PatientEntryScreen(
                     tempLineId = it.draftId,
                     testId = it.testId,
                     testName = it.testName,
+                    department = it.department,
                     level = it.level,
                     originalPricePaise = it.entryPricePaise
                 )
@@ -199,6 +210,13 @@ fun PatientEntryScreen(
     }
     val lineResultById = remember(liveCommission) {
         liveCommission.lineResults.associateBy { it.tempLineId }
+    }
+    val patientSuggestions = remember(entries, patientName, nameFocused, suppressSuggestions) {
+        if (!nameFocused || suppressSuggestions || patientName.trim().isEmpty()) {
+            emptyList()
+        } else {
+            DoctorCommissionCalculator.suggestPatients(entries, patientName, limit = 6)
+        }
     }
 
     val handleBack = {
@@ -302,15 +320,86 @@ fun PatientEntryScreen(
             }
 
             item {
-                OutlinedTextField(
-                    value = patientName,
-                    onValueChange = { patientName = it; isDirty = true },
-                    label = { Text(str(R.string.patient_name)) },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("patient_name_input")
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = patientName,
+                        onValueChange = {
+                            patientName = it
+                            suppressSuggestions = false
+                            isDirty = true
+                        },
+                        label = { Text(str(R.string.patient_name)) },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { state -> nameFocused = state.isFocused }
+                            .testTag("patient_name_input")
+                    )
+                    if (patientSuggestions.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            tonalElevation = 3.dp,
+                            shadowElevation = 2.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("patient_suggestions_card")
+                        ) {
+                            Column(modifier = Modifier.padding(8.dp)) {
+                                Text(
+                                    text = str(R.string.previous_patients_hint),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                                )
+                                patientSuggestions.forEachIndexed { idx, sug ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                patientName = sug.patientName
+                                                patientAge = sug.patientAge?.toString() ?: ""
+                                                patientGender = sug.patientGender
+                                                patientMobile = sug.patientMobile
+                                                suppressSuggestions = true
+                                                isDirty = true
+                                            }
+                                            .padding(horizontal = 6.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.History,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = sug.patientName,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            val meta = listOfNotNull(
+                                                sug.patientAge?.let { "$it yrs" },
+                                                sug.patientGender.name,
+                                                sug.patientMobile.ifBlank { null }
+                                            ).joinToString(" • ")
+                                            Text(
+                                                text = meta,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    if (idx < patientSuggestions.lastIndex) {
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             item {
@@ -361,55 +450,27 @@ fun PatientEntryScreen(
                 }
             }
 
-            // Referring Doctor Picker (Active only + Self / No Doctor)
+            // Searchable Referring Doctor Picker (Active only + Self / No Doctor pinned at top)
             item {
-                var expanded by remember { mutableStateOf(false) }
                 val displayDoc = selectedDoctor?.name ?: str(R.string.self_no_doctor)
-                ExposedDropdownMenuBox(
-                    expanded = expanded,
-                    onExpandedChange = { expanded = it }
-                ) {
+                Box(modifier = Modifier.fillMaxWidth()) {
                     OutlinedTextField(
                         value = displayDoc,
                         onValueChange = {},
                         readOnly = true,
                         label = { Text(str(R.string.referring_doctor)) },
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+                        trailingIcon = {
+                            Icon(Icons.Outlined.Search, contentDescription = str(R.string.select_doctor))
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
                             .testTag("doctor_picker_field")
                     )
-                    ExposedDropdownMenu(
-                        expanded = expanded,
-                        onDismissRequest = { expanded = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text(str(R.string.self_no_doctor), fontWeight = FontWeight.SemiBold) },
-                            onClick = {
-                                selectedDoctorId = null
-                                isDirty = true
-                                expanded = false
-                            }
-                        )
-                        activeDoctors.forEach { doc ->
-                            DropdownMenuItem(
-                                text = {
-                                    Column {
-                                        Text(doc.name, fontWeight = FontWeight.Medium)
-                                        if (doc.clinic.isNotBlank()) {
-                                            Text(doc.clinic, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                    }
-                                },
-                                onClick = {
-                                    selectedDoctorId = doc.id
-                                    isDirty = true
-                                    expanded = false
-                                }
-                            )
-                        }
-                    }
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .clickable { showDoctorPicker = true }
+                    )
                 }
             }
 
@@ -461,9 +522,27 @@ fun PatientEntryScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(line.testName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = line.testName,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        DepartmentBadge(department = line.department)
+                                    }
+                                    val sub = buildString {
+                                        append(line.category)
+                                        if (line.department == TestDepartment.USG) {
+                                            append(" • ${line.level.name}")
+                                        }
+                                        append(" • Catalog: ${MoneyUtils.formatPaise(line.catalogPricePaise)}")
+                                    }
                                     Text(
-                                        text = "${line.category} • ${line.level.name} • Catalog: ${MoneyUtils.formatPaise(line.catalogPricePaise)}",
+                                        text = sub,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -602,7 +681,7 @@ fun PatientEntryScreen(
                     onClick = {
                         when {
                             patientName.isBlank() -> errorMessage = "Please enter patient name."
-                            selectedTests.isEmpty() -> errorMessage = "Please add at least one USG test."
+                            selectedTests.isEmpty() -> errorMessage = "Please add at least one test."
                             isMonthLocked -> errorMessage = "Month is locked."
                             else -> {
                                 errorMessage = null
@@ -644,16 +723,31 @@ fun PatientEntryScreen(
         }
     }
 
+    if (showDoctorPicker) {
+        SearchableDoctorPickerDialog(
+            doctors = activeDoctors,
+            allowSelf = true,
+            onSelectDoctor = { doc ->
+                selectedDoctorId = doc?.id
+                isDirty = true
+                showDoctorPicker = false
+            },
+            onDismiss = { showDoctorPicker = false }
+        )
+    }
+
     if (showTestPicker) {
-        TestPickerDialog(
+        SearchableTestPickerDialog(
             tests = activeTests,
-            onLoadPresets = { viewModel.loadStandardUsgTests() },
+            onLoadUsgPresets = { viewModel.loadStandardUsgTests() },
+            onLoadPathologyPresets = { viewModel.loadStandardPathologyTests() },
             onSelect = { catalog ->
                 selectedTests = selectedTests + EntryTestDraft(
                     draftId = UUID.randomUUID().toString(),
                     testId = catalog.id,
                     testName = catalog.name,
                     category = catalog.category,
+                    department = catalog.department,
                     level = catalog.level,
                     catalogPricePaise = catalog.defaultPricePaise,
                     entryPricePaise = catalog.defaultPricePaise
@@ -703,87 +797,4 @@ private fun SummaryLine(label: String, value: String, bold: Boolean = false, hig
             color = if (highlight) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
         )
     }
-}
-
-@Composable
-private fun TestPickerDialog(
-    tests: List<TestCatalogEntity>,
-    onLoadPresets: () -> Unit,
-    onSelect: (TestCatalogEntity) -> Unit,
-    onDismiss: () -> Unit
-) {
-    var query by remember { mutableStateOf("") }
-    val filtered = remember(tests, query) {
-        if (query.isBlank()) tests
-        else tests.filter {
-            it.name.contains(query, ignoreCase = true) ||
-                it.category.contains(query, ignoreCase = true)
-        }
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(str(R.string.pick_test)) },
-        text = {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text("Search USG test…") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                if (tests.isEmpty()) {
-                    Text(
-                        text = "No tests in catalog yet.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Button(onClick = onLoadPresets) {
-                        Text(str(R.string.load_standard_usg))
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(280.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        items(filtered, key = { it.id }) { test ->
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                onClick = { onSelect(test) },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(test.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                                        Text(
-                                            "${test.category} • ${test.level.name}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    Text(
-                                        MoneyUtils.formatPaise(test.defaultPricePaise),
-                                        fontFamily = JetBrainsMono,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text(str(R.string.close)) }
-        }
-    )
 }

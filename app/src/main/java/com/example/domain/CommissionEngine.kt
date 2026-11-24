@@ -5,6 +5,7 @@ import com.example.data.local.entity.DoctorEntity
 import com.example.data.local.entity.DoctorTestRateEntity
 import com.example.data.model.CommissionRateType
 import com.example.data.model.CommissionRuleSource
+import com.example.data.model.TestDepartment
 import com.example.data.model.TestLevel
 import kotlin.math.min
 
@@ -18,7 +19,7 @@ import kotlin.math.min
  * 1. Manual override on entry (PERCENT or FIXED)
  * 2. Doctor + Test special rate (PERCENT or FIXED)
  * 3. Doctor default (PERCENT or FIXED)
- * 4. Test level (Normal -> normalPercentBps, Level 2 -> level2PercentBps)
+ * 4. Test level / Department % (USG Normal -> normalPercentBps, USG Level 2 -> level2PercentBps, Pathology -> pathologyPercentBps)
  * 5. Global % (globalPercentBps)
  *
  * Self / No Doctor (doctor == null) always produces 0 commission.
@@ -32,7 +33,8 @@ object CommissionEngine {
         val testId: String?,
         val testName: String,
         val level: TestLevel,
-        val originalPricePaise: Long
+        val originalPricePaise: Long,
+        val department: TestDepartment = TestDepartment.USG
     )
 
     data class TestLineCommissionResult(
@@ -167,18 +169,21 @@ object CommissionEngine {
                         rateValue = doctor.defaultCommissionValue
                     )
                 }
-                // Priority 4: Test Level (Normal / Level 2)
+                // Priority 4: Department / Test Level %
                 else -> {
-                    val levelBps = when (line.level) {
-                        TestLevel.NORMAL -> settings.normalPercentBps
-                        TestLevel.LEVEL_2 -> settings.level2PercentBps
+                    val deptOrLevelBps = when (line.department) {
+                        TestDepartment.PATHOLOGY -> settings.pathologyPercentBps
+                        TestDepartment.USG -> when (line.level) {
+                            TestLevel.NORMAL -> settings.normalPercentBps
+                            TestLevel.LEVEL_2 -> settings.level2PercentBps
+                        }
                     }
-                    if (levelBps > 0) {
+                    if (deptOrLevelBps > 0) {
                         computeLineFromRule(
                             line = line,
                             sourceRule = CommissionRuleSource.TEST_LEVEL,
                             rateType = CommissionRateType.PERCENT,
-                            rateValue = levelBps.toLong()
+                            rateValue = deptOrLevelBps.toLong()
                         )
                     } else {
                         // Priority 5: Global fallback %

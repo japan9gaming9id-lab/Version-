@@ -11,6 +11,17 @@ enum class TestLevel {
     LEVEL_2
 }
 
+enum class TestDepartment {
+    USG,
+    PATHOLOGY
+}
+
+enum class DepartmentFilter {
+    ALL,
+    USG,
+    PATHOLOGY
+}
+
 enum class Gender {
     MALE,
     FEMALE,

@@ -41,11 +41,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.local.entity.PatientEntryWithDetails
+import com.example.data.model.DepartmentFilter
+import com.example.data.model.TestDepartment
 import com.example.domain.DateUtils
+import com.example.domain.DoctorCommissionCalculator
 import com.example.domain.MoneyUtils
 import com.example.pdf.ReportPdfGenerator
 import com.example.ui.LabViewModel
 import com.example.ui.components.DatePickerField
+import com.example.ui.components.DepartmentSplitCard
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.PdfPreviewDialog
 import com.example.ui.theme.JetBrainsMono
@@ -63,6 +68,34 @@ enum class ReportType(val label: String) {
     PENDING("Pending Due")
 }
 
+private data class DeptFilteredAmounts(
+    val item: PatientEntryWithDetails,
+    val billedPaise: Long,
+    val commissionPaise: Long
+)
+
+private fun applyDeptFilter(
+    entries: List<PatientEntryWithDetails>,
+    filter: DepartmentFilter
+): List<DeptFilteredAmounts> {
+    if (filter == DepartmentFilter.ALL) {
+        return entries.map { DeptFilteredAmounts(it, it.entry.finalCollectedPaise, it.entry.totalCommissionPaise) }
+    }
+    val target = if (filter == DepartmentFilter.USG) TestDepartment.USG else TestDepartment.PATHOLOGY
+    return entries.mapNotNull { item ->
+        val matching = item.tests.filter { it.departmentSnapshot == target }
+        if (matching.isEmpty()) null
+        else {
+            val commMap = item.commissions.associateBy { it.entryTestId }
+            DeptFilteredAmounts(
+                item = item,
+                billedPaise = matching.sumOf { it.entryPricePaise },
+                commissionPaise = matching.sumOf { commMap[it.id]?.commissionPaise ?: 0L }
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ReportsScreen(
@@ -78,99 +111,138 @@ fun ReportsScreen(
     val doctorById = remember(doctors) { doctors.associateBy { it.id } }
 
     var reportType by remember { mutableStateOf(ReportType.DAILY) }
+    var departmentFilter by remember { mutableStateOf(DepartmentFilter.ALL) }
     var selectedDate by remember { mutableStateOf(DateUtils.todayIso()) }
     var selectedMonth by remember { mutableStateOf(DateUtils.currentMonthKey()) }
     var fromDate by remember { mutableStateOf(LocalDate.now().withDayOfMonth(1).toString()) }
     var toDate by remember { mutableStateOf(DateUtils.todayIso()) }
     var previewFile by remember { mutableStateOf<File?>(null) }
 
-    val reportData = remember(reportType, entries, payments, balances, selectedDate, selectedMonth, fromDate, toDate) {
+    val showDeptControls = reportType in setOf(
+        ReportType.DAILY,
+        ReportType.MONTHLY,
+        ReportType.CUSTOM,
+        ReportType.DOCTOR_WISE,
+        ReportType.TEST_WISE
+    )
+
+    val departmentSplit = remember(reportType, entries, selectedDate, selectedMonth, fromDate, toDate) {
+        val baseEntries = when (reportType) {
+            ReportType.DAILY -> entries.filter { it.entry.entryDate == selectedDate }
+            ReportType.MONTHLY -> entries.filter { DateUtils.monthKeyOf(it.entry.entryDate) == selectedMonth }
+            ReportType.CUSTOM, ReportType.DOCTOR_WISE, ReportType.TEST_WISE ->
+                entries.filter { it.entry.entryDate in fromDate..toDate }
+            ReportType.PAYMENTS, ReportType.PENDING -> emptyList()
+        }
+        DoctorCommissionCalculator.computeDepartmentSplit(baseEntries)
+    }
+
+    val deptSuffix = when (departmentFilter) {
+        DepartmentFilter.ALL -> "All Depts"
+        DepartmentFilter.USG -> "USG Only"
+        DepartmentFilter.PATHOLOGY -> "Pathology Only"
+    }
+
+    val reportData = remember(
+        reportType,
+        departmentFilter,
+        entries,
+        payments,
+        balances,
+        selectedDate,
+        selectedMonth,
+        fromDate,
+        toDate
+    ) {
         when (reportType) {
             ReportType.DAILY -> {
-                val filtered = entries.filter { it.entry.entryDate == selectedDate }
+                val filtered = applyDeptFilter(entries.filter { it.entry.entryDate == selectedDate }, departmentFilter)
                 ReportPdfGenerator.ReportPdfSpec(
                     title = "DAILY REPORT",
-                    subtitle = "Date: $selectedDate",
+                    subtitle = "Date: $selectedDate • $deptSuffix",
                     summaryPairs = listOf(
                         "Entries" to filtered.size.toString(),
-                        "Collected" to MoneyUtils.formatPaise(filtered.sumOf { it.entry.finalCollectedPaise }),
-                        "Commission" to MoneyUtils.formatPaise(filtered.sumOf { it.entry.totalCommissionPaise })
+                        "Collected" to MoneyUtils.formatPaise(filtered.sumOf { it.billedPaise }),
+                        "Commission" to MoneyUtils.formatPaise(filtered.sumOf { it.commissionPaise })
                     ),
                     columns = listOf("Serial", "Patient", "Doctor", "Collected", "Commission"),
                     rows = filtered.map {
                         listOf(
-                            "#${it.entry.serialNo}",
-                            it.entry.patientName,
-                            it.entry.doctorNameSnapshot,
-                            MoneyUtils.formatPaise(it.entry.finalCollectedPaise),
-                            MoneyUtils.formatPaise(it.entry.totalCommissionPaise)
+                            "#${it.item.entry.serialNo}",
+                            it.item.entry.patientName,
+                            it.item.entry.doctorNameSnapshot,
+                            MoneyUtils.formatPaise(it.billedPaise),
+                            MoneyUtils.formatPaise(it.commissionPaise)
                         )
                     }
                 )
             }
             ReportType.MONTHLY -> {
-                val filtered = entries.filter { DateUtils.monthKeyOf(it.entry.entryDate) == selectedMonth }
+                val filtered = applyDeptFilter(
+                    entries.filter { DateUtils.monthKeyOf(it.entry.entryDate) == selectedMonth },
+                    departmentFilter
+                )
                 ReportPdfGenerator.ReportPdfSpec(
                     title = "MONTHLY REPORT",
-                    subtitle = "Month: $selectedMonth",
+                    subtitle = "Month: $selectedMonth • $deptSuffix",
                     summaryPairs = listOf(
                         "Entries" to filtered.size.toString(),
-                        "Collected" to MoneyUtils.formatPaise(filtered.sumOf { it.entry.finalCollectedPaise }),
-                        "Commission" to MoneyUtils.formatPaise(filtered.sumOf { it.entry.totalCommissionPaise })
+                        "Collected" to MoneyUtils.formatPaise(filtered.sumOf { it.billedPaise }),
+                        "Commission" to MoneyUtils.formatPaise(filtered.sumOf { it.commissionPaise })
                     ),
                     columns = listOf("Date", "Serial", "Patient", "Doctor", "Commission"),
                     rows = filtered.map {
                         listOf(
-                            it.entry.entryDate,
-                            "#${it.entry.serialNo}",
-                            it.entry.patientName,
-                            it.entry.doctorNameSnapshot,
-                            MoneyUtils.formatPaise(it.entry.totalCommissionPaise)
+                            it.item.entry.entryDate,
+                            "#${it.item.entry.serialNo}",
+                            it.item.entry.patientName,
+                            it.item.entry.doctorNameSnapshot,
+                            MoneyUtils.formatPaise(it.commissionPaise)
                         )
                     }
                 )
             }
             ReportType.CUSTOM -> {
-                val filtered = entries.filter { it.entry.entryDate in fromDate..toDate }
+                val filtered = applyDeptFilter(entries.filter { it.entry.entryDate in fromDate..toDate }, departmentFilter)
                 ReportPdfGenerator.ReportPdfSpec(
                     title = "CUSTOM RANGE REPORT",
-                    subtitle = "$fromDate to $toDate",
+                    subtitle = "$fromDate to $toDate • $deptSuffix",
                     summaryPairs = listOf(
                         "Entries" to filtered.size.toString(),
-                        "Collected" to MoneyUtils.formatPaise(filtered.sumOf { it.entry.finalCollectedPaise }),
-                        "Commission" to MoneyUtils.formatPaise(filtered.sumOf { it.entry.totalCommissionPaise })
+                        "Collected" to MoneyUtils.formatPaise(filtered.sumOf { it.billedPaise }),
+                        "Commission" to MoneyUtils.formatPaise(filtered.sumOf { it.commissionPaise })
                     ),
                     columns = listOf("Date", "Serial", "Patient", "Collected", "Commission"),
                     rows = filtered.map {
                         listOf(
-                            it.entry.entryDate,
-                            "#${it.entry.serialNo}",
-                            it.entry.patientName,
-                            MoneyUtils.formatPaise(it.entry.finalCollectedPaise),
-                            MoneyUtils.formatPaise(it.entry.totalCommissionPaise)
+                            it.item.entry.entryDate,
+                            "#${it.item.entry.serialNo}",
+                            it.item.entry.patientName,
+                            MoneyUtils.formatPaise(it.billedPaise),
+                            MoneyUtils.formatPaise(it.commissionPaise)
                         )
                     }
                 )
             }
             ReportType.DOCTOR_WISE -> {
-                val filteredEntries = entries.filter { it.entry.entryDate in fromDate..toDate }
-                val grouped = filteredEntries.groupBy { it.entry.doctorNameSnapshot }
+                val filteredEntries = applyDeptFilter(entries.filter { it.entry.entryDate in fromDate..toDate }, departmentFilter)
+                val grouped = filteredEntries.groupBy { it.item.entry.doctorNameSnapshot }
                 ReportPdfGenerator.ReportPdfSpec(
                     title = "DOCTOR-WISE REPORT",
-                    subtitle = "$fromDate to $toDate",
+                    subtitle = "$fromDate to $toDate • $deptSuffix",
                     summaryPairs = listOf(
                         "Doctors" to grouped.size.toString(),
-                        "Collected" to MoneyUtils.formatPaise(filteredEntries.sumOf { it.entry.finalCollectedPaise }),
-                        "Commission" to MoneyUtils.formatPaise(filteredEntries.sumOf { it.entry.totalCommissionPaise })
+                        "Collected" to MoneyUtils.formatPaise(filteredEntries.sumOf { it.billedPaise }),
+                        "Commission" to MoneyUtils.formatPaise(filteredEntries.sumOf { it.commissionPaise })
                     ),
                     columns = listOf("Doctor", "Entries", "Billed", "Commission"),
-                    rows = grouped.entries.sortedByDescending { it.value.sumOf { e -> e.entry.totalCommissionPaise } }
+                    rows = grouped.entries.sortedByDescending { it.value.sumOf { e -> e.commissionPaise } }
                         .map { (docName, list) ->
                             listOf(
                                 docName,
                                 list.size.toString(),
-                                MoneyUtils.formatPaise(list.sumOf { it.entry.finalCollectedPaise }),
-                                MoneyUtils.formatPaise(list.sumOf { it.entry.totalCommissionPaise })
+                                MoneyUtils.formatPaise(list.sumOf { it.billedPaise }),
+                                MoneyUtils.formatPaise(list.sumOf { it.commissionPaise })
                             )
                         }
                 )
@@ -179,21 +251,30 @@ fun ReportsScreen(
                 val filteredEntries = entries.filter { it.entry.entryDate in fromDate..toDate }
                 val allLines = filteredEntries.flatMap { e ->
                     val commMap = e.commissions.associateBy { it.entryTestId }
-                    e.tests.map { t -> t to (commMap[t.id]?.commissionPaise ?: 0L) }
+                    e.tests
+                        .filter { t ->
+                            when (departmentFilter) {
+                                DepartmentFilter.ALL -> true
+                                DepartmentFilter.USG -> t.departmentSnapshot == TestDepartment.USG
+                                DepartmentFilter.PATHOLOGY -> t.departmentSnapshot == TestDepartment.PATHOLOGY
+                            }
+                        }
+                        .map { t -> t to (commMap[t.id]?.commissionPaise ?: 0L) }
                 }
-                val grouped = allLines.groupBy { it.first.testNameSnapshot }
+                val grouped = allLines.groupBy { it.first.testNameSnapshot to it.first.departmentSnapshot }
                 ReportPdfGenerator.ReportPdfSpec(
                     title = "TEST-WISE REPORT",
-                    subtitle = "$fromDate to $toDate",
+                    subtitle = "$fromDate to $toDate • $deptSuffix",
                     summaryPairs = listOf(
                         "Tests Performed" to allLines.size.toString(),
                         "Original Billed" to MoneyUtils.formatPaise(allLines.sumOf { it.first.entryPricePaise }),
                         "Commission" to MoneyUtils.formatPaise(allLines.sumOf { it.second })
                     ),
-                    columns = listOf("Test Name", "Count", "Billed", "Commission"),
-                    rows = grouped.entries.sortedByDescending { it.value.size }.map { (tName, list) ->
+                    columns = listOf("Test Name", "Dept", "Count", "Billed", "Commission"),
+                    rows = grouped.entries.sortedByDescending { it.value.size }.map { (key, list) ->
                         listOf(
-                            tName,
+                            key.first,
+                            if (key.second == TestDepartment.USG) "USG" else "Pathology",
                             list.size.toString(),
                             MoneyUtils.formatPaise(list.sumOf { it.first.entryPricePaise }),
                             MoneyUtils.formatPaise(list.sumOf { it.second })
@@ -257,142 +338,173 @@ fun ReportsScreen(
             )
         }
     ) { innerPadding ->
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
+                .padding(innerPadding),
+            contentPadding = PaddingValues(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ReportType.entries.forEach { rt ->
-                    FilterChip(
-                        selected = reportType == rt,
-                        onClick = { reportType = rt },
-                        label = { Text(rt.label) }
-                    )
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ReportType.entries.forEach { rt ->
+                        FilterChip(
+                            selected = reportType == rt,
+                            onClick = { reportType = rt },
+                            label = { Text(rt.label) }
+                        )
+                    }
                 }
             }
 
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                when (reportType) {
-                    ReportType.DAILY -> {
-                        DatePickerField(label = "Date", dateIso = selectedDate, onDateSelected = { selectedDate = it })
-                    }
-                    ReportType.MONTHLY -> {
-                        val months = viewModel.recentMonthKeys()
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            months.forEach { mk ->
-                                FilterChip(
-                                    selected = selectedMonth == mk,
-                                    onClick = { selectedMonth = mk },
-                                    label = { Text(mk) }
-                                )
-                            }
-                        }
-                    }
-                    ReportType.CUSTOM, ReportType.DOCTOR_WISE, ReportType.TEST_WISE, ReportType.PAYMENTS -> {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            DatePickerField("From", fromDate, { fromDate = it }, Modifier.weight(1f))
-                            DatePickerField("To", toDate, { toDate = it }, Modifier.weight(1f))
-                        }
-                    }
-                    ReportType.PENDING -> Unit
-                }
-
-                // Live Totals Strip
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    reportData.summaryPairs.forEach { (k, v) ->
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Column(modifier = Modifier.padding(10.dp)) {
-                                Text(k, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(v, style = MaterialTheme.typography.titleSmall, fontFamily = JetBrainsMono, fontWeight = FontWeight.Bold)
-                            }
+            if (showDeptControls) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            DepartmentFilter.ALL to str(R.string.dept_all),
+                            DepartmentFilter.USG to str(R.string.dept_usg),
+                            DepartmentFilter.PATHOLOGY to str(R.string.dept_pathology)
+                        ).forEach { (df, label) ->
+                            FilterChip(
+                                selected = departmentFilter == df,
+                                onClick = { departmentFilter = df },
+                                label = { Text(label) }
+                            )
                         }
                     }
                 }
+            }
 
-                Button(
-                    onClick = {
-                        viewModel.generateGenericReportPdf(reportData) { file -> previewFile = file }
-                    },
-                    enabled = !isGeneratingPdf,
-                    modifier = Modifier.fillMaxWidth()
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (isGeneratingPdf) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Generating PDF…")
-                    } else {
-                        Icon(Icons.Outlined.PictureAsPdf, contentDescription = str(R.string.generate_share_pdf))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(str(R.string.generate_share_pdf))
+                    when (reportType) {
+                        ReportType.DAILY -> {
+                            DatePickerField(label = "Date", dateIso = selectedDate, onDateSelected = { selectedDate = it })
+                        }
+                        ReportType.MONTHLY -> {
+                            val months = viewModel.recentMonthKeys()
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                months.forEach { mk ->
+                                    FilterChip(
+                                        selected = selectedMonth == mk,
+                                        onClick = { selectedMonth = mk },
+                                        label = { Text(mk) }
+                                    )
+                                }
+                            }
+                        }
+                        ReportType.CUSTOM, ReportType.DOCTOR_WISE, ReportType.TEST_WISE, ReportType.PAYMENTS -> {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                DatePickerField("From", fromDate, { fromDate = it }, Modifier.weight(1f))
+                                DatePickerField("To", toDate, { toDate = it }, Modifier.weight(1f))
+                            }
+                        }
+                        ReportType.PENDING -> Unit
+                    }
+
+                    // Live Totals Strip
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        reportData.summaryPairs.forEach { (k, v) ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Text(k, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(v, style = MaterialTheme.typography.titleSmall, fontFamily = JetBrainsMono, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+
+                    if (showDeptControls) {
+                        DepartmentSplitCard(split = departmentSplit)
+                    }
+
+                    Button(
+                        onClick = {
+                            viewModel.generateGenericReportPdf(reportData) { file -> previewFile = file }
+                        },
+                        enabled = !isGeneratingPdf,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (isGeneratingPdf) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(str(R.string.generating_pdf))
+                        } else {
+                            Icon(Icons.Outlined.PictureAsPdf, contentDescription = str(R.string.generate_share_pdf))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(str(R.string.generate_share_pdf))
+                        }
                     }
                 }
             }
 
             if (reportData.rows.isEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(20.dp),
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    EmptyStateCard(icon = Icons.Outlined.Assessment, title = str(R.string.no_data_yet))
+                item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        EmptyStateCard(icon = Icons.Outlined.Assessment, title = str(R.string.no_data_yet))
+                    }
                 }
             } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(reportData.rows) { row ->
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            tonalElevation = 1.dp,
-                            modifier = Modifier.fillMaxWidth()
+                items(reportData.rows) { row ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 1.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = row.dropLast(1).joinToString(" • "),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = row.last(),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontFamily = JetBrainsMono,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
+                            Text(
+                                text = row.dropLast(1).joinToString(" • "),
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = row.last(),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = JetBrainsMono,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }

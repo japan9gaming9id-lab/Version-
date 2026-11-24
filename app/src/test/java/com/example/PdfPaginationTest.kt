@@ -91,4 +91,43 @@ class PdfPaginationTest {
         assertEquals("₹2,200", rows[0].priceCol)
         assertEquals("₹900", rows[0].commissionCol)
     }
+
+    @Test
+    fun `buildSectionedItems adds date headers patient rows and date subtotals and paginates`() {
+        val groups = (1..3).map { d ->
+            val dateIso = "2026-11-0$d"
+            com.example.domain.DoctorCommissionDateGroup(
+                dateIso = dateIso,
+                patientCount = 2,
+                testCount = 2,
+                totalBilledPaise = 2000_00L,
+                totalCommissionPaise = 1000_00L,
+                rows = (1..2).map { s ->
+                    com.example.domain.DoctorCommissionPatientRow(
+                        entryId = "${d}_$s",
+                        entryDate = dateIso,
+                        serialNo = s,
+                        patientName = "Patient $d-$s",
+                        testsSummary = "USG Abdomen, CBC",
+                        testCount = 2,
+                        departments = setOf(com.example.data.model.TestDepartment.USG),
+                        billedPaise = 1000_00L,
+                        commissionPaise = 500_00L
+                    )
+                }
+            )
+        }
+        val items = DoctorStatementPdfGenerator.buildSectionedItems(groups)
+        // Each of 3 days emits: 1 DateHeader + 2 PatientRow + 1 DateSubtotal = 4 items => 12 items total
+        assertEquals(12, items.size)
+        assertTrue(items[0] is DoctorStatementPdfGenerator.PdfSectionItem.DateHeader)
+        assertTrue(items[1] is DoctorStatementPdfGenerator.PdfSectionItem.PatientRow)
+        assertTrue(items[2] is DoctorStatementPdfGenerator.PdfSectionItem.PatientRow)
+        assertTrue(items[3] is DoctorStatementPdfGenerator.PdfSectionItem.DateSubtotal)
+
+        val pages = DoctorStatementPdfGenerator.paginateByHeight(items, heightOf = { 70f })
+        assertEquals(2, pages.size)
+        assertEquals("Page 1 of 2", pages[0].pageFooterLabel())
+        assertEquals("Page 2 of 2", pages[1].pageFooterLabel())
+    }
 }

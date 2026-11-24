@@ -53,6 +53,7 @@ import com.example.ui.screens.AppLockSettingsScreen
 import com.example.ui.screens.AuditLogScreen
 import com.example.ui.screens.BackupRestoreScreen
 import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.DoctorCommissionScreen
 import com.example.ui.screens.DoctorDetailScreen
 import com.example.ui.screens.DoctorsScreen
 import com.example.ui.screens.EntriesScreen
@@ -212,6 +213,7 @@ fun MedicoRootApp(viewModel: LabViewModel) {
                                         DashboardScreen(
                                             state = dashboardState,
                                             onNewEntry = { navController.navigate(AppRoutes.PATIENT_ENTRY_NEW) },
+                                            onOpenDoctorCommission = { navController.navigate(MoreRoutes.DOCTOR_COMMISSION) },
                                             onOpenBackup = { navController.navigate(MoreRoutes.BACKUP_RESTORE) },
                                             onOpenDoctorDetail = { docId -> navController.navigate("doctor_detail/$docId") },
                                             onOpenEntries = { navigateTab(AppRoutes.TAB_ENTRIES) }
@@ -227,7 +229,8 @@ fun MedicoRootApp(viewModel: LabViewModel) {
                                     composable(AppRoutes.TAB_DOCTORS) {
                                         DoctorsScreen(
                                             viewModel = viewModel,
-                                            onOpenDoctorDetail = { docId -> navController.navigate("doctor_detail/$docId") }
+                                            onOpenDoctorDetail = { docId -> navController.navigate("doctor_detail/$docId") },
+                                            onOpenDoctorCommission = { navController.navigate(MoreRoutes.DOCTOR_COMMISSION) }
                                         )
                                     }
                                     composable(AppRoutes.TAB_PAYMENTS) {
@@ -272,6 +275,9 @@ fun MedicoRootApp(viewModel: LabViewModel) {
                                         )
                                     }
 
+                                    composable(MoreRoutes.DOCTOR_COMMISSION) {
+                                        DoctorCommissionScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                                    }
                                     composable(MoreRoutes.TESTS_CATALOG) {
                                         TestsCatalogScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
                                     }

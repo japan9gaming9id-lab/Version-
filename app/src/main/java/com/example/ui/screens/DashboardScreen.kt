@@ -69,6 +69,7 @@ import com.example.ui.theme.str
 fun DashboardScreen(
     state: DashboardState,
     onNewEntry: () -> Unit,
+    onOpenDoctorCommission: () -> Unit,
     onOpenBackup: () -> Unit,
     onOpenDoctorDetail: (String) -> Unit,
     onOpenEntries: () -> Unit,
@@ -160,21 +161,50 @@ fun DashboardScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Spacer(modifier = Modifier.height(16.dp))
-                        Button(
-                            onClick = onNewEntry,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color.White,
-                                contentColor = Color(0xFF0B4F6C)
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.testTag("dashboard_new_entry_btn")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(Icons.Filled.Add, contentDescription = str(R.string.new_entry))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = str(R.string.new_entry).removePrefix("+ "),
-                                fontWeight = FontWeight.Bold
-                            )
+                            Button(
+                                onClick = onNewEntry,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color.White,
+                                    contentColor = Color(0xFF0B4F6C)
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("dashboard_new_entry_btn")
+                            ) {
+                                Icon(Icons.Filled.Add, contentDescription = str(R.string.new_entry))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = str(R.string.new_entry).removePrefix("+ "),
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Button(
+                                onClick = onOpenDoctorCommission,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF0E7C7B),
+                                    contentColor = Color.White
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("dashboard_doctor_commission_btn")
+                            ) {
+                                Icon(Icons.AutoMirrored.Outlined.ReceiptLong, contentDescription = str(R.string.doctor_commission_title))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = str(R.string.doctor_commission_title),
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }

@@ -27,7 +27,7 @@
     <string name="doctors_pending_balances">Doctors\' Pending Balances</string>
     <string name="recent_entries">Recent Entries</string>
     <string name="no_data_yet">No data recorded yet</string>
-    <string name="empty_dashboard_tip">Add doctors, load USG tests, and create your first patient entry.</string>
+    <string name="empty_dashboard_tip">Add doctors, load USG or Pathology tests, and create your first patient entry.</string>
     <string name="total_label">Total</string>
     <string name="peak_label">Peak</string>
     <string name="paid_label">Paid</string>
@@ -48,7 +48,7 @@
     <string name="self_no_doctor">Self / No Doctor (0% Commission)</string>
     <string name="tests_performed">Tests Performed</string>
     <string name="add_test">+ Add Test</string>
-    <string name="pick_test">Select USG Test</string>
+    <string name="pick_test">Select USG / Pathology Test</string>
     <string name="price_rs">Price (₹)</string>
     <string name="discount_rs">Discount (₹)</string>
     <string name="manual_commission_override">Manual Commission Override</string>
@@ -66,6 +66,7 @@
     <string name="keep_editing">Keep Editing</string>
     <string name="month_locked_banner">This month is locked. Unlock it in Month Lock to add, edit, or delete.</string>
     <string name="serial_preview">Serial #</string>
+    <string name="previous_patients_hint">Matching previous patients (tap to autofill)</string>
 
     <!-- Entries -->
     <string name="entries_title">Patient Entries</string>
@@ -101,7 +102,43 @@
     <string name="special_rates">Special Test Rates</string>
     <string name="generate_statement_pdf">Commission Statement PDF</string>
     <string name="no_doctors_yet">No doctors added yet</string>
-    <string name="search_doctors_hint">Search doctor or clinic…</string>
+    <string name="search_doctors_hint">Search doctor, clinic, or phone…</string>
+
+    <!-- Doctor Commission Screen -->
+    <string name="doctor_commission_title">Doctor Commission</string>
+    <string name="doctor_commission_sub">Date-wise doctor statement, PDF &amp; CSV</string>
+    <string name="select_doctor">Select Doctor</string>
+    <string name="tap_to_pick_doctor">Tap to search &amp; pick a doctor</string>
+    <string name="preset_today">Today</string>
+    <string name="preset_yesterday">Yesterday</string>
+    <string name="preset_this_week">This Week</string>
+    <string name="preset_this_month">This Month</string>
+    <string name="preset_last_month">Last Month</string>
+    <string name="preset_custom">Custom</string>
+    <string name="from_date">From</string>
+    <string name="to_date">To</string>
+    <string name="total_patients">Patients</string>
+    <string name="total_tests">Tests</string>
+    <string name="range_paid">Paid (Range)</string>
+    <string name="range_pending">Range Pending</string>
+    <string name="overall_pending">Overall Pending</string>
+    <string name="department_split">Department Split</string>
+    <string name="date_wise_entries">Date-wise Commission</string>
+    <string name="patients_count_fmt">%1$d patients</string>
+    <string name="download_pdf">Save PDF</string>
+    <string name="download_csv">Save CSV</string>
+    <string name="generating_pdf">Generating PDF…</string>
+    <string name="generating_csv">Generating CSV…</string>
+    <string name="no_doctor_selected_title">Pick a Doctor to View Commission</string>
+    <string name="no_doctor_selected_sub">Select any doctor to view date-wise patient rows, department split, and export PDF or CSV.</string>
+
+    <!-- Departments & Pickers -->
+    <string name="dept_all">All</string>
+    <string name="dept_usg">USG</string>
+    <string name="dept_pathology">Pathology</string>
+    <string name="test_department">Department</string>
+    <string name="search_test_hint">Search test or category…</string>
+    <string name="no_result">No result</string>
 
     <!-- Payments -->
     <string name="payments_title">Doctor Payments</string>
@@ -124,11 +161,11 @@
     <!-- More & Sub-screens -->
     <string name="more_title">Lab Management</string>
     <string name="tests_catalog">Tests Catalog</string>
-    <string name="tests_catalog_sub">USG test prices &amp; commission levels</string>
+    <string name="tests_catalog_sub">USG &amp; Pathology test prices &amp; commission rules</string>
     <string name="special_rates_title">Doctor + Test Special Rates</string>
     <string name="special_rates_sub">Custom per-doctor test commission rules</string>
     <string name="reports_title">Reports &amp; PDF</string>
-    <string name="reports_sub">Daily, monthly, doctor &amp; test analytics</string>
+    <string name="reports_sub">Daily, monthly, department &amp; doctor analytics</string>
     <string name="backup_restore_title">Backup &amp; Restore</string>
     <string name="backup_restore_sub">UTF-8 CSV export, auto-backup &amp; restore</string>
     <string name="month_lock_title">Month Lock</string>
@@ -142,6 +179,8 @@
 
     <!-- Tests Catalog -->
     <string name="load_standard_usg">Load Standard USG Tests</string>
+    <string name="load_standard_pathology">Load Standard Pathology Tests</string>
+    <string name="sample_prices_note">Default prices are sample prices — tap any test to edit its price anytime.</string>
     <string name="add_test_catalog">Add Test</string>
     <string name="edit_test_catalog">Edit Test</string>
     <string name="test_name">Test Name *</string>
@@ -158,8 +197,9 @@
     <string name="close">Close</string>
 
     <!-- Settings -->
-    <string name="normal_level_pct">Normal Test Commission (%)</string>
-    <string name="level2_pct">Level 2 Test Commission (%)</string>
+    <string name="normal_level_pct">USG Normal Test Commission (%)</string>
+    <string name="level2_pct">USG Level 2 Test Commission (%)</string>
+    <string name="pathology_pct">Pathology Commission (%)</string>
     <string name="global_pct">Global Fallback Commission (%)</string>
     <string name="theme_mode">Theme</string>
     <string name="theme_light">Light</string>

@@ -18,6 +18,7 @@ import com.example.data.model.AuditAction
 import com.example.data.model.CommissionRateType
 import com.example.data.model.Gender
 import com.example.data.model.PaymentMethod
+import com.example.data.model.TestDepartment
 import com.example.data.model.TestLevel
 import com.example.domain.CommissionEngine
 import com.example.domain.DateUtils
@@ -60,6 +61,7 @@ data class EntryTestDraft(
     val testName: String,
     val category: String,
     val level: TestLevel,
+    val department: TestDepartment = TestDepartment.USG,
     val catalogPricePaise: Long,
     val entryPricePaise: Long
 )
@@ -126,7 +128,8 @@ class LabRepository(private val db: AppDatabase) {
     suspend fun updateCommissionSettings(
         normalPercentBps: Int,
         level2PercentBps: Int,
-        globalPercentBps: Int
+        globalPercentBps: Int,
+        pathologyPercentBps: Int = 5000
     ) {
         val current = getSettings()
         val updated = CommissionSettingsEntity(
@@ -134,23 +137,26 @@ class LabRepository(private val db: AppDatabase) {
             normalPercentBps = normalPercentBps.coerceIn(0, 10000),
             level2PercentBps = level2PercentBps.coerceIn(0, 10000),
             globalPercentBps = globalPercentBps.coerceIn(0, 10000),
+            pathologyPercentBps = pathologyPercentBps.coerceIn(0, 10000),
             updatedAt = System.currentTimeMillis()
         )
         db.withTransaction {
             settingsDao.upsert(updated)
             if (current.normalPercentBps != updated.normalPercentBps ||
                 current.level2PercentBps != updated.level2PercentBps ||
-                current.globalPercentBps != updated.globalPercentBps
+                current.globalPercentBps != updated.globalPercentBps ||
+                current.pathologyPercentBps != updated.pathologyPercentBps
             ) {
                 auditDao.insert(
                     AuditLogEntity(
                         action = AuditAction.RATE_CHANGE,
                         entityType = "SETTINGS",
                         entityId = "default",
-                        summary = "Updated global commission rates: Normal ${MoneyUtils.bpsToPercentString(updated.normalPercentBps)}, Level 2 ${MoneyUtils.bpsToPercentString(updated.level2PercentBps)}, Global ${MoneyUtils.bpsToPercentString(updated.globalPercentBps)}",
+                        summary = "Updated commission rates: USG Normal ${MoneyUtils.bpsToPercentString(updated.normalPercentBps)}, USG L2 ${MoneyUtils.bpsToPercentString(updated.level2PercentBps)}, Pathology ${MoneyUtils.bpsToPercentString(updated.pathologyPercentBps)}, Global ${MoneyUtils.bpsToPercentString(updated.globalPercentBps)}",
                         snapshotJson = JSONObject().apply {
                             put("normalPercentBps", updated.normalPercentBps)
                             put("level2PercentBps", updated.level2PercentBps)
+                            put("pathologyPercentBps", updated.pathologyPercentBps)
                             put("globalPercentBps", updated.globalPercentBps)
                         }.toString()
                     )
@@ -202,7 +208,8 @@ class LabRepository(private val db: AppDatabase) {
                         testId = it.testId,
                         testName = it.testName,
                         level = it.level,
-                        originalPricePaise = it.entryPricePaise
+                        originalPricePaise = it.entryPricePaise,
+                        department = it.department
                     )
                 },
                 discountPaise = request.discountPaise,
@@ -250,6 +257,7 @@ class LabRepository(private val db: AppDatabase) {
                     testNameSnapshot = draft.testName,
                     categorySnapshot = draft.category,
                     levelSnapshot = draft.level,
+                    departmentSnapshot = draft.department,
                     catalogPricePaise = draft.catalogPricePaise,
                     entryPricePaise = draft.entryPricePaise.coerceAtLeast(0L),
                     updatedAt = now
@@ -293,7 +301,6 @@ class LabRepository(private val db: AppDatabase) {
             entryDao.insertEntryTests(entryTestEntities)
             entryDao.insertEntryCommissions(commissionEntities)
 
-            // Update serial counter metadata
             val existingCounter = serialCounterDao.getForDate(request.entryDate)
             val maxSerial = maxOf(existingCounter?.highestSerial ?: 0, serialNo)
             serialCounterDao.upsert(
@@ -368,7 +375,12 @@ class LabRepository(private val db: AppDatabase) {
 
     suspend fun saveTest(test: TestCatalogEntity) {
         val now = System.currentTimeMillis()
-        val toSave = test.copy(name = test.name.trim(), category = test.category.trim().ifEmpty { "Ultrasound" }, updatedAt = now)
+        val defaultCategory = if (test.department == TestDepartment.PATHOLOGY) "Pathology" else "Ultrasound"
+        val toSave = test.copy(
+            name = test.name.trim(),
+            category = test.category.trim().ifEmpty { defaultCategory },
+            updatedAt = now
+        )
         db.withTransaction {
             val prev = testDao.getById(toSave.id)
             testDao.upsert(toSave)
@@ -423,6 +435,78 @@ class LabRepository(private val db: AppDatabase) {
                     category = category,
                     defaultPricePaise = priceAndLevel.first,
                     level = priceAndLevel.second,
+                    department = TestDepartment.USG,
+                    isActive = true,
+                    createdAt = now,
+                    updatedAt = now
+                )
+            }
+        }
+        if (toInsert.isNotEmpty()) {
+            testDao.upsertAll(toInsert)
+        }
+        return toInsert.size
+    }
+
+    suspend fun loadStandardPathologyTests(): Int {
+        val existingNames = testDao.getAll().map { it.name.trim().lowercase() }.toHashSet()
+        val now = System.currentTimeMillis()
+        val standardPathology = listOf(
+            Triple("CBC", "Hematology", 300_00L),
+            Triple("Hemoglobin", "Hematology", 150_00L),
+            Triple("ESR", "Hematology", 150_00L),
+            Triple("Blood Group", "Hematology", 150_00L),
+            Triple("Bleeding Time/Clotting Time", "Hematology", 150_00L),
+            Triple("Platelet Count", "Hematology", 200_00L),
+            Triple("Blood Sugar Fasting", "Biochemistry", 100_00L),
+            Triple("Blood Sugar PP", "Biochemistry", 100_00L),
+            Triple("Blood Sugar Random", "Biochemistry", 100_00L),
+            Triple("HbA1c", "Biochemistry", 500_00L),
+            Triple("Urine Routine", "Clinical Pathology", 150_00L),
+            Triple("Urine Culture", "Microbiology", 500_00L),
+            Triple("Lipid Profile", "Biochemistry", 600_00L),
+            Triple("Liver Function Test (LFT)", "Biochemistry", 600_00L),
+            Triple("Kidney Function Test (KFT)", "Biochemistry", 600_00L),
+            Triple("Serum Creatinine", "Biochemistry", 200_00L),
+            Triple("Blood Urea", "Biochemistry", 200_00L),
+            Triple("Uric Acid", "Biochemistry", 250_00L),
+            Triple("Serum Bilirubin", "Biochemistry", 250_00L),
+            Triple("SGOT", "Biochemistry", 200_00L),
+            Triple("SGPT", "Biochemistry", 200_00L),
+            Triple("Alkaline Phosphatase", "Biochemistry", 250_00L),
+            Triple("Serum Calcium", "Biochemistry", 250_00L),
+            Triple("Thyroid Profile (T3 T4 TSH)", "Hormones", 600_00L),
+            Triple("TSH", "Hormones", 300_00L),
+            Triple("Vitamin D", "Vitamins", 1200_00L),
+            Triple("Vitamin B12", "Vitamins", 1000_00L),
+            Triple("Widal", "Serology", 250_00L),
+            Triple("Malaria Antigen", "Serology", 350_00L),
+            Triple("Dengue NS1", "Serology", 800_00L),
+            Triple("Dengue IgG/IgM", "Serology", 800_00L),
+            Triple("Typhoid IgM", "Serology", 500_00L),
+            Triple("HIV", "Serology", 400_00L),
+            Triple("HBsAg", "Serology", 350_00L),
+            Triple("HCV", "Serology", 500_00L),
+            Triple("VDRL", "Serology", 250_00L),
+            Triple("CRP", "Immunology", 450_00L),
+            Triple("RA Factor", "Immunology", 450_00L),
+            Triple("ASO Titre", "Immunology", 450_00L),
+            Triple("Pregnancy Test (UPT)", "Clinical Pathology", 150_00L),
+            Triple("Stool Routine", "Clinical Pathology", 150_00L),
+            Triple("Sputum AFB", "Microbiology", 250_00L),
+            Triple("PSA", "Hormones", 700_00L),
+            Triple("Semen Analysis", "Clinical Pathology", 400_00L)
+        )
+        val toInsert = standardPathology.mapNotNull { (name, category, pricePaise) ->
+            if (existingNames.contains(name.lowercase())) {
+                null
+            } else {
+                TestCatalogEntity(
+                    name = name,
+                    category = category,
+                    defaultPricePaise = pricePaise,
+                    level = TestLevel.NORMAL,
+                    department = TestDepartment.PATHOLOGY,
                     isActive = true,
                     createdAt = now,
                     updatedAt = now
@@ -683,6 +767,7 @@ class LabRepository(private val db: AppDatabase) {
                 put("id", t.id)
                 put("testId", t.testId ?: JSONObject.NULL)
                 put("testNameSnapshot", t.testNameSnapshot)
+                put("departmentSnapshot", t.departmentSnapshot.name)
                 put("levelSnapshot", t.levelSnapshot.name)
                 put("catalogPricePaise", t.catalogPricePaise)
                 put("entryPricePaise", t.entryPricePaise)

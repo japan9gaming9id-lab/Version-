@@ -54,9 +54,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.local.entity.PatientEntryWithDetails
+import com.example.data.model.TestDepartment
 import com.example.domain.DateUtils
 import com.example.domain.MoneyUtils
 import com.example.ui.LabViewModel
+import com.example.ui.components.DepartmentBadge
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.str
@@ -404,9 +406,26 @@ private fun ReceiptDetailSheet(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(t.testNameSnapshot, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            t.testNameSnapshot,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        DepartmentBadge(department = t.departmentSnapshot)
+                    }
+                    val detailSub = buildString {
+                        if (t.departmentSnapshot == TestDepartment.USG) {
+                            append("${t.levelSnapshot.name} • ")
+                        }
+                        append(comm?.sourceRule?.name ?: "")
+                    }
                     Text(
-                        text = "${t.levelSnapshot.name} • ${comm?.sourceRule?.name ?: ""}",
+                        text = detailSub,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.People
@@ -76,6 +77,7 @@ import java.time.LocalDate
 fun DoctorsScreen(
     viewModel: LabViewModel,
     onOpenDoctorDetail: (String) -> Unit,
+    onOpenDoctorCommission: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val balances by viewModel.doctorBalances.collectAsStateWithLifecycle()
@@ -118,6 +120,18 @@ fun DoctorsScreen(
                     .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                Button(
+                    onClick = onOpenDoctorCommission,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("doctors_open_commission_btn")
+                ) {
+                    Icon(Icons.AutoMirrored.Outlined.ReceiptLong, contentDescription = str(R.string.doctor_commission_title))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(str(R.string.doctor_commission_title), fontWeight = FontWeight.Bold)
+                }
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },

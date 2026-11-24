@@ -11,7 +11,10 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import com.example.data.local.entity.DoctorEntity
 import com.example.data.local.entity.PatientEntryWithDetails
+import com.example.data.model.DepartmentFilter
 import com.example.domain.DateUtils
+import com.example.domain.DoctorCommissionDateGroup
+import com.example.domain.DoctorCommissionReport
 import com.example.domain.MoneyUtils
 import java.io.File
 import java.io.FileOutputStream
@@ -35,7 +38,9 @@ object DoctorStatementPdfGenerator {
         val totalBilledPaise: Long,
         val totalCommissionPaise: Long,
         val totalPaidPaise: Long,
-        val pendingPaise: Long
+        val pendingPaise: Long,
+        val subtitleExtra: String = "",
+        val dateGroups: List<DoctorCommissionDateGroup>? = null
     )
 
     data class TableRowData(
@@ -47,6 +52,25 @@ object DoctorStatementPdfGenerator {
         val commissionCol: String
     )
 
+    sealed class PdfSectionItem {
+        data class DateHeader(
+            val dateIso: String,
+            val patientCount: Int
+        ) : PdfSectionItem()
+
+        data class PatientRow(
+            val row: TableRowData,
+            val zebra: Boolean
+        ) : PdfSectionItem()
+
+        data class DateSubtotal(
+            val dateIso: String,
+            val patientCount: Int,
+            val totalBilledPaise: Long,
+            val totalCommissionPaise: Long
+        ) : PdfSectionItem()
+    }
+
     data class PaginatedPage<T>(
         val pageNumber: Int,
         val totalPages: Int,
@@ -55,11 +79,28 @@ object DoctorStatementPdfGenerator {
         fun pageFooterLabel(): String = "Page $pageNumber of $totalPages"
     }
 
-    private data class MeasuredRow(
-        val data: TableRowData,
-        val layouts: List<StaticLayout>,
-        val rowHeight: Float
-    )
+    private sealed class MeasuredItem {
+        abstract val height: Float
+
+        data class DateHeader(
+            val title: String,
+            override val height: Float = 22f
+        ) : MeasuredItem()
+
+        data class PatientRow(
+            val data: TableRowData,
+            val layouts: List<StaticLayout>,
+            val zebra: Boolean,
+            override val height: Float
+        ) : MeasuredItem()
+
+        data class DateSubtotal(
+            val label: String,
+            val billedText: String,
+            val commissionText: String,
+            override val height: Float = 24f
+        ) : MeasuredItem()
+    }
 
     // Column widths sum to 531f: 44 + 68 + 115 + 160 + 72 + 72 = 531
     private val colWidths = floatArrayOf(44f, 68f, 115f, 160f, 72f, 72f)
@@ -86,6 +127,37 @@ object DoctorStatementPdfGenerator {
                     commissionCol = MoneyUtils.formatPaise(item.entry.totalCommissionPaise)
                 )
             }
+    }
+
+    fun buildSectionedItems(dateGroups: List<DoctorCommissionDateGroup>): List<PdfSectionItem> {
+        val out = mutableListOf<PdfSectionItem>()
+        dateGroups.sortedBy { it.dateIso }.forEach { group ->
+            out.add(PdfSectionItem.DateHeader(dateIso = group.dateIso, patientCount = group.patientCount))
+            group.rows.forEachIndexed { idx, row ->
+                out.add(
+                    PdfSectionItem.PatientRow(
+                        row = TableRowData(
+                            serialCol = "#${row.serialNo}",
+                            dateCol = row.entryDate,
+                            patientCol = row.patientName,
+                            testsCol = row.testsSummary,
+                            priceCol = MoneyUtils.formatPaise(row.billedPaise),
+                            commissionCol = MoneyUtils.formatPaise(row.commissionPaise)
+                        ),
+                        zebra = idx % 2 == 1
+                    )
+                )
+            }
+            out.add(
+                PdfSectionItem.DateSubtotal(
+                    dateIso = group.dateIso,
+                    patientCount = group.patientCount,
+                    totalBilledPaise = group.totalBilledPaise,
+                    totalCommissionPaise = group.totalCommissionPaise
+                )
+            )
+        }
+        return out
     }
 
     fun <T> paginateByHeight(
@@ -123,6 +195,28 @@ object DoctorStatementPdfGenerator {
         }
     }
 
+    fun generateDoctorCommissionPdf(context: Context, report: DoctorCommissionReport): File {
+        val deptLabel = when (report.departmentFilter) {
+            DepartmentFilter.ALL -> "All Departments"
+            DepartmentFilter.USG -> "USG Only"
+            DepartmentFilter.PATHOLOGY -> "Pathology Only"
+        }
+        val extra = "Dept: $deptLabel  |  Patients: ${report.totalPatients}  |  Overall Pending: ${MoneyUtils.formatPaise(report.overallPendingPaise)}"
+        val summary = StatementSummary(
+            doctor = report.doctor,
+            periodLabel = "${report.fromDate} to ${report.toDate}",
+            entries = emptyList(),
+            totalTests = report.totalTests,
+            totalBilledPaise = report.totalBilledPaise,
+            totalCommissionPaise = report.totalCommissionPaise,
+            totalPaidPaise = report.paidInRangePaise,
+            pendingPaise = report.rangePendingPaise,
+            subtitleExtra = extra,
+            dateGroups = report.dateGroupsChronological
+        )
+        return generateDoctorStatementPdf(context, summary)
+    }
+
     fun generateDoctorStatementPdf(context: Context, summary: StatementSummary): File {
         val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
         val safeDocName = summary.doctor.name.replace(Regex("[^A-Za-z0-9_-]"), "_").take(24)
@@ -135,9 +229,7 @@ object DoctorStatementPdfGenerator {
         }
         val rightBodyPaint = TextPaint(bodyTextPaint)
 
-        val rows = buildPatientRows(summary.entries)
-
-        val measuredRows = rows.map { row ->
+        fun measureRow(row: TableRowData, zebra: Boolean): MeasuredItem.PatientRow {
             val texts = listOf(
                 row.serialCol,
                 row.dateCol,
@@ -157,12 +249,32 @@ object DoctorStatementPdfGenerator {
                     .build()
             }
             val maxH = layouts.maxOfOrNull { it.height.toFloat() } ?: 14f
-            MeasuredRow(row, layouts, maxH + 10f)
+            return MeasuredItem.PatientRow(row, layouts, zebra, maxH + 10f)
+        }
+
+        val measuredItems: List<MeasuredItem> = if (summary.dateGroups != null) {
+            buildSectionedItems(summary.dateGroups).map { sectionItem ->
+                when (sectionItem) {
+                    is PdfSectionItem.DateHeader -> MeasuredItem.DateHeader(
+                        title = "${DateUtils.formatDisplayDate(sectionItem.dateIso)} (${sectionItem.dateIso})  •  ${sectionItem.patientCount} Patients"
+                    )
+                    is PdfSectionItem.PatientRow -> measureRow(sectionItem.row, sectionItem.zebra)
+                    is PdfSectionItem.DateSubtotal -> MeasuredItem.DateSubtotal(
+                        label = "Date Subtotal (${sectionItem.patientCount} patients)",
+                        billedText = MoneyUtils.formatPaise(sectionItem.totalBilledPaise),
+                        commissionText = MoneyUtils.formatPaise(sectionItem.totalCommissionPaise)
+                    )
+                }
+            }
+        } else {
+            buildPatientRows(summary.entries).mapIndexed { idx, row ->
+                measureRow(row, zebra = idx % 2 == 1)
+            }
         }
 
         val pages = paginateByHeight(
-            items = measuredRows,
-            heightOf = { it.rowHeight }
+            items = measuredItems,
+            heightOf = { it.height }
         )
 
         val pdfDocument = PdfDocument()
@@ -191,9 +303,13 @@ object DoctorStatementPdfGenerator {
                     }
                     canvas.drawText("No patient entries in selected period.", MARGIN + 8f, y + 20f, emptyPaint)
                 } else {
-                    pageObj.rows.forEachIndexed { rIdx, mRow ->
-                        drawMeasuredRow(canvas, mRow, y, zebra = rIdx % 2 == 1)
-                        y += mRow.rowHeight
+                    pageObj.rows.forEach { item ->
+                        when (item) {
+                            is MeasuredItem.DateHeader -> drawDateHeaderRow(canvas, item, y)
+                            is MeasuredItem.PatientRow -> drawMeasuredRow(canvas, item, y)
+                            is MeasuredItem.DateSubtotal -> drawDateSubtotalRow(canvas, item, y)
+                        }
+                        y += item.height
                     }
                 }
 
@@ -235,7 +351,6 @@ object DoctorStatementPdfGenerator {
         }
         canvas.drawText("Period: ${summary.periodLabel}", PAGE_WIDTH - MARGIN - 12f, 48f, rightLabelPaint)
 
-        // Doctor details row
         val docNamePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#0F172A")
             textSize = 11.5f
@@ -285,7 +400,7 @@ object DoctorStatementPdfGenerator {
                 "Total Tests" to summary.totalTests.toString(),
                 "Total Billed" to MoneyUtils.formatPaise(summary.totalBilledPaise),
                 "Commission" to MoneyUtils.formatPaise(summary.totalCommissionPaise),
-                "Total Paid" to MoneyUtils.formatPaise(summary.totalPaidPaise),
+                "Paid (Range)" to MoneyUtils.formatPaise(summary.totalPaidPaise),
                 "Pending Due" to MoneyUtils.formatPaise(summary.pendingPaise)
             )
             metrics.forEachIndexed { idx, (label, value) ->
@@ -304,12 +419,10 @@ object DoctorStatementPdfGenerator {
                 color = Color.parseColor("#64748B")
                 textSize = 8f
             }
-            canvas.drawText(
-                "Entries shown one row per patient (Opening Balance: ${MoneyUtils.formatPaise(summary.doctor.openingBalancePaise)})",
-                MARGIN,
-                196f,
-                notePaint
-            )
+            val noteLine = summary.subtitleExtra.ifBlank {
+                "Entries shown one row per patient (Opening Balance: ${MoneyUtils.formatPaise(summary.doctor.openingBalancePaise)})"
+            }
+            canvas.drawText(noteLine, MARGIN, 196f, notePaint)
         }
     }
 
@@ -341,16 +454,32 @@ object DoctorStatementPdfGenerator {
         }
     }
 
-    private fun drawMeasuredRow(canvas: Canvas, row: MeasuredRow, y: Float, zebra: Boolean) {
-        if (zebra) {
+    private fun drawDateHeaderRow(canvas: Canvas, item: MeasuredItem.DateHeader, y: Float) {
+        val bgPaint = Paint().apply { color = Color.parseColor("#EFF6FF") }
+        val linePaint = Paint().apply {
+            color = Color.parseColor("#BFDBFE")
+            strokeWidth = 0.8f
+        }
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0B4F6C")
+            textSize = 8.6f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + item.height, bgPaint)
+        canvas.drawLine(MARGIN, y + item.height, PAGE_WIDTH - MARGIN, y + item.height, linePaint)
+        canvas.drawText(item.title, MARGIN + 6f, y + 14.5f, textPaint)
+    }
+
+    private fun drawMeasuredRow(canvas: Canvas, row: MeasuredItem.PatientRow, y: Float) {
+        if (row.zebra) {
             val zebraPaint = Paint().apply { color = Color.parseColor("#F8FAFC") }
-            canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + row.rowHeight, zebraPaint)
+            canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + row.height, zebraPaint)
         }
         val linePaint = Paint().apply {
             color = Color.parseColor("#CBD5E1")
             strokeWidth = 0.6f
         }
-        canvas.drawLine(MARGIN, y + row.rowHeight, PAGE_WIDTH - MARGIN, y + row.rowHeight, linePaint)
+        canvas.drawLine(MARGIN, y + row.height, PAGE_WIDTH - MARGIN, y + row.height, linePaint)
 
         var x = MARGIN
         row.layouts.forEachIndexed { idx, layout ->
@@ -360,6 +489,31 @@ object DoctorStatementPdfGenerator {
             canvas.restore()
             x += colWidths[idx]
         }
+    }
+
+    private fun drawDateSubtotalRow(canvas: Canvas, item: MeasuredItem.DateSubtotal, y: Float) {
+        val bgPaint = Paint().apply { color = Color.parseColor("#F1F5F9") }
+        val linePaint = Paint().apply {
+            color = Color.parseColor("#94A3B8")
+            strokeWidth = 0.8f
+        }
+        val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0F172A")
+            textSize = 8.4f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val rightPaint = Paint(labelPaint).apply {
+            textAlign = Paint.Align.RIGHT
+        }
+        canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + item.height, bgPaint)
+        canvas.drawLine(MARGIN, y + item.height, PAGE_WIDTH - MARGIN, y + item.height, linePaint)
+        canvas.drawText(item.label, MARGIN + 6f, y + 15.5f, labelPaint)
+
+        val priceRightX = MARGIN + colWidths[0] + colWidths[1] + colWidths[2] + colWidths[3] + colWidths[4] - 4f
+        val commRightX = PAGE_WIDTH - MARGIN - 4f
+        canvas.drawText(item.billedText, priceRightX, y + 15.5f, rightPaint)
+        rightPaint.color = Color.parseColor("#0B4F6C")
+        canvas.drawText(item.commissionText, commRightX, y + 15.5f, rightPaint)
     }
 
     private fun drawFooter(canvas: Canvas, pageLabel: String) {

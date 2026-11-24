@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -10,7 +11,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -22,20 +25,18 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DownloadForOffline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MedicalServices
 import androidx.compose.material.icons.outlined.Percent
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -54,15 +55,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.local.entity.TestCatalogEntity
 import com.example.data.model.CommissionRateType
+import com.example.data.model.DepartmentFilter
+import com.example.data.model.TestDepartment
 import com.example.data.model.TestLevel
+import com.example.domain.DoctorCommissionCalculator
 import com.example.domain.MoneyUtils
 import com.example.ui.LabViewModel
+import com.example.ui.components.DepartmentBadge
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.SearchableDoctorPickerDialog
+import com.example.ui.components.SearchableTestPickerDialog
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.str
 
@@ -74,8 +82,21 @@ fun TestsCatalogScreen(
 ) {
     BackHandler(onBack = onBack)
     val tests by viewModel.tests.collectAsStateWithLifecycle()
+    var deptFilter by remember { mutableStateOf(DepartmentFilter.ALL) }
+    var searchQuery by remember { mutableStateOf("") }
     var showAdd by remember { mutableStateOf(false) }
     var editingTest by remember { mutableStateOf<TestCatalogEntity?>(null) }
+
+    val filteredTests = remember(tests, deptFilter, searchQuery) {
+        tests.filter { t ->
+            val deptOk = when (deptFilter) {
+                DepartmentFilter.ALL -> true
+                DepartmentFilter.USG -> t.department == TestDepartment.USG
+                DepartmentFilter.PATHOLOGY -> t.department == TestDepartment.PATHOLOGY
+            }
+            deptOk && DoctorCommissionCalculator.matchesTestQuery(t, searchQuery)
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -102,19 +123,100 @@ fun TestsCatalogScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            OutlinedButton(
-                onClick = { viewModel.loadStandardUsgTests() },
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-                    .testTag("load_standard_usg_btn")
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.Outlined.DownloadForOffline, contentDescription = str(R.string.load_standard_usg))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(str(R.string.load_standard_usg))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { viewModel.loadStandardUsgTests() },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("load_standard_usg_btn")
+                    ) {
+                        Icon(Icons.Outlined.DownloadForOffline, contentDescription = str(R.string.load_standard_usg), modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(str(R.string.load_standard_usg), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.loadStandardPathologyTests() },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("load_standard_pathology_btn")
+                    ) {
+                        Icon(Icons.Outlined.DownloadForOffline, contentDescription = str(R.string.load_standard_pathology), modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(str(R.string.load_standard_pathology), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Info,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        Text(
+                            text = str(R.string.sample_prices_note),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text(str(R.string.search_test_hint)) },
+                    leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = "Search") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                val allCount = tests.size
+                val usgCount = tests.count { it.department == TestDepartment.USG }
+                val pathCount = tests.count { it.department == TestDepartment.PATHOLOGY }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = deptFilter == DepartmentFilter.ALL,
+                        onClick = { deptFilter = DepartmentFilter.ALL },
+                        label = { Text("${str(R.string.dept_all)} ($allCount)") },
+                        modifier = Modifier.testTag("catalog_tab_all")
+                    )
+                    FilterChip(
+                        selected = deptFilter == DepartmentFilter.USG,
+                        onClick = { deptFilter = DepartmentFilter.USG },
+                        label = { Text("${str(R.string.dept_usg)} ($usgCount)") },
+                        modifier = Modifier.testTag("catalog_tab_usg")
+                    )
+                    FilterChip(
+                        selected = deptFilter == DepartmentFilter.PATHOLOGY,
+                        onClick = { deptFilter = DepartmentFilter.PATHOLOGY },
+                        label = { Text("${str(R.string.dept_pathology)} ($pathCount)") },
+                        modifier = Modifier.testTag("catalog_tab_pathology")
+                    )
+                }
             }
 
-            if (tests.isEmpty()) {
+            if (filteredTests.isEmpty()) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -123,10 +225,13 @@ fun TestsCatalogScreen(
                 ) {
                     EmptyStateCard(
                         icon = Icons.Outlined.MedicalServices,
-                        title = "No USG tests in catalog",
-                        subtitle = "Tap above to load 18 standard Medico Ultrasound tests in 1 tap.",
-                        actionLabel = str(R.string.load_standard_usg),
-                        onAction = { viewModel.loadStandardUsgTests() }
+                        title = if (tests.isEmpty()) "No tests in catalog" else str(R.string.no_result),
+                        subtitle = if (tests.isEmpty()) str(R.string.sample_prices_note) else null,
+                        actionLabel = if (deptFilter == DepartmentFilter.PATHOLOGY) str(R.string.load_standard_pathology) else str(R.string.load_standard_usg),
+                        onAction = {
+                            if (deptFilter == DepartmentFilter.PATHOLOGY) viewModel.loadStandardPathologyTests()
+                            else viewModel.loadStandardUsgTests()
+                        }
                     )
                 }
             } else {
@@ -135,22 +240,45 @@ fun TestsCatalogScreen(
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 84.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(tests, key = { it.id }) { test ->
+                    items(filteredTests, key = { it.id }) { test ->
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.surface,
                             tonalElevation = 1.dp,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { editingTest = test }
                         ) {
                             Row(
                                 modifier = Modifier.padding(14.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(test.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = test.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        DepartmentBadge(department = test.department)
+                                    }
+                                    val meta = buildString {
+                                        append(test.category)
+                                        if (test.department == TestDepartment.USG) {
+                                            append(" • ${test.level.name}")
+                                        }
+                                        if (!test.isActive) {
+                                            append(" • ${str(R.string.inactive_status)}")
+                                        }
+                                    }
                                     Text(
-                                        text = "${test.category} • ${test.level.name}" +
-                                            if (!test.isActive) " • Inactive" else "",
+                                        text = meta,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -174,6 +302,7 @@ fun TestsCatalogScreen(
     if (showAdd || editingTest != null) {
         TestEditorDialog(
             initial = editingTest,
+            defaultDepartment = if (deptFilter == DepartmentFilter.PATHOLOGY) TestDepartment.PATHOLOGY else TestDepartment.USG,
             onSave = {
                 viewModel.saveTest(it)
                 showAdd = false
@@ -190,12 +319,18 @@ fun TestsCatalogScreen(
 @Composable
 private fun TestEditorDialog(
     initial: TestCatalogEntity?,
+    defaultDepartment: TestDepartment,
     onSave: (TestCatalogEntity) -> Unit,
     onDismiss: () -> Unit
 ) {
+    var department by remember { mutableStateOf(initial?.department ?: defaultDepartment) }
     var name by remember { mutableStateOf(initial?.name ?: "") }
-    var category by remember { mutableStateOf(initial?.category ?: "Ultrasound") }
-    var priceText by remember { mutableStateOf(MoneyUtils.paiseToEditableRupees(initial?.defaultPricePaise ?: 800_00L)) }
+    var category by remember {
+        mutableStateOf(
+            initial?.category ?: if ((initial?.department ?: defaultDepartment) == TestDepartment.PATHOLOGY) "Pathology" else "Ultrasound"
+        )
+    }
+    var priceText by remember { mutableStateOf(MoneyUtils.paiseToEditableRupees(initial?.defaultPricePaise ?: 500_00L)) }
     var level by remember { mutableStateOf(initial?.level ?: TestLevel.NORMAL) }
     var isActive by remember { mutableStateOf(initial?.isActive ?: true) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -207,6 +342,26 @@ private fun TestEditorDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!error.isNullOrBlank()) {
                     Text(error!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+                Text(str(R.string.test_department), style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = department == TestDepartment.USG,
+                        onClick = {
+                            department = TestDepartment.USG
+                            if (category == "Pathology") category = "Ultrasound"
+                        },
+                        label = { Text(str(R.string.dept_usg)) }
+                    )
+                    FilterChip(
+                        selected = department == TestDepartment.PATHOLOGY,
+                        onClick = {
+                            department = TestDepartment.PATHOLOGY
+                            level = TestLevel.NORMAL
+                            if (category == "Ultrasound") category = "Pathology"
+                        },
+                        label = { Text(str(R.string.dept_pathology)) }
+                    )
                 }
                 OutlinedTextField(
                     value = name,
@@ -230,18 +385,20 @@ private fun TestEditorDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Text(str(R.string.test_level), style = MaterialTheme.typography.labelMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = level == TestLevel.NORMAL,
-                        onClick = { level = TestLevel.NORMAL },
-                        label = { Text(str(R.string.level_normal)) }
-                    )
-                    FilterChip(
-                        selected = level == TestLevel.LEVEL_2,
-                        onClick = { level = TestLevel.LEVEL_2 },
-                        label = { Text(str(R.string.level_2)) }
-                    )
+                if (department == TestDepartment.USG) {
+                    Text(str(R.string.test_level), style = MaterialTheme.typography.labelMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = level == TestLevel.NORMAL,
+                            onClick = { level = TestLevel.NORMAL },
+                            label = { Text(str(R.string.level_normal)) }
+                        )
+                        FilterChip(
+                            selected = level == TestLevel.LEVEL_2,
+                            onClick = { level = TestLevel.LEVEL_2 },
+                            label = { Text(str(R.string.level_2)) }
+                        )
+                    }
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -264,11 +421,13 @@ private fun TestEditorDialog(
                     error = "Invalid price"
                     return@Button
                 }
+                val defaultCat = if (department == TestDepartment.PATHOLOGY) "Pathology" else "Ultrasound"
                 val entity = (initial ?: TestCatalogEntity(name = name, defaultPricePaise = paise)).copy(
                     name = name.trim(),
-                    category = category.trim().ifBlank { "Ultrasound" },
+                    category = category.trim().ifBlank { defaultCat },
+                    department = department,
                     defaultPricePaise = paise,
-                    level = level,
+                    level = if (department == TestDepartment.PATHOLOGY) TestLevel.NORMAL else level,
                     isActive = isActive
                 )
                 onSave(entity)
@@ -280,7 +439,7 @@ private fun TestEditorDialog(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SpecialRatesScreen(
     viewModel: LabViewModel,
@@ -338,7 +497,8 @@ fun SpecialRatesScreen(
             ) {
                 items(rates, key = { it.id }) { rate ->
                     val docName = docMap[rate.doctorId]?.name ?: "Doctor"
-                    val testName = testMap[rate.testId]?.name ?: "Test"
+                    val test = testMap[rate.testId]
+                    val testName = test?.name ?: "Test"
                     val valTxt = if (rate.commissionType == CommissionRateType.PERCENT) {
                         MoneyUtils.bpsToPercentString(rate.commissionValue)
                     } else {
@@ -356,7 +516,15 @@ fun SpecialRatesScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(docName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                Text(testName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(testName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    if (test != null) {
+                                        DepartmentBadge(department = test.department)
+                                    }
+                                }
                             }
                             Text(valTxt, fontFamily = JetBrainsMono, fontWeight = FontWeight.Bold)
                             IconButton(onClick = { viewModel.deleteDoctorTestRate(rate.id) }) {
@@ -372,8 +540,8 @@ fun SpecialRatesScreen(
     if (showAdd) {
         var docId by remember { mutableStateOf(doctors.firstOrNull()?.id ?: "") }
         var testId by remember { mutableStateOf(tests.firstOrNull()?.id ?: "") }
-        var docExpanded by remember { mutableStateOf(false) }
-        var testExpanded by remember { mutableStateOf(false) }
+        var showDoctorPicker by remember { mutableStateOf(false) }
+        var showTestPicker by remember { mutableStateOf(false) }
         var rateType by remember { mutableStateOf(CommissionRateType.PERCENT) }
         var valText by remember { mutableStateOf("40") }
 
@@ -382,37 +550,41 @@ fun SpecialRatesScreen(
             title = { Text(str(R.string.special_rates_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ExposedDropdownMenuBox(expanded = docExpanded, onExpandedChange = { docExpanded = it }) {
+                    androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxWidth()) {
                         OutlinedTextField(
-                            value = docMap[docId]?.name ?: "Select Doctor",
+                            value = docMap[docId]?.name ?: str(R.string.select_doctor),
                             onValueChange = {},
                             readOnly = true,
-                            label = { Text("Doctor") },
-                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = docExpanded) },
-                            modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                            label = { Text(str(R.string.select_doctor)) },
+                            trailingIcon = {
+                                Icon(Icons.Outlined.Search, contentDescription = str(R.string.select_doctor))
+                            },
+                            modifier = Modifier.fillMaxWidth()
                         )
-                        ExposedDropdownMenu(expanded = docExpanded, onDismissRequest = { docExpanded = false }) {
-                            doctors.forEach { d ->
-                                DropdownMenuItem(text = { Text(d.name) }, onClick = { docId = d.id; docExpanded = false })
-                            }
-                        }
+                        androidx.compose.foundation.layout.Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .clickable { showDoctorPicker = true }
+                        )
                     }
-                    ExposedDropdownMenuBox(expanded = testExpanded, onExpandedChange = { testExpanded = it }) {
+                    androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxWidth()) {
                         OutlinedTextField(
-                            value = testMap[testId]?.name ?: "Select Test",
+                            value = testMap[testId]?.name ?: str(R.string.pick_test),
                             onValueChange = {},
                             readOnly = true,
-                            label = { Text("Test") },
-                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = testExpanded) },
-                            modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                            label = { Text(str(R.string.pick_test)) },
+                            trailingIcon = {
+                                Icon(Icons.Outlined.Search, contentDescription = str(R.string.pick_test))
+                            },
+                            modifier = Modifier.fillMaxWidth()
                         )
-                        ExposedDropdownMenu(expanded = testExpanded, onDismissRequest = { testExpanded = false }) {
-                            tests.forEach { t ->
-                                DropdownMenuItem(text = { Text(t.name) }, onClick = { testId = t.id; testExpanded = false })
-                            }
-                        }
+                        androidx.compose.foundation.layout.Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .clickable { showTestPicker = true }
+                        )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
                             selected = rateType == CommissionRateType.PERCENT,
                             onClick = { rateType = CommissionRateType.PERCENT },
@@ -452,5 +624,30 @@ fun SpecialRatesScreen(
                 TextButton(onClick = { showAdd = false }) { Text(str(R.string.cancel)) }
             }
         )
+
+        if (showDoctorPicker) {
+            SearchableDoctorPickerDialog(
+                doctors = doctors,
+                allowSelf = false,
+                onSelectDoctor = { d ->
+                    if (d != null) docId = d.id
+                    showDoctorPicker = false
+                },
+                onDismiss = { showDoctorPicker = false }
+            )
+        }
+
+        if (showTestPicker) {
+            SearchableTestPickerDialog(
+                tests = tests,
+                onLoadUsgPresets = { viewModel.loadStandardUsgTests() },
+                onLoadPathologyPresets = { viewModel.loadStandardPathologyTests() },
+                onSelect = { t ->
+                    testId = t.id
+                    showTestPicker = false
+                },
+                onDismiss = { showTestPicker = false }
+            )
+        }
     }
 }

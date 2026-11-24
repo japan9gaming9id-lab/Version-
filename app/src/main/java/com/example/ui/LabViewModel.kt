@@ -8,6 +8,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.MedicoApp
 import com.example.backup.BackupPreviewCounts
+import com.example.backup.CsvBackupManager
 import com.example.backup.ParsedBackupPayload
 import com.example.backup.RestoreMode
 import com.example.data.datastore.AppPreferences
@@ -26,6 +27,7 @@ import com.example.data.repository.EntrySaveRequest
 import com.example.data.repository.MonthLockedException
 import com.example.data.repository.OverpaymentException
 import com.example.domain.DateUtils
+import com.example.domain.DoctorCommissionReport
 import com.example.domain.MoneyUtils
 import com.example.pdf.DoctorStatementPdfGenerator
 import com.example.pdf.ReportPdfGenerator
@@ -108,6 +110,9 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
     private val _isGeneratingPdf = MutableStateFlow(false)
     val isGeneratingPdf: StateFlow<Boolean> = _isGeneratingPdf.asStateFlow()
 
+    private val _isGeneratingCsv = MutableStateFlow(false)
+    val isGeneratingCsv: StateFlow<Boolean> = _isGeneratingCsv.asStateFlow()
+
     private val _isParsingCsv = MutableStateFlow(false)
     val isParsingCsv: StateFlow<Boolean> = _isParsingCsv.asStateFlow()
 
@@ -173,7 +178,6 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
             else -> BackupWarningType.NONE
         }
 
-        // 30-day chart
         val daysList = DateUtils.lastNDaysIso(30)
         val countByDate = allEntries.groupingBy { it.entry.entryDate }.eachCount()
         val series30 = daysList.map { d ->
@@ -187,7 +191,6 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
         val peak30 = series30.maxOfOrNull { it.count } ?: 0
         val total30 = series30.sumOf { it.count }
 
-        // 6-month commission chart
         val monthsList = DateUtils.lastNMonthsKeys(6)
         val commByMonth = allEntries.groupBy { DateUtils.monthKeyOf(it.entry.entryDate) }
             .mapValues { (_, list) -> list.sumOf { it.entry.totalCommissionPaise } }
@@ -199,7 +202,6 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
-        // Top 5 doctors by total commission
         val top5 = balances
             .filter { it.totalCommissionPaise > 0L }
             .sortedByDescending { it.totalCommissionPaise }
@@ -318,9 +320,14 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsStore.setLanguage(language) }
     }
 
-    fun updateCommissionSettings(normalBps: Int, level2Bps: Int, globalBps: Int) {
+    fun updateCommissionSettings(
+        normalBps: Int,
+        level2Bps: Int,
+        globalBps: Int,
+        pathologyBps: Int = 5000
+    ) {
         viewModelScope.launch {
-            repository.updateCommissionSettings(normalBps, level2Bps, globalBps)
+            repository.updateCommissionSettings(normalBps, level2Bps, globalBps, pathologyBps)
             emitMessage("Commission settings updated")
         }
     }
@@ -381,6 +388,14 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val added = repository.loadStandardUsgTests()
             val msg = if (added > 0) "Loaded $added standard USG tests" else "All standard USG tests already present"
+            emitMessage(msg)
+        }
+    }
+
+    fun loadStandardPathologyTests() {
+        viewModelScope.launch {
+            val added = repository.loadStandardPathologyTests()
+            val msg = if (added > 0) "Loaded $added standard Pathology tests" else "All standard Pathology tests already present"
             emitMessage(msg)
         }
     }
@@ -639,6 +654,95 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
                 emitMessage("PDF error: ${e.message}")
             } finally {
                 _isGeneratingPdf.value = false
+            }
+        }
+    }
+
+    fun generateDoctorCommissionPdf(
+        report: DoctorCommissionReport,
+        onPdfReady: (File) -> Unit
+    ) {
+        viewModelScope.launch {
+            _isGeneratingPdf.value = true
+            try {
+                val file = withContext(Dispatchers.IO) {
+                    DoctorStatementPdfGenerator.generateDoctorCommissionPdf(app, report)
+                }
+                onPdfReady(file)
+            } catch (e: Exception) {
+                emitMessage("PDF error: ${e.message}")
+            } finally {
+                _isGeneratingPdf.value = false
+            }
+        }
+    }
+
+    fun saveDoctorCommissionPdfToUri(
+        uri: Uri,
+        report: DoctorCommissionReport
+    ) {
+        viewModelScope.launch {
+            _isGeneratingPdf.value = true
+            try {
+                withContext(Dispatchers.IO) {
+                    val tempPdf = DoctorStatementPdfGenerator.generateDoctorCommissionPdf(app, report)
+                    app.contentResolver.openOutputStream(uri)?.use { out ->
+                        tempPdf.inputStream().use { input -> input.copyTo(out) }
+                        out.flush()
+                    } ?: throw IllegalStateException("Cannot write PDF to selected location")
+                }
+                emitMessage("PDF saved to phone")
+            } catch (e: Exception) {
+                emitMessage("Save PDF failed: ${e.message}")
+            } finally {
+                _isGeneratingPdf.value = false
+            }
+        }
+    }
+
+    fun prepareDoctorCommissionCsvForShare(
+        report: DoctorCommissionReport,
+        onCsvReady: (File) -> Unit
+    ) {
+        viewModelScope.launch {
+            _isGeneratingCsv.value = true
+            try {
+                val file = withContext(Dispatchers.IO) {
+                    val csv = CsvBackupManager.exportDoctorCommissionCsv(report)
+                    val dir = File(app.cacheDir, "exports").apply { mkdirs() }
+                    val safeDocName = report.doctor.name.replace(Regex("[^A-Za-z0-9_-]"), "_").take(24)
+                    val f = File(dir, "Doctor_Commission_${safeDocName}_${System.currentTimeMillis()}.csv")
+                    f.writeText(csv, Charsets.UTF_8)
+                    f
+                }
+                onCsvReady(file)
+            } catch (e: Exception) {
+                emitMessage("CSV error: ${e.message}")
+            } finally {
+                _isGeneratingCsv.value = false
+            }
+        }
+    }
+
+    fun saveDoctorCommissionCsvToUri(
+        uri: Uri,
+        report: DoctorCommissionReport
+    ) {
+        viewModelScope.launch {
+            _isGeneratingCsv.value = true
+            try {
+                withContext(Dispatchers.IO) {
+                    val csv = CsvBackupManager.exportDoctorCommissionCsv(report)
+                    app.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(csv.toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    } ?: throw IllegalStateException("Cannot write CSV to selected location")
+                }
+                emitMessage("CSV saved to phone")
+            } catch (e: Exception) {
+                emitMessage("Save CSV failed: ${e.message}")
+            } finally {
+                _isGeneratingCsv.value = false
             }
         }
     }

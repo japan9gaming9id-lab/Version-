@@ -149,7 +149,8 @@ class CommissionEngineTest {
         val zeroLevelSettings = CommissionSettingsEntity(
             normalPercentBps = 0,
             level2PercentBps = 0,
-            globalPercentBps = 4000
+            globalPercentBps = 4000,
+            pathologyPercentBps = 0
         )
         val r = CommissionEngine.calculateEntryCommissions(
             doctor = plainDoctor,
@@ -162,5 +163,35 @@ class CommissionEngineTest {
         )
         assertEquals(400_00L, r.totalCommissionPaise)
         assertEquals(CommissionRuleSource.GLOBAL_DEFAULT, r.lineResults[0].sourceRule)
+    }
+
+    @Test
+    fun `pathology test uses editable pathologyPercentBps and respects overrides`() {
+        val pathLine = CommissionEngine.TestLineInput(
+            tempLineId = "p1",
+            testId = "cbc1",
+            testName = "CBC",
+            department = com.example.data.model.TestDepartment.PATHOLOGY,
+            level = TestLevel.NORMAL,
+            originalPricePaise = 300_00L
+        )
+        val customSettings = CommissionSettingsEntity(
+            normalPercentBps = 5000,
+            level2PercentBps = 3000,
+            globalPercentBps = 4000,
+            pathologyPercentBps = 3500 // 35%
+        )
+        val mixed = CommissionEngine.calculateEntryCommissions(
+            doctor = plainDoctor,
+            lines = listOf(testNormal, pathLine),
+            discountPaise = 0L,
+            manualOverrideType = CommissionRateType.NONE,
+            manualOverrideValue = 0L,
+            doctorTestRates = emptyMap(),
+            settings = customSettings
+        )
+        assertEquals(500_00L, mixed.lineResults[0].commissionPaise) // USG 50% of 1000
+        assertEquals(105_00L, mixed.lineResults[1].commissionPaise) // Pathology 35% of 300
+        assertEquals(605_00L, mixed.totalCommissionPaise)
     }
 }
