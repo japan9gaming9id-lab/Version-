@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import androidx.room.withTransaction
+import com.example.data.catalog.StandardTests
 import com.example.data.local.AppDatabase
 import com.example.data.local.entity.AuditLogEntity
 import com.example.data.local.entity.CommissionSettingsEntity
@@ -129,7 +130,8 @@ class LabRepository(private val db: AppDatabase) {
         normalPercentBps: Int,
         level2PercentBps: Int,
         globalPercentBps: Int,
-        pathologyPercentBps: Int = 5000
+        pathologyPercentBps: Int = 3000,
+        xrayPercentBps: Int = 3000
     ) {
         val current = getSettings()
         val updated = CommissionSettingsEntity(
@@ -138,6 +140,7 @@ class LabRepository(private val db: AppDatabase) {
             level2PercentBps = level2PercentBps.coerceIn(0, 10000),
             globalPercentBps = globalPercentBps.coerceIn(0, 10000),
             pathologyPercentBps = pathologyPercentBps.coerceIn(0, 10000),
+            xrayPercentBps = xrayPercentBps.coerceIn(0, 10000),
             updatedAt = System.currentTimeMillis()
         )
         db.withTransaction {
@@ -145,18 +148,20 @@ class LabRepository(private val db: AppDatabase) {
             if (current.normalPercentBps != updated.normalPercentBps ||
                 current.level2PercentBps != updated.level2PercentBps ||
                 current.globalPercentBps != updated.globalPercentBps ||
-                current.pathologyPercentBps != updated.pathologyPercentBps
+                current.pathologyPercentBps != updated.pathologyPercentBps ||
+                current.xrayPercentBps != updated.xrayPercentBps
             ) {
                 auditDao.insert(
                     AuditLogEntity(
                         action = AuditAction.RATE_CHANGE,
                         entityType = "SETTINGS",
                         entityId = "default",
-                        summary = "Updated commission rates: USG Normal ${MoneyUtils.bpsToPercentString(updated.normalPercentBps)}, USG L2 ${MoneyUtils.bpsToPercentString(updated.level2PercentBps)}, Pathology ${MoneyUtils.bpsToPercentString(updated.pathologyPercentBps)}, Global ${MoneyUtils.bpsToPercentString(updated.globalPercentBps)}",
+                        summary = "Updated commission rates: USG Normal ${MoneyUtils.bpsToPercentString(updated.normalPercentBps)}, USG L2 ${MoneyUtils.bpsToPercentString(updated.level2PercentBps)}, Pathology ${MoneyUtils.bpsToPercentString(updated.pathologyPercentBps)}, X-Ray ${MoneyUtils.bpsToPercentString(updated.xrayPercentBps)}, Global ${MoneyUtils.bpsToPercentString(updated.globalPercentBps)}",
                         snapshotJson = JSONObject().apply {
                             put("normalPercentBps", updated.normalPercentBps)
                             put("level2PercentBps", updated.level2PercentBps)
                             put("pathologyPercentBps", updated.pathologyPercentBps)
+                            put("xrayPercentBps", updated.xrayPercentBps)
                             put("globalPercentBps", updated.globalPercentBps)
                         }.toString()
                     )
@@ -375,7 +380,11 @@ class LabRepository(private val db: AppDatabase) {
 
     suspend fun saveTest(test: TestCatalogEntity) {
         val now = System.currentTimeMillis()
-        val defaultCategory = if (test.department == TestDepartment.PATHOLOGY) "Pathology" else "Ultrasound"
+        val defaultCategory = when (test.department) {
+            TestDepartment.USG -> "Ultrasound"
+            TestDepartment.PATHOLOGY -> "Pathology"
+            TestDepartment.XRAY -> "X-Ray"
+        }
         val toSave = test.copy(
             name = test.name.trim(),
             category = test.category.trim().ifEmpty { defaultCategory },
@@ -403,120 +412,37 @@ class LabRepository(private val db: AppDatabase) {
         }
     }
 
-    suspend fun loadStandardUsgTests(): Int {
-        val existingNames = testDao.getAll().map { it.name.trim().lowercase() }.toHashSet()
+    /**
+     * Atomically replaces the entire test catalog and its special doctor+test rates
+     * with the 78 standard tests (39 Pathology, 28 X-Ray, 11 USG).
+     * Existing patient entries, entry tests (snapshots), commissions, payments,
+     * and locked months remain completely intact because entry_tests has no FK to tests_catalog.
+     */
+    suspend fun replaceCatalogWithStandardTests(): Int {
         val now = System.currentTimeMillis()
-        val standardTests = listOf(
-            Triple("USG Whole Abdomen", "Abdomen", 900_00L to TestLevel.NORMAL),
-            Triple("USG Upper Abdomen", "Abdomen", 700_00L to TestLevel.NORMAL),
-            Triple("USG Lower Abdomen / Pelvis", "Pelvis", 700_00L to TestLevel.NORMAL),
-            Triple("USG KUB (Kidney, Ureter, Bladder)", "Urology", 800_00L to TestLevel.NORMAL),
-            Triple("USG KUB + PVR", "Urology", 900_00L to TestLevel.NORMAL),
-            Triple("USG Early Pregnancy (TVS/TAS)", "Obstetrics", 800_00L to TestLevel.NORMAL),
-            Triple("USG Obstetric / Growth Scan", "Obstetrics", 900_00L to TestLevel.NORMAL),
-            Triple("USG NT / NB Scan (11-14 Weeks)", "Obstetrics", 1400_00L to TestLevel.LEVEL_2),
-            Triple("USG Level 2 / Anomaly Scan (TIFFA)", "Obstetrics", 2200_00L to TestLevel.LEVEL_2),
-            Triple("USG Obstetric Colour Doppler", "Doppler", 1800_00L to TestLevel.LEVEL_2),
-            Triple("USG Follicular Study (Per Sitting)", "Gynaecology", 500_00L to TestLevel.NORMAL),
-            Triple("USG TVS Pelvis", "Gynaecology", 1000_00L to TestLevel.NORMAL),
-            Triple("USG Thyroid / Neck", "Small Parts", 900_00L to TestLevel.NORMAL),
-            Triple("USG Bilateral Breast (Sonomammography)", "Small Parts", 1400_00L to TestLevel.LEVEL_2),
-            Triple("USG Scrotum & Testes", "Small Parts", 900_00L to TestLevel.NORMAL),
-            Triple("USG Cranial / Neonatal Brain", "Paediatric", 1000_00L to TestLevel.NORMAL),
-            Triple("USG Carotid Colour Doppler", "Doppler", 2000_00L to TestLevel.LEVEL_2),
-            Triple("USG Lower Limb Venous / Arterial Doppler", "Doppler", 2200_00L to TestLevel.LEVEL_2)
-        )
-        val toInsert = standardTests.mapNotNull { (name, category, priceAndLevel) ->
-            if (existingNames.contains(name.lowercase())) {
-                null
-            } else {
-                TestCatalogEntity(
-                    name = name,
-                    category = category,
-                    defaultPricePaise = priceAndLevel.first,
-                    level = priceAndLevel.second,
-                    department = TestDepartment.USG,
-                    isActive = true,
-                    createdAt = now,
-                    updatedAt = now
-                )
-            }
+        val items = StandardTests.buildCatalogEntities(now)
+        db.withTransaction {
+            rateDao.deleteAll()
+            testDao.deleteAll()
+            testDao.upsertAll(items)
         }
-        if (toInsert.isNotEmpty()) {
-            testDao.upsertAll(toInsert)
-        }
-        return toInsert.size
+        return items.size
     }
 
-    suspend fun loadStandardPathologyTests(): Int {
-        val existingNames = testDao.getAll().map { it.name.trim().lowercase() }.toHashSet()
-        val now = System.currentTimeMillis()
-        val standardPathology = listOf(
-            Triple("CBC", "Hematology", 300_00L),
-            Triple("Hemoglobin", "Hematology", 150_00L),
-            Triple("ESR", "Hematology", 150_00L),
-            Triple("Blood Group", "Hematology", 150_00L),
-            Triple("Bleeding Time/Clotting Time", "Hematology", 150_00L),
-            Triple("Platelet Count", "Hematology", 200_00L),
-            Triple("Blood Sugar Fasting", "Biochemistry", 100_00L),
-            Triple("Blood Sugar PP", "Biochemistry", 100_00L),
-            Triple("Blood Sugar Random", "Biochemistry", 100_00L),
-            Triple("HbA1c", "Biochemistry", 500_00L),
-            Triple("Urine Routine", "Clinical Pathology", 150_00L),
-            Triple("Urine Culture", "Microbiology", 500_00L),
-            Triple("Lipid Profile", "Biochemistry", 600_00L),
-            Triple("Liver Function Test (LFT)", "Biochemistry", 600_00L),
-            Triple("Kidney Function Test (KFT)", "Biochemistry", 600_00L),
-            Triple("Serum Creatinine", "Biochemistry", 200_00L),
-            Triple("Blood Urea", "Biochemistry", 200_00L),
-            Triple("Uric Acid", "Biochemistry", 250_00L),
-            Triple("Serum Bilirubin", "Biochemistry", 250_00L),
-            Triple("SGOT", "Biochemistry", 200_00L),
-            Triple("SGPT", "Biochemistry", 200_00L),
-            Triple("Alkaline Phosphatase", "Biochemistry", 250_00L),
-            Triple("Serum Calcium", "Biochemistry", 250_00L),
-            Triple("Thyroid Profile (T3 T4 TSH)", "Hormones", 600_00L),
-            Triple("TSH", "Hormones", 300_00L),
-            Triple("Vitamin D", "Vitamins", 1200_00L),
-            Triple("Vitamin B12", "Vitamins", 1000_00L),
-            Triple("Widal", "Serology", 250_00L),
-            Triple("Malaria Antigen", "Serology", 350_00L),
-            Triple("Dengue NS1", "Serology", 800_00L),
-            Triple("Dengue IgG/IgM", "Serology", 800_00L),
-            Triple("Typhoid IgM", "Serology", 500_00L),
-            Triple("HIV", "Serology", 400_00L),
-            Triple("HBsAg", "Serology", 350_00L),
-            Triple("HCV", "Serology", 500_00L),
-            Triple("VDRL", "Serology", 250_00L),
-            Triple("CRP", "Immunology", 450_00L),
-            Triple("RA Factor", "Immunology", 450_00L),
-            Triple("ASO Titre", "Immunology", 450_00L),
-            Triple("Pregnancy Test (UPT)", "Clinical Pathology", 150_00L),
-            Triple("Stool Routine", "Clinical Pathology", 150_00L),
-            Triple("Sputum AFB", "Microbiology", 250_00L),
-            Triple("PSA", "Hormones", 700_00L),
-            Triple("Semen Analysis", "Clinical Pathology", 400_00L)
-        )
-        val toInsert = standardPathology.mapNotNull { (name, category, pricePaise) ->
-            if (existingNames.contains(name.lowercase())) {
-                null
-            } else {
-                TestCatalogEntity(
-                    name = name,
-                    category = category,
-                    defaultPricePaise = pricePaise,
-                    level = TestLevel.NORMAL,
-                    department = TestDepartment.PATHOLOGY,
-                    isActive = true,
-                    createdAt = now,
-                    updatedAt = now
-                )
-            }
+    suspend fun seedStandardTestsOnFreshInstallIfEmpty(
+        alreadySeeded: Boolean,
+        markSeeded: suspend () -> Unit
+    ): Boolean {
+        if (alreadySeeded) return false
+        val current = testDao.getAll()
+        val seeded = if (current.isEmpty()) {
+            replaceCatalogWithStandardTests()
+            true
+        } else {
+            false
         }
-        if (toInsert.isNotEmpty()) {
-            testDao.upsertAll(toInsert)
-        }
-        return toInsert.size
+        markSeeded()
+        return seeded
     }
 
     suspend fun saveDoctorTestRate(

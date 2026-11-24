@@ -6,9 +6,12 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -171,16 +174,20 @@ fun DepartmentBadge(
     department: TestDepartment,
     modifier: Modifier = Modifier
 ) {
-    val isUsg = department == TestDepartment.USG
-    val bg = if (isUsg) {
-        MaterialTheme.colorScheme.primaryContainer
-    } else {
-        MaterialTheme.colorScheme.secondaryContainer
+    val bg = when (department) {
+        TestDepartment.USG -> MaterialTheme.colorScheme.primaryContainer
+        TestDepartment.PATHOLOGY -> MaterialTheme.colorScheme.secondaryContainer
+        TestDepartment.XRAY -> MaterialTheme.colorScheme.tertiaryContainer
     }
-    val fg = if (isUsg) {
-        MaterialTheme.colorScheme.onPrimaryContainer
-    } else {
-        MaterialTheme.colorScheme.onSecondaryContainer
+    val fg = when (department) {
+        TestDepartment.USG -> MaterialTheme.colorScheme.onPrimaryContainer
+        TestDepartment.PATHOLOGY -> MaterialTheme.colorScheme.onSecondaryContainer
+        TestDepartment.XRAY -> MaterialTheme.colorScheme.onTertiaryContainer
+    }
+    val label = when (department) {
+        TestDepartment.USG -> str(R.string.dept_usg)
+        TestDepartment.PATHOLOGY -> str(R.string.dept_pathology)
+        TestDepartment.XRAY -> str(R.string.dept_xray)
     }
     Surface(
         shape = RoundedCornerShape(6.dp),
@@ -188,7 +195,7 @@ fun DepartmentBadge(
         modifier = modifier
     ) {
         Text(
-            text = if (isUsg) str(R.string.dept_usg) else str(R.string.dept_pathology),
+            text = label,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.SemiBold,
             color = fg,
@@ -219,61 +226,80 @@ fun DepartmentSplitCard(
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                DeptSplitMiniBox(
+                    title = str(R.string.dept_usg),
+                    testCount = split.usgTestCount,
+                    billedPaise = split.usgBilledPaise,
+                    commPaise = split.usgCommissionPaise,
+                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    accentColor = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.weight(1f)
-                ) {
-                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(str(R.string.dept_usg), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                        Text(
-                            text = "${split.usgTestCount} ${str(R.string.total_tests)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = "${str(R.string.total_billed)}: ${MoneyUtils.formatPaise(split.usgBilledPaise)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = JetBrainsMono
-                        )
-                        Text(
-                            text = "Comm: ${MoneyUtils.formatPaise(split.usgCommissionPaise)}",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontFamily = JetBrainsMono,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                )
+                DeptSplitMiniBox(
+                    title = str(R.string.dept_pathology),
+                    testCount = split.pathologyTestCount,
+                    billedPaise = split.pathologyBilledPaise,
+                    commPaise = split.pathologyCommissionPaise,
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                    accentColor = MaterialTheme.colorScheme.secondary,
                     modifier = Modifier.weight(1f)
-                ) {
-                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(str(R.string.dept_pathology), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                        Text(
-                            text = "${split.pathologyTestCount} ${str(R.string.total_tests)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = "${str(R.string.total_billed)}: ${MoneyUtils.formatPaise(split.pathologyBilledPaise)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = JetBrainsMono
-                        )
-                        Text(
-                            text = "Comm: ${MoneyUtils.formatPaise(split.pathologyCommissionPaise)}",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontFamily = JetBrainsMono,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.secondary
-                        )
-                    }
-                }
+                )
+                DeptSplitMiniBox(
+                    title = str(R.string.dept_xray),
+                    testCount = split.xrayTestCount,
+                    billedPaise = split.xrayBilledPaise,
+                    commPaise = split.xrayCommissionPaise,
+                    containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f),
+                    accentColor = MaterialTheme.colorScheme.tertiary,
+                    modifier = Modifier.weight(1f)
+                )
             }
+        }
+    }
+}
+
+@Composable
+private fun DeptSplitMiniBox(
+    title: String,
+    testCount: Int,
+    billedPaise: Long,
+    commPaise: Long,
+    containerColor: androidx.compose.ui.graphics.Color,
+    accentColor: androidx.compose.ui.graphics.Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = containerColor,
+        modifier = modifier
+    ) {
+        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                text = "$testCount ${str(R.string.total_tests)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = MoneyUtils.formatPaise(billedPaise),
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = JetBrainsMono,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = MoneyUtils.formatPaise(commPaise),
+                style = MaterialTheme.typography.labelMedium,
+                fontFamily = JetBrainsMono,
+                fontWeight = FontWeight.Bold,
+                color = accentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -493,13 +519,13 @@ fun SearchableDoctorPickerDialog(
 @Composable
 fun SearchableTestPickerDialog(
     tests: List<TestCatalogEntity>,
-    onLoadUsgPresets: (() -> Unit)? = null,
-    onLoadPathologyPresets: (() -> Unit)? = null,
+    onReplaceStandardTests: (() -> Unit)? = null,
     onSelect: (TestCatalogEntity) -> Unit,
     onDismiss: () -> Unit
 ) {
     var query by remember { mutableStateOf("") }
     var deptFilter by remember { mutableStateOf(DepartmentFilter.ALL) }
+    var showReplaceConfirm by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
 
@@ -515,6 +541,7 @@ fun SearchableTestPickerDialog(
                 DepartmentFilter.ALL -> true
                 DepartmentFilter.USG -> t.department == TestDepartment.USG
                 DepartmentFilter.PATHOLOGY -> t.department == TestDepartment.PATHOLOGY
+                DepartmentFilter.XRAY -> t.department == TestDepartment.XRAY
             }
             matchDept && DoctorCommissionCalculator.matchesTestQuery(t, query)
         }
@@ -575,13 +602,16 @@ fun SearchableTestPickerDialog(
                 )
 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     listOf(
                         DepartmentFilter.ALL to str(R.string.dept_all),
-                        DepartmentFilter.USG to str(R.string.dept_usg),
-                        DepartmentFilter.PATHOLOGY to str(R.string.dept_pathology)
+                        DepartmentFilter.PATHOLOGY to str(R.string.dept_pathology),
+                        DepartmentFilter.XRAY to str(R.string.dept_xray),
+                        DepartmentFilter.USG to str(R.string.dept_usg)
                     ).forEach { (df, label) ->
                         FilterChip(
                             selected = deptFilter == df,
@@ -591,7 +621,7 @@ fun SearchableTestPickerDialog(
                     }
                 }
 
-                if (tests.isEmpty() && (onLoadUsgPresets != null || onLoadPathologyPresets != null)) {
+                if (tests.isEmpty() && onReplaceStandardTests != null) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -604,16 +634,11 @@ fun SearchableTestPickerDialog(
                             title = str(R.string.no_result)
                         )
                         Spacer(modifier = Modifier.height(10.dp))
-                        onLoadUsgPresets?.let {
-                            OutlinedButton(onClick = it, modifier = Modifier.fillMaxWidth()) {
-                                Text(str(R.string.load_standard_usg))
-                            }
-                        }
-                        onLoadPathologyPresets?.let {
-                            Spacer(modifier = Modifier.height(6.dp))
-                            OutlinedButton(onClick = it, modifier = Modifier.fillMaxWidth()) {
-                                Text(str(R.string.load_standard_pathology))
-                            }
+                        OutlinedButton(
+                            onClick = { showReplaceConfirm = true },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(str(R.string.load_standard_replace_all))
                         }
                     }
                 } else if (filtered.isEmpty()) {
@@ -687,6 +712,27 @@ fun SearchableTestPickerDialog(
             }
         }
     }
+
+    if (showReplaceConfirm && onReplaceStandardTests != null) {
+        AlertDialog(
+            onDismissRequest = { showReplaceConfirm = false },
+            title = { Text(str(R.string.load_standard_replace_title)) },
+            text = { Text(str(R.string.load_standard_replace_msg)) },
+            confirmButton = {
+                Button(onClick = {
+                    showReplaceConfirm = false
+                    onReplaceStandardTests()
+                }) {
+                    Text(str(R.string.replace_confirm_action))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showReplaceConfirm = false }) {
+                    Text(str(R.string.cancel))
+                }
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -751,6 +797,7 @@ fun DatePickerField(
 @Composable
 fun PdfPreviewDialog(
     pdfFile: File,
+    onBeforeShare: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -784,7 +831,12 @@ fun PdfPreviewDialog(
                         fontWeight = FontWeight.Bold
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { shareFileViaProvider(context, pdfFile, "application/pdf") }) {
+                        Button(onClick = {
+                            onBeforeShare()
+                            shareFileViaProvider(context, pdfFile, "application/pdf") { err ->
+                                Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                            }
+                        }) {
                             Icon(Icons.Outlined.Share, contentDescription = str(R.string.share_pdf), modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(str(R.string.share_pdf))
@@ -851,18 +903,28 @@ private fun renderPdfPagesToBitmaps(file: File): List<Bitmap> {
     return result
 }
 
-fun shareFileViaProvider(context: Context, file: File, mimeType: String) {
-    val uri = FileProvider.getUriForFile(
-        context,
-        "${context.packageName}.fileprovider",
-        file
-    )
-    val intent = Intent(Intent.ACTION_SEND).apply {
-        type = mimeType
-        putExtra(Intent.EXTRA_STREAM, uri)
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+fun shareFileViaProvider(
+    context: Context,
+    file: File,
+    mimeType: String,
+    onError: ((String) -> Unit)? = null
+) {
+    try {
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            file
+        )
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = mimeType
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "Share"))
+    } catch (e: Exception) {
+        val msg = "Share failed: ${e.message ?: "Unable to share file"}"
+        if (onError != null) onError(msg) else Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
     }
-    context.startActivity(Intent.createChooser(intent, "Share"))
 }
 
 @Composable

@@ -81,7 +81,12 @@ private fun applyDeptFilter(
     if (filter == DepartmentFilter.ALL) {
         return entries.map { DeptFilteredAmounts(it, it.entry.finalCollectedPaise, it.entry.totalCommissionPaise) }
     }
-    val target = if (filter == DepartmentFilter.USG) TestDepartment.USG else TestDepartment.PATHOLOGY
+    val target = when (filter) {
+        DepartmentFilter.USG -> TestDepartment.USG
+        DepartmentFilter.PATHOLOGY -> TestDepartment.PATHOLOGY
+        DepartmentFilter.XRAY -> TestDepartment.XRAY
+        DepartmentFilter.ALL -> TestDepartment.USG
+    }
     return entries.mapNotNull { item ->
         val matching = item.tests.filter { it.departmentSnapshot == target }
         if (matching.isEmpty()) null
@@ -141,6 +146,7 @@ fun ReportsScreen(
         DepartmentFilter.ALL -> "All Depts"
         DepartmentFilter.USG -> "USG Only"
         DepartmentFilter.PATHOLOGY -> "Pathology Only"
+        DepartmentFilter.XRAY -> "X-Ray Only"
     }
 
     val reportData = remember(
@@ -257,6 +263,7 @@ fun ReportsScreen(
                                 DepartmentFilter.ALL -> true
                                 DepartmentFilter.USG -> t.departmentSnapshot == TestDepartment.USG
                                 DepartmentFilter.PATHOLOGY -> t.departmentSnapshot == TestDepartment.PATHOLOGY
+                                DepartmentFilter.XRAY -> t.departmentSnapshot == TestDepartment.XRAY
                             }
                         }
                         .map { t -> t to (commMap[t.id]?.commissionPaise ?: 0L) }
@@ -272,9 +279,14 @@ fun ReportsScreen(
                     ),
                     columns = listOf("Test Name", "Dept", "Count", "Billed", "Commission"),
                     rows = grouped.entries.sortedByDescending { it.value.size }.map { (key, list) ->
+                        val deptName = when (key.second) {
+                            TestDepartment.USG -> "USG"
+                            TestDepartment.PATHOLOGY -> "Pathology"
+                            TestDepartment.XRAY -> "X-Ray"
+                        }
                         listOf(
                             key.first,
-                            if (key.second == TestDepartment.USG) "USG" else "Pathology",
+                            deptName,
                             list.size.toString(),
                             MoneyUtils.formatPaise(list.sumOf { it.first.entryPricePaise }),
                             MoneyUtils.formatPaise(list.sumOf { it.second })
@@ -368,13 +380,15 @@ fun ReportsScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
                             .padding(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         listOf(
                             DepartmentFilter.ALL to str(R.string.dept_all),
                             DepartmentFilter.USG to str(R.string.dept_usg),
-                            DepartmentFilter.PATHOLOGY to str(R.string.dept_pathology)
+                            DepartmentFilter.PATHOLOGY to str(R.string.dept_pathology),
+                            DepartmentFilter.XRAY to str(R.string.dept_xray)
                         ).forEach { (df, label) ->
                             FilterChip(
                                 selected = departmentFilter == df,
@@ -513,6 +527,10 @@ fun ReportsScreen(
     }
 
     previewFile?.let { f ->
-        PdfPreviewDialog(pdfFile = f, onDismiss = { previewFile = null })
+        PdfPreviewDialog(
+            pdfFile = f,
+            onBeforeShare = { viewModel.markIgnoreNextLock() },
+            onDismiss = { previewFile = null }
+        )
     }
 }

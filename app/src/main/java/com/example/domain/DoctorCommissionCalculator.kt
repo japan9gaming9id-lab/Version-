@@ -29,7 +29,8 @@ data class DoctorCommissionPatientRow(
     val testCount: Int,
     val departments: Set<TestDepartment>,
     val billedPaise: Long,
-    val commissionPaise: Long
+    val commissionPaise: Long,
+    val runningSerialNo: Int = 0
 )
 
 data class DoctorCommissionDateGroup(
@@ -47,7 +48,10 @@ data class DepartmentSplitSummary(
     val usgCommissionPaise: Long,
     val pathologyTestCount: Int,
     val pathologyBilledPaise: Long,
-    val pathologyCommissionPaise: Long
+    val pathologyCommissionPaise: Long,
+    val xrayTestCount: Int = 0,
+    val xrayBilledPaise: Long = 0L,
+    val xrayCommissionPaise: Long = 0L
 )
 
 data class DoctorCommissionReport(
@@ -108,6 +112,9 @@ object DoctorCommissionCalculator {
         var pathCount = 0
         var pathBilled = 0L
         var pathComm = 0L
+        var xrayCount = 0
+        var xrayBilled = 0L
+        var xrayComm = 0L
 
         entries.forEach { item ->
             val commByTest = item.commissions.associateBy { it.entryTestId }
@@ -124,6 +131,11 @@ object DoctorCommissionCalculator {
                         pathBilled += t.entryPricePaise
                         pathComm += c
                     }
+                    TestDepartment.XRAY -> {
+                        xrayCount++
+                        xrayBilled += t.entryPricePaise
+                        xrayComm += c
+                    }
                 }
             }
         }
@@ -133,7 +145,10 @@ object DoctorCommissionCalculator {
             usgCommissionPaise = usgComm,
             pathologyTestCount = pathCount,
             pathologyBilledPaise = pathBilled,
-            pathologyCommissionPaise = pathComm
+            pathologyCommissionPaise = pathComm,
+            xrayTestCount = xrayCount,
+            xrayBilledPaise = xrayBilled,
+            xrayCommissionPaise = xrayComm
         )
     }
 
@@ -141,9 +156,24 @@ object DoctorCommissionCalculator {
         entries: List<PatientEntryWithDetails>,
         filter: DepartmentFilter
     ): List<PatientEntryWithDetails> {
-        if (filter == DepartmentFilter.ALL) return entries
-        val target = if (filter == DepartmentFilter.USG) TestDepartment.USG else TestDepartment.PATHOLOGY
+        val target = when (filter) {
+            DepartmentFilter.ALL -> return entries
+            DepartmentFilter.USG -> TestDepartment.USG
+            DepartmentFilter.PATHOLOGY -> TestDepartment.PATHOLOGY
+            DepartmentFilter.XRAY -> TestDepartment.XRAY
+        }
         return entries.filter { item -> item.tests.any { it.departmentSnapshot == target } }
+    }
+
+    /**
+     * Pure report-only continuous numbering across the filtered date range.
+     * Orders rows by entryDate ASC, then daily serialNo ASC, and assigns runningSerialNo = 1..N.
+     * Daily serialNo on each row remains untouched.
+     */
+    fun buildRunningSerial(rows: List<DoctorCommissionPatientRow>): List<DoctorCommissionPatientRow> {
+        return rows
+            .sortedWith(compareBy<DoctorCommissionPatientRow> { it.entryDate }.thenBy { it.serialNo })
+            .mapIndexed { idx, row -> row.copy(runningSerialNo = idx + 1) }
     }
 
     fun buildDoctorCommissionReport(
@@ -165,7 +195,7 @@ object DoctorCommissionCalculator {
         }
         val deptSplit = computeDepartmentSplit(rangeEntries)
 
-        val rows = rangeEntries.mapNotNull { item ->
+        val filteredRows = rangeEntries.mapNotNull { item ->
             val commByTest = item.commissions.associateBy { it.entryTestId }
             when (departmentFilter) {
                 DepartmentFilter.ALL -> {
@@ -181,11 +211,12 @@ object DoctorCommissionCalculator {
                         commissionPaise = item.entry.totalCommissionPaise
                     )
                 }
-                DepartmentFilter.USG, DepartmentFilter.PATHOLOGY -> {
-                    val targetDept = if (departmentFilter == DepartmentFilter.USG) {
-                        TestDepartment.USG
-                    } else {
-                        TestDepartment.PATHOLOGY
+                DepartmentFilter.USG, DepartmentFilter.PATHOLOGY, DepartmentFilter.XRAY -> {
+                    val targetDept = when (departmentFilter) {
+                        DepartmentFilter.USG -> TestDepartment.USG
+                        DepartmentFilter.PATHOLOGY -> TestDepartment.PATHOLOGY
+                        DepartmentFilter.XRAY -> TestDepartment.XRAY
+                        DepartmentFilter.ALL -> TestDepartment.USG
                     }
                     val matchingTests = item.tests.filter { it.departmentSnapshot == targetDept }
                     if (matchingTests.isEmpty()) {
@@ -207,10 +238,12 @@ object DoctorCommissionCalculator {
             }
         }
 
+        val rows = buildRunningSerial(filteredRows)
+
         val groups = rows
             .groupBy { it.entryDate }
             .map { (dateIso, dateRows) ->
-                val sortedRows = dateRows.sortedBy { it.serialNo }
+                val sortedRows = dateRows.sortedBy { it.runningSerialNo }
                 DoctorCommissionDateGroup(
                     dateIso = dateIso,
                     patientCount = sortedRows.size,

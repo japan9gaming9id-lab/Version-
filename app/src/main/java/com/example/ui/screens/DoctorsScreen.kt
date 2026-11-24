@@ -620,7 +620,11 @@ fun DoctorDetailScreen(
     }
 
     generatedPdfFile?.let { file ->
-        PdfPreviewDialog(pdfFile = file, onDismiss = { generatedPdfFile = null })
+        PdfPreviewDialog(
+            pdfFile = file,
+            onBeforeShare = { viewModel.markIgnoreNextLock() },
+            onDismiss = { generatedPdfFile = null }
+        )
     }
 }
 

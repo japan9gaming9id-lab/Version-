@@ -150,7 +150,8 @@ class CommissionEngineTest {
             normalPercentBps = 0,
             level2PercentBps = 0,
             globalPercentBps = 4000,
-            pathologyPercentBps = 0
+            pathologyPercentBps = 0,
+            xrayPercentBps = 0
         )
         val r = CommissionEngine.calculateEntryCommissions(
             doctor = plainDoctor,
@@ -166,24 +167,37 @@ class CommissionEngineTest {
     }
 
     @Test
-    fun `pathology test uses editable pathologyPercentBps and respects overrides`() {
+    fun `pathology and xray tests default to 30 percent and respect editable rates`() {
+        val defaults = CommissionSettingsEntity()
+        assertEquals(3000, defaults.pathologyPercentBps)
+        assertEquals(3000, defaults.xrayPercentBps)
+
         val pathLine = CommissionEngine.TestLineInput(
             tempLineId = "p1",
             testId = "cbc1",
             testName = "CBC",
             department = com.example.data.model.TestDepartment.PATHOLOGY,
             level = TestLevel.NORMAL,
-            originalPricePaise = 300_00L
+            originalPricePaise = 400_00L
+        )
+        val xrayLine = CommissionEngine.TestLineInput(
+            tempLineId = "x1",
+            testId = "chest1",
+            testName = "CHEST AP/PA",
+            department = com.example.data.model.TestDepartment.XRAY,
+            level = TestLevel.NORMAL,
+            originalPricePaise = 400_00L
         )
         val customSettings = CommissionSettingsEntity(
             normalPercentBps = 5000,
             level2PercentBps = 3000,
             globalPercentBps = 4000,
-            pathologyPercentBps = 3500 // 35%
+            pathologyPercentBps = 3500, // 35%
+            xrayPercentBps = 2500       // 25%
         )
         val mixed = CommissionEngine.calculateEntryCommissions(
             doctor = plainDoctor,
-            lines = listOf(testNormal, pathLine),
+            lines = listOf(testNormal, pathLine, xrayLine),
             discountPaise = 0L,
             manualOverrideType = CommissionRateType.NONE,
             manualOverrideValue = 0L,
@@ -191,7 +205,20 @@ class CommissionEngineTest {
             settings = customSettings
         )
         assertEquals(500_00L, mixed.lineResults[0].commissionPaise) // USG 50% of 1000
-        assertEquals(105_00L, mixed.lineResults[1].commissionPaise) // Pathology 35% of 300
-        assertEquals(605_00L, mixed.totalCommissionPaise)
+        assertEquals(140_00L, mixed.lineResults[1].commissionPaise) // Pathology 35% of 400
+        assertEquals(100_00L, mixed.lineResults[2].commissionPaise) // X-Ray 25% of 400
+        assertEquals(740_00L, mixed.totalCommissionPaise)
+
+        val defaultMixed = CommissionEngine.calculateEntryCommissions(
+            doctor = plainDoctor,
+            lines = listOf(pathLine, xrayLine),
+            discountPaise = 0L,
+            manualOverrideType = CommissionRateType.NONE,
+            manualOverrideValue = 0L,
+            doctorTestRates = emptyMap(),
+            settings = defaults
+        )
+        assertEquals(120_00L, defaultMixed.lineResults[0].commissionPaise) // 30% of 400
+        assertEquals(120_00L, defaultMixed.lineResults[1].commissionPaise) // 30% of 400
     }
 }

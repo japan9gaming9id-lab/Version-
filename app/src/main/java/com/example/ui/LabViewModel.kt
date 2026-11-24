@@ -3,6 +3,7 @@ package com.example.ui
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -119,6 +120,12 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
     private val _isBackupRunning = MutableStateFlow(false)
     val isBackupRunning: StateFlow<Boolean> = _isBackupRunning.asStateFlow()
 
+    @Volatile
+    private var ignoreNextLock: Boolean = false
+
+    private var pendingSavePdfBytes: ByteArray? = null
+    private var pendingSaveCsvBytes: ByteArray? = null
+
     val preferences: StateFlow<AppPreferences> = settingsStore.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppPreferences())
 
@@ -231,6 +238,9 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
             val initialPrefs = settingsStore.preferencesFlow.first()
             _isAppLocked.value = initialPrefs.appLockEnabled && initialPrefs.hasPinConfigured
             repository.getSettings()
+            repository.seedStandardTestsOnFreshInstallIfEmpty(initialPrefs.standardCatalogSeeded) {
+                settingsStore.markStandardCatalogSeeded()
+            }
         }
     }
 
@@ -238,7 +248,15 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { _events.emit(msg) }
     }
 
+    fun markIgnoreNextLock() {
+        ignoreNextLock = true
+    }
+
     fun onAppBackgrounded() {
+        if (ignoreNextLock) {
+            ignoreNextLock = false
+            return
+        }
         val prefs = preferences.value
         if (prefs.appLockEnabled && prefs.hasPinConfigured) {
             _isAppLocked.value = true
@@ -324,10 +342,11 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
         normalBps: Int,
         level2Bps: Int,
         globalBps: Int,
-        pathologyBps: Int = 5000
+        pathologyBps: Int = 3000,
+        xrayBps: Int = 3000
     ) {
         viewModelScope.launch {
-            repository.updateCommissionSettings(normalBps, level2Bps, globalBps, pathologyBps)
+            repository.updateCommissionSettings(normalBps, level2Bps, globalBps, pathologyBps, xrayBps)
             emitMessage("Commission settings updated")
         }
     }
@@ -384,19 +403,15 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun loadStandardUsgTests() {
+    fun replaceCatalogWithStandardTests() {
         viewModelScope.launch {
-            val added = repository.loadStandardUsgTests()
-            val msg = if (added > 0) "Loaded $added standard USG tests" else "All standard USG tests already present"
-            emitMessage(msg)
-        }
-    }
-
-    fun loadStandardPathologyTests() {
-        viewModelScope.launch {
-            val added = repository.loadStandardPathologyTests()
-            val msg = if (added > 0) "Loaded $added standard Pathology tests" else "All standard Pathology tests already present"
-            emitMessage(msg)
+            try {
+                val count = repository.replaceCatalogWithStandardTests()
+                settingsStore.markStandardCatalogSeeded()
+                emitMessage("Loaded $count standard tests")
+            } catch (e: Exception) {
+                emitMessage("Failed to load tests: ${e.message ?: "Unknown error"}")
+            }
         }
     }
 
@@ -520,15 +535,15 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val csv = withContext(Dispatchers.IO) { csvManager.exportToCsv() }
                 withContext(Dispatchers.IO) {
-                    app.contentResolver.openOutputStream(uri)?.use { out ->
+                    app.contentResolver.openOutputStream(uri, "w")?.use { out ->
                         out.write(csv.toByteArray(Charsets.UTF_8))
                         out.flush()
                     } ?: throw IllegalStateException("Cannot write to selected file")
                 }
                 settingsStore.recordBackupResult(System.currentTimeMillis(), "Manual CSV exported")
-                emitMessage("CSV exported successfully")
+                emitMessage("Saved")
             } catch (e: Exception) {
-                emitMessage("Export failed: ${e.message}")
+                emitMessage("Save failed: ${e.message ?: "Unknown error"}")
             } finally {
                 _isBackupRunning.value = false
             }
@@ -670,31 +685,74 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 onPdfReady(file)
             } catch (e: Exception) {
-                emitMessage("PDF error: ${e.message}")
+                val msg = "PDF error: ${e.message ?: "Unable to generate PDF"}"
+                emitMessage(msg)
+                Toast.makeText(app, msg, Toast.LENGTH_LONG).show()
             } finally {
                 _isGeneratingPdf.value = false
             }
         }
     }
 
-    fun saveDoctorCommissionPdfToUri(
-        uri: Uri,
-        report: DoctorCommissionReport
+    fun prepareDoctorCommissionPdfForSave(
+        report: DoctorCommissionReport,
+        onReady: (suggestedFileName: String) -> Unit
     ) {
         viewModelScope.launch {
             _isGeneratingPdf.value = true
             try {
-                withContext(Dispatchers.IO) {
+                val fileName = withContext(Dispatchers.IO) {
                     val tempPdf = DoctorStatementPdfGenerator.generateDoctorCommissionPdf(app, report)
-                    app.contentResolver.openOutputStream(uri)?.use { out ->
-                        tempPdf.inputStream().use { input -> input.copyTo(out) }
-                        out.flush()
-                    } ?: throw IllegalStateException("Cannot write PDF to selected location")
+                    val bytes = try {
+                        tempPdf.readBytes()
+                    } finally {
+                        runCatching { tempPdf.delete() }
+                    }
+                    if (bytes.isEmpty()) {
+                        throw IllegalStateException("Generated PDF was empty")
+                    }
+                    pendingSavePdfBytes = bytes
+                    val safeDoc = report.doctor.name.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "Doctor" }.take(20)
+                    "Commission_${safeDoc}_${report.fromDate}_to_${report.toDate}.pdf"
                 }
-                emitMessage("PDF saved to phone")
+                onReady(fileName)
             } catch (e: Exception) {
-                emitMessage("Save PDF failed: ${e.message}")
+                pendingSavePdfBytes = null
+                val msg = "Save failed: ${e.message ?: "Unable to prepare PDF"}"
+                emitMessage(msg)
+                Toast.makeText(app, msg, Toast.LENGTH_LONG).show()
             } finally {
+                _isGeneratingPdf.value = false
+            }
+        }
+    }
+
+    fun writePendingDoctorCommissionPdfToUri(uri: Uri?) {
+        if (uri == null) {
+            pendingSavePdfBytes = null
+            return
+        }
+        viewModelScope.launch {
+            _isGeneratingPdf.value = true
+            try {
+                withContext(Dispatchers.IO) {
+                    val bytes = pendingSavePdfBytes
+                        ?: throw IllegalStateException("No PDF bytes available to write")
+                    val stream = app.contentResolver.openOutputStream(uri, "w")
+                        ?: throw IllegalStateException("Cannot open destination file")
+                    stream.use { out ->
+                        out.write(bytes)
+                        out.flush()
+                    }
+                }
+                emitMessage("Saved")
+                Toast.makeText(app, "Saved", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                val msg = "Save failed: ${e.message ?: "Write error"}"
+                emitMessage(msg)
+                Toast.makeText(app, msg, Toast.LENGTH_LONG).show()
+            } finally {
+                pendingSavePdfBytes = null
                 _isGeneratingPdf.value = false
             }
         }
@@ -710,38 +768,73 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
                 val file = withContext(Dispatchers.IO) {
                     val csv = CsvBackupManager.exportDoctorCommissionCsv(report)
                     val dir = File(app.cacheDir, "exports").apply { mkdirs() }
-                    val safeDocName = report.doctor.name.replace(Regex("[^A-Za-z0-9_-]"), "_").take(24)
+                    val safeDocName = report.doctor.name.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "Doctor" }.take(24)
                     val f = File(dir, "Doctor_Commission_${safeDocName}_${System.currentTimeMillis()}.csv")
                     f.writeText(csv, Charsets.UTF_8)
                     f
                 }
                 onCsvReady(file)
             } catch (e: Exception) {
-                emitMessage("CSV error: ${e.message}")
+                val msg = "CSV error: ${e.message ?: "Unable to generate CSV"}"
+                emitMessage(msg)
+                Toast.makeText(app, msg, Toast.LENGTH_LONG).show()
             } finally {
                 _isGeneratingCsv.value = false
             }
         }
     }
 
-    fun saveDoctorCommissionCsvToUri(
-        uri: Uri,
-        report: DoctorCommissionReport
+    fun prepareDoctorCommissionCsvForSave(
+        report: DoctorCommissionReport,
+        onReady: (suggestedFileName: String) -> Unit
     ) {
         viewModelScope.launch {
             _isGeneratingCsv.value = true
             try {
-                withContext(Dispatchers.IO) {
+                val fileName = withContext(Dispatchers.IO) {
                     val csv = CsvBackupManager.exportDoctorCommissionCsv(report)
-                    app.contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(csv.toByteArray(Charsets.UTF_8))
-                        out.flush()
-                    } ?: throw IllegalStateException("Cannot write CSV to selected location")
+                    pendingSaveCsvBytes = csv.toByteArray(Charsets.UTF_8)
+                    val safeDoc = report.doctor.name.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "Doctor" }.take(20)
+                    "Commission_${safeDoc}_${report.fromDate}_to_${report.toDate}.csv"
                 }
-                emitMessage("CSV saved to phone")
+                onReady(fileName)
             } catch (e: Exception) {
-                emitMessage("Save CSV failed: ${e.message}")
+                pendingSaveCsvBytes = null
+                val msg = "Save failed: ${e.message ?: "Unable to prepare CSV"}"
+                emitMessage(msg)
+                Toast.makeText(app, msg, Toast.LENGTH_LONG).show()
             } finally {
+                _isGeneratingCsv.value = false
+            }
+        }
+    }
+
+    fun writePendingDoctorCommissionCsvToUri(uri: Uri?) {
+        if (uri == null) {
+            pendingSaveCsvBytes = null
+            return
+        }
+        viewModelScope.launch {
+            _isGeneratingCsv.value = true
+            try {
+                withContext(Dispatchers.IO) {
+                    val bytes = pendingSaveCsvBytes
+                        ?: throw IllegalStateException("No CSV bytes available to write")
+                    val stream = app.contentResolver.openOutputStream(uri, "w")
+                        ?: throw IllegalStateException("Cannot open destination file")
+                    stream.use { out ->
+                        out.write(bytes)
+                        out.flush()
+                    }
+                }
+                emitMessage("Saved")
+                Toast.makeText(app, "Saved", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                val msg = "Save failed: ${e.message ?: "Write error"}"
+                emitMessage(msg)
+                Toast.makeText(app, msg, Toast.LENGTH_LONG).show()
+            } finally {
+                pendingSaveCsvBytes = null
                 _isGeneratingCsv.value = false
             }
         }

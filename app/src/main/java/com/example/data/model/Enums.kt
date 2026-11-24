@@ -13,13 +13,15 @@ enum class TestLevel {
 
 enum class TestDepartment {
     USG,
-    PATHOLOGY
+    PATHOLOGY,
+    XRAY
 }
 
 enum class DepartmentFilter {
     ALL,
     USG,
-    PATHOLOGY
+    PATHOLOGY,
+    XRAY
 }
 
 enum class Gender {

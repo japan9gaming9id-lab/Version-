@@ -190,7 +190,10 @@ fun BackupRestoreScreen(
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
-                                onClick = { folderPickerLauncher.launch(null) },
+                                onClick = {
+                                    viewModel.markIgnoreNextLock()
+                                    folderPickerLauncher.launch(null)
+                                },
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Icon(Icons.Outlined.FolderOpen, contentDescription = str(R.string.choose_backup_folder))
@@ -232,6 +235,7 @@ fun BackupRestoreScreen(
                         Button(
                             onClick = {
                                 val ts = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                                viewModel.markIgnoreNextLock()
                                 exportLauncher.launch("medico_lab_backup_$ts.csv")
                             },
                             modifier = Modifier.fillMaxWidth()
@@ -243,7 +247,10 @@ fun BackupRestoreScreen(
                         OutlinedButton(
                             onClick = {
                                 viewModel.prepareCsvForShare { file ->
-                                    shareFileViaProvider(context, file, "text/csv")
+                                    viewModel.markIgnoreNextLock()
+                                    shareFileViaProvider(context, file, "text/csv") { err ->
+                                        viewModel.emitMessage(err)
+                                    }
                                 }
                             },
                             modifier = Modifier.fillMaxWidth()
@@ -272,7 +279,10 @@ fun BackupRestoreScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Button(
-                            onClick = { importLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "*/*")) },
+                            onClick = {
+                                viewModel.markIgnoreNextLock()
+                                importLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "*/*"))
+                            },
                             enabled = !isParsingCsv && !isBackupRunning,
                             modifier = Modifier.fillMaxWidth()
                         ) {

@@ -30,6 +30,7 @@ import androidx.compose.material.icons.outlined.PersonSearch
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -129,19 +130,13 @@ fun DoctorCommissionScreen(
     val savePdfLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/pdf")
     ) { uri ->
-        val r = report
-        if (uri != null && r != null) {
-            viewModel.saveDoctorCommissionPdfToUri(uri, r)
-        }
+        viewModel.writePendingDoctorCommissionPdfToUri(uri)
     }
 
     val saveCsvLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/csv")
     ) { uri ->
-        val r = report
-        if (uri != null && r != null) {
-            viewModel.saveDoctorCommissionCsvToUri(uri, r)
-        }
+        viewModel.writePendingDoctorCommissionCsvToUri(uri)
     }
 
     Scaffold(
@@ -274,15 +269,18 @@ fun DoctorCommissionScreen(
                         )
                     }
 
-                    // Department Filter Chips: All / USG / Pathology
+                    // Department Filter Chips: All / USG / Pathology / X-Ray
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         listOf(
                             DepartmentFilter.ALL to str(R.string.dept_all),
                             DepartmentFilter.USG to str(R.string.dept_usg),
-                            DepartmentFilter.PATHOLOGY to str(R.string.dept_pathology)
+                            DepartmentFilter.PATHOLOGY to str(R.string.dept_pathology),
+                            DepartmentFilter.XRAY to str(R.string.dept_xray)
                         ).forEach { (filter, label) ->
                             FilterChip(
                                 selected = departmentFilter == filter,
@@ -385,7 +383,6 @@ fun DoctorCommissionScreen(
 
                 // Download & Share Action Buttons: PDF + CSV
                 item {
-                    val safeDoc = report.doctor.name.replace(Regex("[^A-Za-z0-9_-]"), "_").take(20)
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surface,
@@ -394,22 +391,51 @@ fun DoctorCommissionScreen(
                     ) {
                         Column(
                             modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = str(R.string.a4_pdf_label),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                IconButton(
+                                    enabled = !isGeneratingPdf,
+                                    onClick = {
+                                        viewModel.generateDoctorCommissionPdf(report) { file ->
+                                            previewPdfFile = file
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("doctor_commission_preview_pdf_btn")
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.Visibility,
+                                        contentDescription = str(R.string.preview_pdf),
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Button(
                                     onClick = {
-                                        viewModel.generateDoctorCommissionPdf(report) { file ->
-                                            previewPdfFile = file
+                                        viewModel.prepareDoctorCommissionPdfForSave(report) { fileName ->
+                                            viewModel.markIgnoreNextLock()
+                                            runCatching { savePdfLauncher.launch(fileName) }.onFailure { err ->
+                                                viewModel.emitMessage("Save failed: ${err.message ?: "Unable to open file picker"}")
+                                            }
                                         }
                                     },
                                     enabled = !isGeneratingPdf,
                                     modifier = Modifier
                                         .weight(1f)
-                                        .testTag("doctor_commission_share_pdf_btn")
+                                        .testTag("doctor_commission_save_pdf_btn")
                                 ) {
                                     if (isGeneratingPdf) {
                                         CircularProgressIndicator(
@@ -420,34 +446,79 @@ fun DoctorCommissionScreen(
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(str(R.string.generating_pdf), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     } else {
-                                        Icon(Icons.Outlined.PictureAsPdf, contentDescription = str(R.string.share_pdf), modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Outlined.Download, contentDescription = str(R.string.download_pdf), modifier = Modifier.size(18.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text(str(R.string.share_pdf), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(str(R.string.download_pdf), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                 }
                                 OutlinedButton(
                                     onClick = {
-                                        savePdfLauncher.launch("Commission_${safeDoc}_${report.fromDate}_to_${report.toDate}.pdf")
+                                        viewModel.generateDoctorCommissionPdf(report) { file ->
+                                            viewModel.markIgnoreNextLock()
+                                            shareFileViaProvider(context, file, "application/pdf") { err ->
+                                                viewModel.emitMessage(err)
+                                            }
+                                        }
                                     },
                                     enabled = !isGeneratingPdf,
                                     modifier = Modifier
                                         .weight(1f)
-                                        .testTag("doctor_commission_save_pdf_btn")
+                                        .testTag("doctor_commission_share_pdf_btn")
                                 ) {
-                                    Icon(Icons.Outlined.Download, contentDescription = str(R.string.download_pdf), modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(str(R.string.download_pdf), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (isGeneratingPdf) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(str(R.string.generating_pdf), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    } else {
+                                        Icon(Icons.Outlined.PictureAsPdf, contentDescription = str(R.string.share_action), modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(str(R.string.share_action), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
                                 }
                             }
 
+                            HorizontalDivider()
+
+                            Text(
+                                text = str(R.string.csv_file_label),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 OutlinedButton(
                                     onClick = {
+                                        viewModel.prepareDoctorCommissionCsvForSave(report) { fileName ->
+                                            viewModel.markIgnoreNextLock()
+                                            runCatching { saveCsvLauncher.launch(fileName) }.onFailure { err ->
+                                                viewModel.emitMessage("Save failed: ${err.message ?: "Unable to open file picker"}")
+                                            }
+                                        }
+                                    },
+                                    enabled = !isGeneratingCsv,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("doctor_commission_save_csv_btn")
+                                ) {
+                                    if (isGeneratingCsv) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(str(R.string.generating_csv), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    } else {
+                                        Icon(Icons.Outlined.Download, contentDescription = str(R.string.download_csv), modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(str(R.string.download_csv), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = {
                                         viewModel.prepareDoctorCommissionCsvForShare(report) { file ->
-                                            shareFileViaProvider(context, file, "text/csv")
+                                            viewModel.markIgnoreNextLock()
+                                            shareFileViaProvider(context, file, "text/csv") { err ->
+                                                viewModel.emitMessage(err)
+                                            }
                                         }
                                     },
                                     enabled = !isGeneratingCsv,
@@ -460,39 +531,26 @@ fun DoctorCommissionScreen(
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(str(R.string.generating_csv), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     } else {
-                                        Icon(Icons.Outlined.Share, contentDescription = str(R.string.share_csv), modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Outlined.Share, contentDescription = str(R.string.share_action), modifier = Modifier.size(18.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text(str(R.string.share_csv), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(str(R.string.share_action), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        saveCsvLauncher.launch("Commission_${safeDoc}_${report.fromDate}_to_${report.toDate}.csv")
-                                    },
-                                    enabled = !isGeneratingCsv,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("doctor_commission_save_csv_btn")
-                                ) {
-                                    Icon(Icons.Outlined.Download, contentDescription = str(R.string.download_csv), modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(str(R.string.download_csv), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
                     }
                 }
 
-                // Date-Wise Section Header
+                // Date-Wise Section Header (chronological order matching continuous Sr. No. 1..N)
                 item {
                     Text(
-                        text = "${str(R.string.date_wise_entries)} (${report.dateGroupsNewestFirst.size})",
+                        text = "${str(R.string.date_wise_entries)} (${report.dateGroupsChronological.size})",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                 }
 
-                if (report.dateGroupsNewestFirst.isEmpty()) {
+                if (report.dateGroupsChronological.isEmpty()) {
                     item {
                         EmptyStateCard(
                             icon = Icons.Outlined.ReceiptLong,
@@ -500,7 +558,7 @@ fun DoctorCommissionScreen(
                         )
                     }
                 } else {
-                    items(report.dateGroupsNewestFirst, key = { it.dateIso }) { group ->
+                    items(report.dateGroupsChronological, key = { it.dateIso }) { group ->
                         val expanded = expandedDates.contains(group.dateIso)
                         DateCommissionGroupCard(
                             group = group,
@@ -537,6 +595,7 @@ fun DoctorCommissionScreen(
     previewPdfFile?.let { file ->
         PdfPreviewDialog(
             pdfFile = file,
+            onBeforeShare = { viewModel.markIgnoreNextLock() },
             onDismiss = { previewPdfFile = null }
         )
     }
@@ -644,17 +703,26 @@ private fun DateCommissionGroupCard(
                             verticalAlignment = Alignment.Top,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer
-                            ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer
+                                ) {
+                                    Text(
+                                        text = if (row.runningSerialNo > 0) "Sr. ${row.runningSerialNo}" else "#${row.serialNo}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontFamily = JetBrainsMono,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
                                 Text(
-                                    text = "#${row.serialNo}",
-                                    style = MaterialTheme.typography.labelMedium,
+                                    text = "Day #${row.serialNo}",
+                                    style = MaterialTheme.typography.labelSmall,
                                     fontFamily = JetBrainsMono,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 2.dp)
                                 )
                             }
                             Spacer(modifier = Modifier.width(10.dp))

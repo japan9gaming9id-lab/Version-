@@ -27,7 +27,7 @@
     <string name="doctors_pending_balances">डॉक्टरों का बकाया</string>
     <string name="recent_entries">हाल की प्रविष्टियाँ</string>
     <string name="no_data_yet">अभी तक कोई डेटा दर्ज नहीं है</string>
-    <string name="empty_dashboard_tip">डॉक्टर जोड़ें, USG या पैथोलॉजी जांच लोड करें और पहली मरीज़ प्रविष्टि बनाएँ।</string>
+    <string name="empty_dashboard_tip">डॉक्टर जोड़ें, USG, पैथोलॉजी या एक्स-रे जांच लोड करें और पहली मरीज़ प्रविष्टि बनाएँ।</string>
     <string name="total_label">कुल</string>
     <string name="peak_label">शिखर</string>
     <string name="paid_label">भुगतान</string>
@@ -48,7 +48,7 @@
     <string name="self_no_doctor">स्वयं / बिना डॉक्टर (0% कमीशन)</string>
     <string name="tests_performed">की गई जांचें</string>
     <string name="add_test">+ जांच जोड़ें</string>
-    <string name="pick_test">USG / पैथोलॉजी जांच चुनें</string>
+    <string name="pick_test">USG / पैथोलॉजी / एक्स-रे जांच चुनें</string>
     <string name="price_rs">शुल्क (₹)</string>
     <string name="discount_rs">छूट (₹)</string>
     <string name="manual_commission_override">मैनुअल कमीशन ओवरराइड</string>
@@ -125,8 +125,12 @@
     <string name="department_split">विभागवार विवरण</string>
     <string name="date_wise_entries">दिनांक-वार कमीशन</string>
     <string name="patients_count_fmt">%1$d मरीज़</string>
-    <string name="download_pdf">PDF सहेजें</string>
-    <string name="download_csv">CSV सहेजें</string>
+    <string name="download_pdf">फ़ोन में सहेजें</string>
+    <string name="download_csv">फ़ोन में सहेजें</string>
+    <string name="share_action">शेयर करें</string>
+    <string name="preview_pdf">देखें</string>
+    <string name="a4_pdf_label">A4 PDF स्टेटमेंट</string>
+    <string name="csv_file_label">CSV स्प्रेडशीट</string>
     <string name="generating_pdf">PDF बन रहा है…</string>
     <string name="generating_csv">CSV बन रहा है…</string>
     <string name="no_doctor_selected_title">कमीशन देखने के लिए डॉक्टर चुनें</string>
@@ -136,6 +140,7 @@
     <string name="dept_all">सभी</string>
     <string name="dept_usg">USG</string>
     <string name="dept_pathology">पैथोलॉजी</string>
+    <string name="dept_xray">एक्स-रे</string>
     <string name="test_department">विभाग</string>
     <string name="search_test_hint">जांच या श्रेणी खोजें…</string>
     <string name="no_result">कोई परिणाम नहीं</string>
@@ -161,7 +166,7 @@
     <!-- More & Sub-screens -->
     <string name="more_title">लैब प्रबंधन</string>
     <string name="tests_catalog">जांच कैटलॉग</string>
-    <string name="tests_catalog_sub">USG और पैथोलॉजी जांच शुल्क व कमीशन नियम</string>
+    <string name="tests_catalog_sub">USG, पैथोलॉजी और एक्स-रे जांच शुल्क व कमीशन नियम</string>
     <string name="special_rates_title">डॉक्टर + जांच विशेष दरें</string>
     <string name="special_rates_sub">प्रत्येक डॉक्टर के लिए विशेष कमीशन नियम</string>
     <string name="reports_title">रिपोर्ट और PDF</string>
@@ -178,9 +183,11 @@
     <string name="settings_sub">डिफ़ॉल्ट %, थीम और लाइव भाषा</string>
 
     <!-- Tests Catalog -->
-    <string name="load_standard_usg">मानक USG जांचें लोड करें</string>
-    <string name="load_standard_pathology">मानक पैथोलॉजी जांचें लोड करें</string>
-    <string name="sample_prices_note">डिफ़ॉल्ट शुल्क केवल नमूना हैं — किसी भी जांच को टैप करके शुल्क कभी भी बदलें।</string>
+    <string name="load_standard_replace_all">मानक जांचें लोड करें (सभी बदलें)</string>
+    <string name="load_standard_replace_title">जांच कैटलॉग बदलें?</string>
+    <string name="load_standard_replace_msg">इससे मौजूदा सभी कैटलॉग जांचें और विशेष दरें हटकर 78 मानक पैथोलॉजी, एक्स-रे और USG जांचें लोड हो जाएँगी। पुरानी मरीज़ प्रविष्टियाँ और भुगतान सुरक्षित रहेंगे।</string>
+    <string name="replace_confirm_action">सभी बदलें</string>
+    <string name="sample_prices_note">डिफ़ॉल्ट शुल्क कभी भी बदले जा सकते हैं — किसी भी जांच को टैप करके शुल्क संपादित करें।</string>
     <string name="add_test_catalog">जांच जोड़ें</string>
     <string name="edit_test_catalog">जांच संपादित करें</string>
     <string name="test_name">जांच का नाम *</string>
@@ -200,6 +207,7 @@
     <string name="normal_level_pct">USG सामान्य जांच कमीशन (%)</string>
     <string name="level2_pct">USG लेवल 2 जांच कमीशन (%)</string>
     <string name="pathology_pct">पैथोलॉजी कमीशन (%)</string>
+    <string name="xray_pct">एक्स-रे कमीशन (%)</string>
     <string name="global_pct">ग्लोबल फ़ॉलबैक कमीशन (%)</string>
     <string name="theme_mode">थीम</string>
     <string name="theme_light">लाइट</string>

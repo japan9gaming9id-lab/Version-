@@ -88,6 +88,7 @@ fun SettingsScreen(
     var normalPct by remember(commSettings) { mutableStateOf(MoneyUtils.bpsToEditablePercent(commSettings.normalPercentBps)) }
     var level2Pct by remember(commSettings) { mutableStateOf(MoneyUtils.bpsToEditablePercent(commSettings.level2PercentBps)) }
     var pathologyPct by remember(commSettings) { mutableStateOf(MoneyUtils.bpsToEditablePercent(commSettings.pathologyPercentBps)) }
+    var xrayPct by remember(commSettings) { mutableStateOf(MoneyUtils.bpsToEditablePercent(commSettings.xrayPercentBps)) }
     var globalPct by remember(commSettings) { mutableStateOf(MoneyUtils.bpsToEditablePercent(commSettings.globalPercentBps)) }
 
     Scaffold(
@@ -145,6 +146,16 @@ fun SettingsScreen(
                                 .testTag("settings_pathology_pct_input")
                         )
                         OutlinedTextField(
+                            value = xrayPct,
+                            onValueChange = { xrayPct = it },
+                            label = { Text(str(R.string.xray_pct)) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_xray_pct_input")
+                        )
+                        OutlinedTextField(
                             value = globalPct,
                             onValueChange = { globalPct = it },
                             label = { Text(str(R.string.global_pct)) },
@@ -156,9 +167,10 @@ fun SettingsScreen(
                             onClick = {
                                 val n = MoneyUtils.parsePercentToBps(normalPct) ?: 5000
                                 val l2 = MoneyUtils.parsePercentToBps(level2Pct) ?: 3000
-                                val p = MoneyUtils.parsePercentToBps(pathologyPct) ?: 5000
+                                val p = MoneyUtils.parsePercentToBps(pathologyPct) ?: 3000
+                                val x = MoneyUtils.parsePercentToBps(xrayPct) ?: 3000
                                 val g = MoneyUtils.parsePercentToBps(globalPct) ?: 4000
-                                viewModel.updateCommissionSettings(n, l2, g, p)
+                                viewModel.updateCommissionSettings(n, l2, g, p, x)
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) { Text(str(R.string.save)) }

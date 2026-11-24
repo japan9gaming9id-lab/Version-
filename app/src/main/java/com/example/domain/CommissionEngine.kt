@@ -173,6 +173,7 @@ object CommissionEngine {
                 else -> {
                     val deptOrLevelBps = when (line.department) {
                         TestDepartment.PATHOLOGY -> settings.pathologyPercentBps
+                        TestDepartment.XRAY -> settings.xrayPercentBps
                         TestDepartment.USG -> when (line.level) {
                             TestLevel.NORMAL -> settings.normalPercentBps
                             TestLevel.LEVEL_2 -> settings.level2PercentBps

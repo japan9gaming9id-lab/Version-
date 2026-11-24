@@ -95,22 +95,40 @@ class CsvBackupManager(
                         "USG Commission", MoneyUtils.formatPaise(report.departmentSplit.usgCommissionPaise, false),
                         "Pathology Tests", report.departmentSplit.pathologyTestCount.toString(),
                         "Pathology Billed", MoneyUtils.formatPaise(report.departmentSplit.pathologyBilledPaise, false),
-                        "Pathology Commission", MoneyUtils.formatPaise(report.departmentSplit.pathologyCommissionPaise, false)
+                        "Pathology Commission", MoneyUtils.formatPaise(report.departmentSplit.pathologyCommissionPaise, false),
+                        "X-Ray Tests", report.departmentSplit.xrayTestCount.toString(),
+                        "X-Ray Billed", MoneyUtils.formatPaise(report.departmentSplit.xrayBilledPaise, false),
+                        "X-Ray Commission", MoneyUtils.formatPaise(report.departmentSplit.xrayCommissionPaise, false)
                     )
                 )
             )
             sb.appendLine()
-            sb.appendLine(encodeRow(listOf("Date", "Serial No", "Patient Name", "Departments", "Tests", "Billed (Rs)", "Commission (Rs)")))
+            sb.appendLine(
+                encodeRow(
+                    listOf(
+                        "Sr. No.",
+                        "Date",
+                        "Day Sr.",
+                        "Patient Name",
+                        "Tests Performed",
+                        "Total Price",
+                        "Total Commission"
+                    )
+                )
+            )
 
+            var fallbackSr = 0
             report.dateGroupsChronological.forEach { group ->
                 group.rows.forEach { row ->
+                    fallbackSr++
+                    val sr = if (row.runningSerialNo > 0) row.runningSerialNo else fallbackSr
                     sb.appendLine(
                         encodeRow(
                             listOf(
+                                sr.toString(),
                                 row.entryDate,
                                 "#${row.serialNo}",
                                 row.patientName,
-                                row.departments.joinToString("+") { it.name },
                                 row.testsSummary,
                                 MoneyUtils.paiseToEditableRupees(row.billedPaise),
                                 MoneyUtils.paiseToEditableRupees(row.commissionPaise)
@@ -121,13 +139,28 @@ class CsvBackupManager(
                 sb.appendLine(
                     encodeRow(
                         listOf(
+                            "",
                             group.dateIso,
+                            "",
                             "SUBTOTAL",
-                            "${group.patientCount} patients",
-                            "${group.testCount} tests",
-                            "Date Subtotal",
+                            "Date Subtotal (${group.patientCount} patients, ${group.testCount} tests)",
                             MoneyUtils.paiseToEditableRupees(group.totalBilledPaise),
                             MoneyUtils.paiseToEditableRupees(group.totalCommissionPaise)
+                        )
+                    )
+                )
+            }
+            if (report.totalPatients > 0) {
+                sb.appendLine(
+                    encodeRow(
+                        listOf(
+                            "",
+                            "",
+                            "",
+                            "GRAND TOTAL",
+                            "${report.totalPatients} patients, ${report.totalTests} tests",
+                            MoneyUtils.paiseToEditableRupees(report.totalBilledPaise),
+                            MoneyUtils.paiseToEditableRupees(report.totalCommissionPaise)
                         )
                     )
                 )
@@ -270,25 +303,35 @@ class CsvBackupManager(
                 else -> throw CsvValidationException("Invalid boolean '$s' for $field")
             }
 
-            val (settingsHeader, settingsRows) = rowsWithAllowedCols("SETTINGS", 5, 6)
+            val (settingsHeader, settingsRows) = rowsWithAllowedCols("SETTINGS", 5, 6, 7)
             val settings = settingsRows.firstOrNull()?.let { r ->
-                if (settingsHeader.size == 5) {
-                    CommissionSettingsEntity(
+                when (settingsHeader.size) {
+                    5 -> CommissionSettingsEntity(
                         id = r[0].ifBlank { "default" },
                         normalPercentBps = parseInt(r[1], "normalPercentBps"),
                         level2PercentBps = parseInt(r[2], "level2PercentBps"),
                         globalPercentBps = parseInt(r[3], "globalPercentBps"),
                         pathologyPercentBps = 5000,
+                        xrayPercentBps = 3000,
                         updatedAt = parseLong(r[4], "settings.updatedAt")
                     )
-                } else {
-                    CommissionSettingsEntity(
+                    6 -> CommissionSettingsEntity(
                         id = r[0].ifBlank { "default" },
                         normalPercentBps = parseInt(r[1], "normalPercentBps"),
                         level2PercentBps = parseInt(r[2], "level2PercentBps"),
                         globalPercentBps = parseInt(r[3], "globalPercentBps"),
                         pathologyPercentBps = parseInt(r[4], "pathologyPercentBps"),
+                        xrayPercentBps = 3000,
                         updatedAt = parseLong(r[5], "settings.updatedAt")
+                    )
+                    else -> CommissionSettingsEntity(
+                        id = r[0].ifBlank { "default" },
+                        normalPercentBps = parseInt(r[1], "normalPercentBps"),
+                        level2PercentBps = parseInt(r[2], "level2PercentBps"),
+                        globalPercentBps = parseInt(r[3], "globalPercentBps"),
+                        pathologyPercentBps = parseInt(r[4], "pathologyPercentBps"),
+                        xrayPercentBps = parseInt(r[5], "xrayPercentBps"),
+                        updatedAt = parseLong(r[6], "settings.updatedAt")
                     )
                 }
             }
@@ -518,7 +561,7 @@ class CsvBackupManager(
 
         writeSection(
             name = "SETTINGS",
-            header = listOf("id", "normalPercentBps", "level2PercentBps", "globalPercentBps", "pathologyPercentBps", "updatedAt"),
+            header = listOf("id", "normalPercentBps", "level2PercentBps", "globalPercentBps", "pathologyPercentBps", "xrayPercentBps", "updatedAt"),
             rows = listOf(
                 listOf(
                     settings.id,
@@ -526,6 +569,7 @@ class CsvBackupManager(
                     settings.level2PercentBps.toString(),
                     settings.globalPercentBps.toString(),
                     settings.pathologyPercentBps.toString(),
+                    settings.xrayPercentBps.toString(),
                     settings.updatedAt.toString()
                 )
             )

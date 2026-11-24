@@ -173,7 +173,8 @@ class LabDatabaseRobolectricTest {
     fun `csv backup export validate safety backup and replace restore`() = runTest {
         val doc = DoctorEntity(id = "d1", name = "Dr. Rao")
         repo.saveDoctor(doc)
-        repo.loadStandardUsgTests()
+        val loadedCount = repo.replaceCatalogWithStandardTests()
+        assertEquals(78, loadedCount)
         repo.savePatientEntry(
             EntrySaveRequest(
                 entryDate = "2026-11-24",
@@ -182,7 +183,7 @@ class LabDatabaseRobolectricTest {
                 patientGender = Gender.FEMALE,
                 patientMobile = "9999999999",
                 doctorId = doc.id,
-                tests = listOf(EntryTestDraft(testId = null, testName = "USG Abdomen", category = "Abdomen", level = TestLevel.NORMAL, catalogPricePaise = 900_00L, entryPricePaise = 900_00L)),
+                tests = listOf(EntryTestDraft(testId = null, testName = "USG - W/A", category = "Ultrasound", level = TestLevel.NORMAL, catalogPricePaise = 800_00L, entryPricePaise = 800_00L)),
                 discountPaise = 0L,
                 manualOverrideType = CommissionRateType.NONE,
                 manualOverrideValue = 0L
@@ -192,7 +193,7 @@ class LabDatabaseRobolectricTest {
         val csv = backupManager.exportToCsv()
         val (counts, payload) = backupManager.parseAndValidate(csv)
         assertEquals(1, counts.doctorsCount)
-        assertEquals(18, counts.testsCount)
+        assertEquals(78, counts.testsCount)
         assertEquals(1, counts.entriesCount)
 
         // Wipe and restore
@@ -206,7 +207,12 @@ class LabDatabaseRobolectricTest {
         }
         assertTrue(safetyWritten)
         assertEquals(1, db.patientEntryDao().getAllEntries().size)
-        assertEquals(18, db.testCatalogDao().getAll().size)
+        assertEquals(78, db.testCatalogDao().getAll().size)
+
+        // Replacing catalog again keeps historical patient entries and special rate cleanup intact
+        val replacedAgain = repo.replaceCatalogWithStandardTests()
+        assertEquals(78, replacedAgain)
+        assertEquals(1, db.patientEntryDao().getAllEntries().size)
     }
 
     @Test

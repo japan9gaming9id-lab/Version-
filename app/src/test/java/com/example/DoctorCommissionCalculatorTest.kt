@@ -231,4 +231,109 @@ class DoctorCommissionCalculatorTest {
         assertEquals(1, byMobile.size)
         assertEquals("Sunita Devi", byMobile[0].patientName)
     }
+
+    @Test
+    fun `running serial numbers 1 to N across 3 days while preserving daily serial numbers`() {
+        fun makeSingleDeptEntry(
+            id: String,
+            date: String,
+            daySerial: Int,
+            patient: String,
+            dept: TestDepartment,
+            testName: String,
+            price: Long,
+            comm: Long
+        ): PatientEntryWithDetails {
+            val entry = PatientEntryEntity(
+                id = id,
+                entryDate = date,
+                serialNo = daySerial,
+                patientName = patient,
+                doctorId = doctor.id,
+                doctorNameSnapshot = doctor.name,
+                totalOriginalPricePaise = price,
+                discountPaise = 0L,
+                finalCollectedPaise = price,
+                totalCommissionPaise = comm
+            )
+            val test = EntryTestEntity(
+                id = "${id}_t",
+                entryId = id,
+                testId = "t_$dept",
+                testNameSnapshot = testName,
+                categorySnapshot = dept.name,
+                levelSnapshot = TestLevel.NORMAL,
+                departmentSnapshot = dept,
+                catalogPricePaise = price,
+                entryPricePaise = price
+            )
+            val c = EntryCommissionEntity(
+                id = "${id}_c",
+                entryId = id,
+                entryTestId = "${id}_t",
+                doctorId = doctor.id,
+                sourceRule = CommissionRuleSource.TEST_LEVEL,
+                rateType = CommissionRateType.PERCENT,
+                rateValue = 3000L,
+                basePricePaise = price,
+                commissionPaise = comm
+            )
+            return PatientEntryWithDetails(entry, listOf(test), listOf(c))
+        }
+
+        // Day 1: 2 entries, Day 2: 1 entry, Day 3: 3 entries (intentionally unordered input)
+        val entries = listOf(
+            makeSingleDeptEntry("e6", "2026-11-03", 3, "P6", TestDepartment.XRAY, "CHEST AP/PA", 400_00L, 120_00L),
+            makeSingleDeptEntry("e2", "2026-11-01", 2, "P2", TestDepartment.PATHOLOGY, "CBC", 400_00L, 120_00L),
+            makeSingleDeptEntry("e4", "2026-11-03", 1, "P4", TestDepartment.USG, "USG - W/A", 800_00L, 400_00L),
+            makeSingleDeptEntry("e3", "2026-11-02", 1, "P3", TestDepartment.XRAY, "KUB", 600_00L, 180_00L),
+            makeSingleDeptEntry("e1", "2026-11-01", 1, "P1", TestDepartment.USG, "USG - L/A", 600_00L, 300_00L),
+            makeSingleDeptEntry("e5", "2026-11-03", 2, "P5", TestDepartment.PATHOLOGY, "ESR", 100_00L, 30_00L)
+        )
+
+        val allReport = DoctorCommissionCalculator.buildDoctorCommissionReport(
+            doctor = doctor,
+            allEntries = entries,
+            allPayments = emptyList(),
+            fromDate = "2026-11-01",
+            toDate = "2026-11-03",
+            departmentFilter = DepartmentFilter.ALL
+        )
+
+        val chronologicalRows = allReport.dateGroupsChronological.flatMap { it.rows }
+        assertEquals(listOf(1, 2, 3, 4, 5, 6), chronologicalRows.map { it.runningSerialNo })
+        assertEquals(listOf(1, 2, 1, 1, 2, 3), chronologicalRows.map { it.serialNo })
+        assertEquals(listOf("P1", "P2", "P3", "P4", "P5", "P6"), chronologicalRows.map { it.patientName })
+        // Verify daily serialNo in source entities untouched
+        assertEquals(listOf(1, 2), allReport.dateGroupsChronological[0].rows.map { it.serialNo })
+        assertEquals(2, allReport.departmentSplit.xrayTestCount)
+        assertEquals(1000_00L, allReport.departmentSplit.xrayBilledPaise)
+        assertEquals(300_00L, allReport.departmentSplit.xrayCommissionPaise)
+
+        // Category filter XRAY renumbers only matching rows 1..2 continuously
+        val xrayOnly = DoctorCommissionCalculator.buildDoctorCommissionReport(
+            doctor = doctor,
+            allEntries = entries,
+            allPayments = emptyList(),
+            fromDate = "2026-11-01",
+            toDate = "2026-11-03",
+            departmentFilter = DepartmentFilter.XRAY
+        )
+        val xrayRows = xrayOnly.dateGroupsChronological.flatMap { it.rows }
+        assertEquals(listOf(1, 2), xrayRows.map { it.runningSerialNo })
+        assertEquals(listOf("P3", "P6"), xrayRows.map { it.patientName })
+        assertEquals(listOf(1, 3), xrayRows.map { it.serialNo })
+
+        // Empty range yields 0 rows without crashing
+        val emptyReport = DoctorCommissionCalculator.buildDoctorCommissionReport(
+            doctor = doctor,
+            allEntries = entries,
+            allPayments = emptyList(),
+            fromDate = "2026-12-01",
+            toDate = "2026-12-31",
+            departmentFilter = DepartmentFilter.ALL
+        )
+        assertEquals(0, emptyReport.totalPatients)
+        assertTrue(emptyReport.dateGroupsChronological.isEmpty())
+    }
 }

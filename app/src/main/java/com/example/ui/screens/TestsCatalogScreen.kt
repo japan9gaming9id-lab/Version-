@@ -2,6 +2,8 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -86,6 +88,7 @@ fun TestsCatalogScreen(
     var searchQuery by remember { mutableStateOf("") }
     var showAdd by remember { mutableStateOf(false) }
     var editingTest by remember { mutableStateOf<TestCatalogEntity?>(null) }
+    var showReplaceConfirm by remember { mutableStateOf(false) }
 
     val filteredTests = remember(tests, deptFilter, searchQuery) {
         tests.filter { t ->
@@ -93,6 +96,7 @@ fun TestsCatalogScreen(
                 DepartmentFilter.ALL -> true
                 DepartmentFilter.USG -> t.department == TestDepartment.USG
                 DepartmentFilter.PATHOLOGY -> t.department == TestDepartment.PATHOLOGY
+                DepartmentFilter.XRAY -> t.department == TestDepartment.XRAY
             }
             deptOk && DoctorCommissionCalculator.matchesTestQuery(t, searchQuery)
         }
@@ -129,30 +133,15 @@ fun TestsCatalogScreen(
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                OutlinedButton(
+                    onClick = { showReplaceConfirm = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("load_standard_replace_all_btn")
                 ) {
-                    OutlinedButton(
-                        onClick = { viewModel.loadStandardUsgTests() },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("load_standard_usg_btn")
-                    ) {
-                        Icon(Icons.Outlined.DownloadForOffline, contentDescription = str(R.string.load_standard_usg), modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(str(R.string.load_standard_usg), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    OutlinedButton(
-                        onClick = { viewModel.loadStandardPathologyTests() },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("load_standard_pathology_btn")
-                    ) {
-                        Icon(Icons.Outlined.DownloadForOffline, contentDescription = str(R.string.load_standard_pathology), modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(str(R.string.load_standard_pathology), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
+                    Icon(Icons.Outlined.DownloadForOffline, contentDescription = str(R.string.load_standard_replace_all), modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(str(R.string.load_standard_replace_all), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
 
                 Surface(
@@ -189,10 +178,13 @@ fun TestsCatalogScreen(
                 )
 
                 val allCount = tests.size
-                val usgCount = tests.count { it.department == TestDepartment.USG }
                 val pathCount = tests.count { it.department == TestDepartment.PATHOLOGY }
+                val xrayCount = tests.count { it.department == TestDepartment.XRAY }
+                val usgCount = tests.count { it.department == TestDepartment.USG }
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     FilterChip(
@@ -202,16 +194,22 @@ fun TestsCatalogScreen(
                         modifier = Modifier.testTag("catalog_tab_all")
                     )
                     FilterChip(
-                        selected = deptFilter == DepartmentFilter.USG,
-                        onClick = { deptFilter = DepartmentFilter.USG },
-                        label = { Text("${str(R.string.dept_usg)} ($usgCount)") },
-                        modifier = Modifier.testTag("catalog_tab_usg")
-                    )
-                    FilterChip(
                         selected = deptFilter == DepartmentFilter.PATHOLOGY,
                         onClick = { deptFilter = DepartmentFilter.PATHOLOGY },
                         label = { Text("${str(R.string.dept_pathology)} ($pathCount)") },
                         modifier = Modifier.testTag("catalog_tab_pathology")
+                    )
+                    FilterChip(
+                        selected = deptFilter == DepartmentFilter.XRAY,
+                        onClick = { deptFilter = DepartmentFilter.XRAY },
+                        label = { Text("${str(R.string.dept_xray)} ($xrayCount)") },
+                        modifier = Modifier.testTag("catalog_tab_xray")
+                    )
+                    FilterChip(
+                        selected = deptFilter == DepartmentFilter.USG,
+                        onClick = { deptFilter = DepartmentFilter.USG },
+                        label = { Text("${str(R.string.dept_usg)} ($usgCount)") },
+                        modifier = Modifier.testTag("catalog_tab_usg")
                     )
                 }
             }
@@ -227,11 +225,8 @@ fun TestsCatalogScreen(
                         icon = Icons.Outlined.MedicalServices,
                         title = if (tests.isEmpty()) "No tests in catalog" else str(R.string.no_result),
                         subtitle = if (tests.isEmpty()) str(R.string.sample_prices_note) else null,
-                        actionLabel = if (deptFilter == DepartmentFilter.PATHOLOGY) str(R.string.load_standard_pathology) else str(R.string.load_standard_usg),
-                        onAction = {
-                            if (deptFilter == DepartmentFilter.PATHOLOGY) viewModel.loadStandardPathologyTests()
-                            else viewModel.loadStandardUsgTests()
-                        }
+                        actionLabel = str(R.string.load_standard_replace_all),
+                        onAction = { showReplaceConfirm = true }
                     )
                 }
             } else {
@@ -299,10 +294,32 @@ fun TestsCatalogScreen(
         }
     }
 
+    if (showReplaceConfirm) {
+        AlertDialog(
+            onDismissRequest = { showReplaceConfirm = false },
+            title = { Text(str(R.string.load_standard_replace_title)) },
+            text = { Text(str(R.string.load_standard_replace_msg)) },
+            confirmButton = {
+                Button(onClick = {
+                    showReplaceConfirm = false
+                    viewModel.replaceCatalogWithStandardTests()
+                }) { Text(str(R.string.replace_confirm_action)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showReplaceConfirm = false }) { Text(str(R.string.cancel)) }
+            }
+        )
+    }
+
     if (showAdd || editingTest != null) {
+        val defaultDept = when (deptFilter) {
+            DepartmentFilter.PATHOLOGY -> TestDepartment.PATHOLOGY
+            DepartmentFilter.XRAY -> TestDepartment.XRAY
+            else -> TestDepartment.USG
+        }
         TestEditorDialog(
             initial = editingTest,
-            defaultDepartment = if (deptFilter == DepartmentFilter.PATHOLOGY) TestDepartment.PATHOLOGY else TestDepartment.USG,
+            defaultDepartment = defaultDept,
             onSave = {
                 viewModel.saveTest(it)
                 showAdd = false
@@ -316,6 +333,7 @@ fun TestsCatalogScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TestEditorDialog(
     initial: TestCatalogEntity?,
@@ -325,9 +343,14 @@ private fun TestEditorDialog(
 ) {
     var department by remember { mutableStateOf(initial?.department ?: defaultDepartment) }
     var name by remember { mutableStateOf(initial?.name ?: "") }
+    val initialDept = initial?.department ?: defaultDepartment
     var category by remember {
         mutableStateOf(
-            initial?.category ?: if ((initial?.department ?: defaultDepartment) == TestDepartment.PATHOLOGY) "Pathology" else "Ultrasound"
+            initial?.category ?: when (initialDept) {
+                TestDepartment.PATHOLOGY -> "Pathology"
+                TestDepartment.XRAY -> "X-Ray"
+                TestDepartment.USG -> "Ultrasound"
+            }
         )
     }
     var priceText by remember { mutableStateOf(MoneyUtils.paiseToEditableRupees(initial?.defaultPricePaise ?: 500_00L)) }
@@ -344,12 +367,12 @@ private fun TestEditorDialog(
                     Text(error!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
                 Text(str(R.string.test_department), style = MaterialTheme.typography.labelMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = department == TestDepartment.USG,
                         onClick = {
                             department = TestDepartment.USG
-                            if (category == "Pathology") category = "Ultrasound"
+                            if (category == "Pathology" || category == "X-Ray") category = "Ultrasound"
                         },
                         label = { Text(str(R.string.dept_usg)) }
                     )
@@ -358,9 +381,18 @@ private fun TestEditorDialog(
                         onClick = {
                             department = TestDepartment.PATHOLOGY
                             level = TestLevel.NORMAL
-                            if (category == "Ultrasound") category = "Pathology"
+                            if (category == "Ultrasound" || category == "X-Ray") category = "Pathology"
                         },
                         label = { Text(str(R.string.dept_pathology)) }
+                    )
+                    FilterChip(
+                        selected = department == TestDepartment.XRAY,
+                        onClick = {
+                            department = TestDepartment.XRAY
+                            level = TestLevel.NORMAL
+                            if (category == "Ultrasound" || category == "Pathology") category = "X-Ray"
+                        },
+                        label = { Text(str(R.string.dept_xray)) }
                     )
                 }
                 OutlinedTextField(
@@ -421,13 +453,17 @@ private fun TestEditorDialog(
                     error = "Invalid price"
                     return@Button
                 }
-                val defaultCat = if (department == TestDepartment.PATHOLOGY) "Pathology" else "Ultrasound"
+                val defaultCat = when (department) {
+                    TestDepartment.PATHOLOGY -> "Pathology"
+                    TestDepartment.XRAY -> "X-Ray"
+                    TestDepartment.USG -> "Ultrasound"
+                }
                 val entity = (initial ?: TestCatalogEntity(name = name, defaultPricePaise = paise)).copy(
                     name = name.trim(),
                     category = category.trim().ifBlank { defaultCat },
                     department = department,
                     defaultPricePaise = paise,
-                    level = if (department == TestDepartment.PATHOLOGY) TestLevel.NORMAL else level,
+                    level = if (department == TestDepartment.USG) level else TestLevel.NORMAL,
                     isActive = isActive
                 )
                 onSave(entity)
@@ -640,8 +676,7 @@ fun SpecialRatesScreen(
         if (showTestPicker) {
             SearchableTestPickerDialog(
                 tests = tests,
-                onLoadUsgPresets = { viewModel.loadStandardUsgTests() },
-                onLoadPathologyPresets = { viewModel.loadStandardPathologyTests() },
+                onReplaceStandardTests = { viewModel.replaceCatalogWithStandardTests() },
                 onSelect = { t ->
                     testId = t.id
                     showTestPicker = false

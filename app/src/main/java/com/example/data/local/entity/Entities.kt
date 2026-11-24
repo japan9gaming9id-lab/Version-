@@ -227,7 +227,8 @@ data class CommissionSettingsEntity(
     val normalPercentBps: Int = 5000, // 50.00%
     val level2PercentBps: Int = 3000, // 30.00%
     val globalPercentBps: Int = 4000, // 40.00%
-    val pathologyPercentBps: Int = 5000, // 50.00%
+    val pathologyPercentBps: Int = 3000, // 30.00%
+    val xrayPercentBps: Int = 3000, // 30.00%
     val updatedAt: Long = System.currentTimeMillis()
 )
 

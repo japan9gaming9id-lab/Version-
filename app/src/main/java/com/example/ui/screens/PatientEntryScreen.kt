@@ -739,8 +739,7 @@ fun PatientEntryScreen(
     if (showTestPicker) {
         SearchableTestPickerDialog(
             tests = activeTests,
-            onLoadUsgPresets = { viewModel.loadStandardUsgTests() },
-            onLoadPathologyPresets = { viewModel.loadStandardPathologyTests() },
+            onReplaceStandardTests = { viewModel.replaceCatalogWithStandardTests() },
             onSelect = { catalog ->
                 selectedTests = selectedTests + EntryTestDraft(
                     draftId = UUID.randomUUID().toString(),

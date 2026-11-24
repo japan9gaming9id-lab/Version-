@@ -85,7 +85,38 @@ class CsvBackupValidationTest {
 
         val (_, pathPayload) = CsvBackupManager.parseAndValidate(pathologyCsv)
         assertEquals(4500, pathPayload.settings?.pathologyPercentBps)
+        assertEquals(3000, pathPayload.settings?.xrayPercentBps)
         assertEquals(com.example.data.model.TestDepartment.PATHOLOGY, pathPayload.tests[0].department)
+
+        val xrayCsv = """
+            ${CsvBackupManager.HEADER_VERSION}
+            ## SECTION:SETTINGS
+            id,normalPercentBps,level2PercentBps,globalPercentBps,pathologyPercentBps,xrayPercentBps,updatedAt
+            default,5000,3000,4000,3000,2500,1700000000000
+            ## SECTION:DOCTORS
+            id,name,phone,clinic,defaultCommissionType,defaultCommissionValue,openingBalancePaise,isActive,createdAt,updatedAt
+            d1,Dr. Gupta,9876543210,City Clinic,NONE,0,0,true,1700000000000,1700000000000
+            ## SECTION:TESTS
+            id,name,category,defaultPricePaise,level,department,isActive,createdAt,updatedAt
+            t_xray,HEAD AP,X-Ray,40000,NORMAL,XRAY,true,1700000000000,1700000000000
+            ## SECTION:DOCTOR_TEST_RATES
+            id,doctorId,testId,commissionType,commissionValue,updatedAt
+            ## SECTION:ENTRIES
+            id,entryDate,serialNo,patientName,patientAge,patientGender,patientMobile,doctorId,doctorNameSnapshot,totalOriginalPricePaise,discountPaise,finalCollectedPaise,totalCommissionPaise,manualOverrideType,manualOverrideValue,notes,createdAt,updatedAt
+            ## SECTION:ENTRY_TESTS
+            id,entryId,testId,testNameSnapshot,categorySnapshot,levelSnapshot,departmentSnapshot,catalogPricePaise,entryPricePaise,updatedAt
+            ## SECTION:ENTRY_COMMISSIONS
+            id,entryId,entryTestId,doctorId,sourceRule,rateType,rateValue,basePricePaise,commissionPaise,updatedAt
+            ## SECTION:PAYMENTS
+            id,doctorId,paymentDate,amountPaise,method,reference,notes,isReversal,reversedPaymentId,createdAt,updatedAt
+            ## SECTION:LOCKED_MONTHS
+            id,monthKey,lockedAt,updatedAt
+            ## SECTION:SERIAL_COUNTERS
+            id,entryDate,highestSerial,updatedAt
+        """.trimIndent()
+        val (_, xrayPayload) = CsvBackupManager.parseAndValidate(xrayCsv)
+        assertEquals(2500, xrayPayload.settings?.xrayPercentBps)
+        assertEquals(com.example.data.model.TestDepartment.XRAY, xrayPayload.tests[0].department)
 
         var rejected = false
         try {
@@ -97,71 +128,81 @@ class CsvBackupValidationTest {
     }
 
     @Test
-    fun `exportDoctorCommissionCsv outputs summary and date subtotals`() {
+    fun `exportDoctorCommissionCsv outputs 7 columns running serial summary and date subtotals`() {
         val doc = com.example.data.local.entity.DoctorEntity(id = "d1", name = "Dr. Sharma", clinic = "Care")
+        val row1 = com.example.domain.DoctorCommissionPatientRow(
+            entryId = "e1",
+            entryDate = "2026-11-23",
+            serialNo = 2,
+            runningSerialNo = 1,
+            patientName = "Ramesh",
+            testsSummary = "CBC",
+            testCount = 1,
+            departments = setOf(com.example.data.model.TestDepartment.PATHOLOGY),
+            billedPaise = 400_00L,
+            commissionPaise = 120_00L
+        )
+        val row2 = com.example.domain.DoctorCommissionPatientRow(
+            entryId = "e2",
+            entryDate = "2026-11-24",
+            serialNo = 1,
+            runningSerialNo = 2,
+            patientName = "Sita",
+            testsSummary = "HEAD AP",
+            testCount = 1,
+            departments = setOf(com.example.data.model.TestDepartment.XRAY),
+            billedPaise = 400_00L,
+            commissionPaise = 120_00L
+        )
+        val g1 = com.example.domain.DoctorCommissionDateGroup(
+            dateIso = "2026-11-23",
+            patientCount = 1,
+            testCount = 1,
+            totalBilledPaise = 400_00L,
+            totalCommissionPaise = 120_00L,
+            rows = listOf(row1)
+        )
+        val g2 = com.example.domain.DoctorCommissionDateGroup(
+            dateIso = "2026-11-24",
+            patientCount = 1,
+            testCount = 1,
+            totalBilledPaise = 400_00L,
+            totalCommissionPaise = 120_00L,
+            rows = listOf(row2)
+        )
         val report = com.example.domain.DoctorCommissionReport(
             doctor = doc,
             fromDate = "2026-11-01",
             toDate = "2026-11-24",
             departmentFilter = com.example.data.model.DepartmentFilter.ALL,
-            totalPatients = 1,
-            totalTests = 1,
-            totalBilledPaise = 300_00L,
-            totalCommissionPaise = 150_00L,
+            totalPatients = 2,
+            totalTests = 2,
+            totalBilledPaise = 800_00L,
+            totalCommissionPaise = 240_00L,
             paidInRangePaise = 0L,
-            rangePendingPaise = 150_00L,
-            overallPendingPaise = 150_00L,
-            departmentSplit = com.example.domain.DepartmentSplitSummary(0, 0L, 0L, 1, 300_00L, 150_00L),
-            dateGroupsNewestFirst = listOf(
-                com.example.domain.DoctorCommissionDateGroup(
-                    dateIso = "2026-11-24",
-                    patientCount = 1,
-                    testCount = 1,
-                    totalBilledPaise = 300_00L,
-                    totalCommissionPaise = 150_00L,
-                    rows = listOf(
-                        com.example.domain.DoctorCommissionPatientRow(
-                            entryId = "e1",
-                            entryDate = "2026-11-24",
-                            serialNo = 1,
-                            patientName = "Ramesh",
-                            testsSummary = "CBC",
-                            testCount = 1,
-                            departments = setOf(com.example.data.model.TestDepartment.PATHOLOGY),
-                            billedPaise = 300_00L,
-                            commissionPaise = 150_00L
-                        )
-                    )
-                )
+            rangePendingPaise = 240_00L,
+            overallPendingPaise = 240_00L,
+            departmentSplit = com.example.domain.DepartmentSplitSummary(
+                usgTestCount = 0,
+                usgBilledPaise = 0L,
+                usgCommissionPaise = 0L,
+                pathologyTestCount = 1,
+                pathologyBilledPaise = 400_00L,
+                pathologyCommissionPaise = 120_00L,
+                xrayTestCount = 1,
+                xrayBilledPaise = 400_00L,
+                xrayCommissionPaise = 120_00L
             ),
-            dateGroupsChronological = listOf(
-                com.example.domain.DoctorCommissionDateGroup(
-                    dateIso = "2026-11-24",
-                    patientCount = 1,
-                    testCount = 1,
-                    totalBilledPaise = 300_00L,
-                    totalCommissionPaise = 150_00L,
-                    rows = listOf(
-                        com.example.domain.DoctorCommissionPatientRow(
-                            entryId = "e1",
-                            entryDate = "2026-11-24",
-                            serialNo = 1,
-                            patientName = "Ramesh",
-                            testsSummary = "CBC",
-                            testCount = 1,
-                            departments = setOf(com.example.data.model.TestDepartment.PATHOLOGY),
-                            billedPaise = 300_00L,
-                            commissionPaise = 150_00L
-                        )
-                    )
-                )
-            )
+            dateGroupsNewestFirst = listOf(g2, g1),
+            dateGroupsChronological = listOf(g1, g2)
         )
         val csv = CsvBackupManager.exportDoctorCommissionCsv(report)
-        assertTrue(csv.contains("Dr. Sharma"))
-        assertTrue(csv.contains("Ramesh"))
-        assertTrue(csv.contains("SUBTOTAL"))
-        assertTrue(csv.contains("CBC"))
+        assertTrue(csv.contains("Sr. No.,Date,Day Sr.,Patient Name,Tests Performed,Total Price,Total Commission"))
+        assertTrue(csv.contains("1,2026-11-23,#2,Ramesh,CBC"))
+        assertTrue(csv.contains("2,2026-11-24,#1,Sita,HEAD AP"))
+        assertTrue(csv.contains(",SUBTOTAL,"))
+        assertTrue(csv.contains(",GRAND TOTAL,"))
+        assertTrue(csv.contains("X-Ray Tests"))
     }
 
     @Test

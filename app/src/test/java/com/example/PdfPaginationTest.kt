@@ -85,7 +85,8 @@ class PdfPaginationTest {
             listOf(PatientEntryWithDetails(entry = entry, tests = tests, commissions = emptyList()))
         )
         assertEquals(1, rows.size)
-        assertEquals("#2", rows[0].serialCol)
+        assertEquals("1", rows[0].srNoCol)
+        assertEquals("#2", rows[0].daySrCol)
         assertEquals("Ramesh Kumar", rows[0].patientCol)
         assertEquals("USG Whole Abdomen, USG KUB", rows[0].testsCol)
         assertEquals("₹2,200", rows[0].priceCol)
@@ -93,7 +94,88 @@ class PdfPaginationTest {
     }
 
     @Test
-    fun `buildSectionedItems adds date headers patient rows and date subtotals and paginates`() {
+    fun `buildSectionedItems handles 0 rows 1 row and 200 rows with continuous running serial and pagination`() {
+        // 0 rows -> empty section list, 1 page ("Page 1 of 1")
+        val zeroItems = DoctorStatementPdfGenerator.buildSectionedItems(emptyList())
+        assertTrue(zeroItems.isEmpty())
+        val zeroPages = DoctorStatementPdfGenerator.paginateByHeight(zeroItems, heightOf = { 24f })
+        assertEquals(1, zeroPages.size)
+        assertEquals("Page 1 of 1", zeroPages[0].pageFooterLabel())
+
+        // 1 row -> 1 DateHeader + 1 PatientRow + 1 DateSubtotal + 1 GrandTotal = 4 items
+        val oneGroup = listOf(
+            com.example.domain.DoctorCommissionDateGroup(
+                dateIso = "2026-11-01",
+                patientCount = 1,
+                testCount = 1,
+                totalBilledPaise = 400_00L,
+                totalCommissionPaise = 120_00L,
+                rows = listOf(
+                    com.example.domain.DoctorCommissionPatientRow(
+                        entryId = "1",
+                        entryDate = "2026-11-01",
+                        serialNo = 5,
+                        runningSerialNo = 1,
+                        patientName = "Single Patient",
+                        testsSummary = "CBC",
+                        testCount = 1,
+                        departments = setOf(com.example.data.model.TestDepartment.PATHOLOGY),
+                        billedPaise = 400_00L,
+                        commissionPaise = 120_00L
+                    )
+                )
+            )
+        )
+        val oneItems = DoctorStatementPdfGenerator.buildSectionedItems(oneGroup)
+        assertEquals(4, oneItems.size)
+        assertTrue(oneItems[3] is DoctorStatementPdfGenerator.PdfSectionItem.GrandTotal)
+        val onePages = DoctorStatementPdfGenerator.paginateByHeight(oneItems, heightOf = { 28f })
+        assertEquals(1, onePages.size)
+        assertEquals("Page 1 of 1", onePages[0].pageFooterLabel())
+
+        // 200 rows across 10 days (20 patients/day) -> running serial 1..200 continuous across multi-page PDF
+        var sr = 0
+        val manyGroups = (1..10).map { day ->
+            val dateIso = String.format("2026-11-%02d", day)
+            com.example.domain.DoctorCommissionDateGroup(
+                dateIso = dateIso,
+                patientCount = 20,
+                testCount = 20,
+                totalBilledPaise = 8000_00L,
+                totalCommissionPaise = 2400_00L,
+                rows = (1..20).map { daySr ->
+                    sr++
+                    com.example.domain.DoctorCommissionPatientRow(
+                        entryId = "${day}_$daySr",
+                        entryDate = dateIso,
+                        serialNo = daySr,
+                        runningSerialNo = sr,
+                        patientName = "Patient $sr",
+                        testsSummary = "HEAD AP",
+                        testCount = 1,
+                        departments = setOf(com.example.data.model.TestDepartment.XRAY),
+                        billedPaise = 400_00L,
+                        commissionPaise = 120_00L
+                    )
+                }
+            )
+        }
+        val manyItems = DoctorStatementPdfGenerator.buildSectionedItems(manyGroups)
+        // 10 * (1 DateHeader + 20 PatientRow + 1 DateSubtotal) + 1 GrandTotal = 221 items
+        assertEquals(221, manyItems.size)
+        val patientRows = manyItems.filterIsInstance<DoctorStatementPdfGenerator.PdfSectionItem.PatientRow>()
+        assertEquals(200, patientRows.size)
+        assertEquals((1..200).map { it.toString() }, patientRows.map { it.row.srNoCol })
+        assertTrue(manyItems.last() is DoctorStatementPdfGenerator.PdfSectionItem.GrandTotal)
+
+        val manyPages = DoctorStatementPdfGenerator.paginateByHeight(manyItems, heightOf = { 26f })
+        assertTrue(manyPages.size > 5)
+        assertEquals("Page 1 of ${manyPages.size}", manyPages.first().pageFooterLabel())
+        assertEquals("Page ${manyPages.size} of ${manyPages.size}", manyPages.last().pageFooterLabel())
+    }
+
+    @Test
+    fun `buildSectionedItems adds date headers patient rows date subtotals and grand total`() {
         val groups = (1..3).map { d ->
             val dateIso = "2026-11-0$d"
             com.example.domain.DoctorCommissionDateGroup(
@@ -107,6 +189,7 @@ class PdfPaginationTest {
                         entryId = "${d}_$s",
                         entryDate = dateIso,
                         serialNo = s,
+                        runningSerialNo = (d - 1) * 2 + s,
                         patientName = "Patient $d-$s",
                         testsSummary = "USG Abdomen, CBC",
                         testCount = 2,
@@ -118,12 +201,13 @@ class PdfPaginationTest {
             )
         }
         val items = DoctorStatementPdfGenerator.buildSectionedItems(groups)
-        // Each of 3 days emits: 1 DateHeader + 2 PatientRow + 1 DateSubtotal = 4 items => 12 items total
-        assertEquals(12, items.size)
+        // 3 * (1 DateHeader + 2 PatientRow + 1 DateSubtotal) + 1 GrandTotal = 13 items
+        assertEquals(13, items.size)
         assertTrue(items[0] is DoctorStatementPdfGenerator.PdfSectionItem.DateHeader)
         assertTrue(items[1] is DoctorStatementPdfGenerator.PdfSectionItem.PatientRow)
         assertTrue(items[2] is DoctorStatementPdfGenerator.PdfSectionItem.PatientRow)
         assertTrue(items[3] is DoctorStatementPdfGenerator.PdfSectionItem.DateSubtotal)
+        assertTrue(items[12] is DoctorStatementPdfGenerator.PdfSectionItem.GrandTotal)
 
         val pages = DoctorStatementPdfGenerator.paginateByHeight(items, heightOf = { 70f })
         assertEquals(2, pages.size)
