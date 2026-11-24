@@ -1,0 +1,673 @@
+package com.example.ui
+
+import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import androidx.documentfile.provider.DocumentFile
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.MedicoApp
+import com.example.backup.BackupPreviewCounts
+import com.example.backup.ParsedBackupPayload
+import com.example.backup.RestoreMode
+import com.example.data.datastore.AppPreferences
+import com.example.data.local.entity.AuditLogEntity
+import com.example.data.local.entity.CommissionSettingsEntity
+import com.example.data.local.entity.DoctorEntity
+import com.example.data.local.entity.DoctorTestRateEntity
+import com.example.data.local.entity.LockedMonthEntity
+import com.example.data.local.entity.PatientEntryWithDetails
+import com.example.data.local.entity.PaymentEntity
+import com.example.data.local.entity.TestCatalogEntity
+import com.example.data.model.CommissionRateType
+import com.example.data.model.PaymentMethod
+import com.example.data.repository.DoctorBalanceSummary
+import com.example.data.repository.EntrySaveRequest
+import com.example.data.repository.MonthLockedException
+import com.example.data.repository.OverpaymentException
+import com.example.domain.DateUtils
+import com.example.domain.MoneyUtils
+import com.example.pdf.DoctorStatementPdfGenerator
+import com.example.pdf.ReportPdfGenerator
+import com.example.security.PinHasher
+import com.example.ui.theme.AppLanguage
+import com.example.ui.theme.ThemeMode
+import com.example.worker.AutoBackupWorker
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.time.YearMonth
+
+data class DayCountPoint(
+    val dateIso: String,
+    val shortLabel: String,
+    val count: Int,
+    val isToday: Boolean
+)
+
+data class MonthCommissionPoint(
+    val monthKey: String,
+    val label: String,
+    val commissionPaise: Long
+)
+
+data class DoctorBarPoint(
+    val doctorName: String,
+    val commissionPaise: Long
+)
+
+enum class BackupWarningType {
+    NONE,
+    NO_FOLDER,
+    STALE_BACKUP
+}
+
+data class DashboardState(
+    val isLoading: Boolean = true,
+    val totalPendingPayoutPaise: Long = 0L,
+    val totalPaidPaise: Long = 0L,
+    val todayCollectionPaise: Long = 0L,
+    val todayCommissionPaise: Long = 0L,
+    val todayEntriesCount: Int = 0,
+    val backupWarning: BackupWarningType = BackupWarningType.NONE,
+    val entries30Days: List<DayCountPoint> = emptyList(),
+    val entries30DaysTotal: Int = 0,
+    val entries30DaysPeak: Int = 0,
+    val monthlyCommission6M: List<MonthCommissionPoint> = emptyList(),
+    val top5Doctors: List<DoctorBarPoint> = emptyList(),
+    val pendingDoctors: List<DoctorBalanceSummary> = emptyList(),
+    val recentEntries: List<PatientEntryWithDetails> = emptyList()
+)
+
+class LabViewModel(application: Application) : AndroidViewModel(application) {
+    private val app = application as MedicoApp
+    private val repository = app.repository
+    private val settingsStore = app.settingsDataStore
+    private val csvManager = app.csvBackupManager
+
+    private val _events = MutableSharedFlow<String>()
+    val events: SharedFlow<String> = _events.asSharedFlow()
+
+    private val _isAppLocked = MutableStateFlow(false)
+    val isAppLocked: StateFlow<Boolean> = _isAppLocked.asStateFlow()
+
+    private val _isInitialDataLoaded = MutableStateFlow(false)
+
+    private val _isGeneratingPdf = MutableStateFlow(false)
+    val isGeneratingPdf: StateFlow<Boolean> = _isGeneratingPdf.asStateFlow()
+
+    private val _isParsingCsv = MutableStateFlow(false)
+    val isParsingCsv: StateFlow<Boolean> = _isParsingCsv.asStateFlow()
+
+    private val _isBackupRunning = MutableStateFlow(false)
+    val isBackupRunning: StateFlow<Boolean> = _isBackupRunning.asStateFlow()
+
+    val preferences: StateFlow<AppPreferences> = settingsStore.preferencesFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, AppPreferences())
+
+    val commissionSettings: StateFlow<CommissionSettingsEntity> = repository.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), CommissionSettingsEntity())
+
+    val doctors: StateFlow<List<DoctorEntity>> = repository.doctorsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activeDoctors: StateFlow<List<DoctorEntity>> = repository.activeDoctorsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val tests: StateFlow<List<TestCatalogEntity>> = repository.testsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activeTests: StateFlow<List<TestCatalogEntity>> = repository.activeTestsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val doctorTestRates: StateFlow<List<DoctorTestRateEntity>> = repository.doctorTestRatesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val entries: StateFlow<List<PatientEntryWithDetails>> = repository.entriesFlow
+        .onEach { _isInitialDataLoaded.value = true }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val payments: StateFlow<List<PaymentEntity>> = repository.paymentsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val lockedMonths: StateFlow<List<LockedMonthEntity>> = repository.lockedMonthsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val auditLogs: StateFlow<List<AuditLogEntity>> = repository.auditLogsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val doctorBalances: StateFlow<List<DoctorBalanceSummary>> = repository.doctorBalancesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val dashboardState: StateFlow<DashboardState> = combine(
+        entries,
+        doctorBalances,
+        preferences,
+        _isInitialDataLoaded
+    ) { allEntries, balances, prefs, loaded ->
+        val today = DateUtils.todayIso()
+        val todayEntries = allEntries.filter { it.entry.entryDate == today }
+        val todayCollection = todayEntries.sumOf { it.entry.finalCollectedPaise }
+        val todayCommission = todayEntries.sumOf { it.entry.totalCommissionPaise }
+
+        val totalPending = balances.sumOf { it.pendingPaise.coerceAtLeast(0L) }
+        val totalPaid = balances.sumOf { it.netPaidPaise.coerceAtLeast(0L) }
+
+        val threeDaysMs = 3L * 24L * 60L * 60L * 1000L
+        val now = System.currentTimeMillis()
+        val warning = when {
+            prefs.backupFolderUri.isBlank() -> BackupWarningType.NO_FOLDER
+            prefs.lastBackupEpochMs <= 0L || (now - prefs.lastBackupEpochMs) > threeDaysMs -> BackupWarningType.STALE_BACKUP
+            else -> BackupWarningType.NONE
+        }
+
+        // 30-day chart
+        val daysList = DateUtils.lastNDaysIso(30)
+        val countByDate = allEntries.groupingBy { it.entry.entryDate }.eachCount()
+        val series30 = daysList.map { d ->
+            DayCountPoint(
+                dateIso = d,
+                shortLabel = d.takeLast(2),
+                count = countByDate[d] ?: 0,
+                isToday = d == today
+            )
+        }
+        val peak30 = series30.maxOfOrNull { it.count } ?: 0
+        val total30 = series30.sumOf { it.count }
+
+        // 6-month commission chart
+        val monthsList = DateUtils.lastNMonthsKeys(6)
+        val commByMonth = allEntries.groupBy { DateUtils.monthKeyOf(it.entry.entryDate) }
+            .mapValues { (_, list) -> list.sumOf { it.entry.totalCommissionPaise } }
+        val series6M = monthsList.map { mk ->
+            MonthCommissionPoint(
+                monthKey = mk,
+                label = DateUtils.formatMonthKey(mk).take(3),
+                commissionPaise = commByMonth[mk] ?: 0L
+            )
+        }
+
+        // Top 5 doctors by total commission
+        val top5 = balances
+            .filter { it.totalCommissionPaise > 0L }
+            .sortedByDescending { it.totalCommissionPaise }
+            .take(5)
+            .map { DoctorBarPoint(it.doctor.name, it.totalCommissionPaise) }
+
+        DashboardState(
+            isLoading = !loaded,
+            totalPendingPayoutPaise = totalPending,
+            totalPaidPaise = totalPaid,
+            todayCollectionPaise = todayCollection,
+            todayCommissionPaise = todayCommission,
+            todayEntriesCount = todayEntries.size,
+            backupWarning = warning,
+            entries30Days = series30,
+            entries30DaysTotal = total30,
+            entries30DaysPeak = peak30,
+            monthlyCommission6M = series6M,
+            top5Doctors = top5,
+            pendingDoctors = balances.filter { it.pendingPaise > 0L }.sortedByDescending { it.pendingPaise },
+            recentEntries = allEntries.take(8)
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DashboardState())
+
+    init {
+        viewModelScope.launch {
+            val initialPrefs = settingsStore.preferencesFlow.first()
+            _isAppLocked.value = initialPrefs.appLockEnabled && initialPrefs.hasPinConfigured
+            repository.getSettings()
+        }
+    }
+
+    fun emitMessage(msg: String) {
+        viewModelScope.launch { _events.emit(msg) }
+    }
+
+    fun onAppBackgrounded() {
+        val prefs = preferences.value
+        if (prefs.appLockEnabled && prefs.hasPinConfigured) {
+            _isAppLocked.value = true
+        }
+    }
+
+    fun unlockWithBiometricSuccess() {
+        _isAppLocked.value = false
+    }
+
+    fun verifyAndUnlockWithPin(pin: String): Boolean {
+        val prefs = preferences.value
+        val valid = PinHasher.verifySecret(pin, prefs.pinSaltBase64, prefs.pinHashBase64)
+        if (valid) _isAppLocked.value = false
+        return valid
+    }
+
+    fun verifyPinOnly(pin: String): Boolean {
+        val prefs = preferences.value
+        return PinHasher.verifySecret(pin, prefs.pinSaltBase64, prefs.pinHashBase64)
+    }
+
+    fun setupPinAndSecurity(
+        pin: String,
+        question: String,
+        answer: String
+    ) {
+        viewModelScope.launch {
+            val pinHash = withContext(Dispatchers.Default) { PinHasher.hashSecret(pin) }
+            val ansHash = withContext(Dispatchers.Default) {
+                PinHasher.hashSecret(PinHasher.normalizeSecurityAnswer(answer))
+            }
+            settingsStore.savePinAndSecurityQuestion(
+                pinSaltBase64 = pinHash.saltBase64,
+                pinHashBase64 = pinHash.hashBase64,
+                securityQuestion = question.trim(),
+                answerSaltBase64 = ansHash.saltBase64,
+                answerHashBase64 = ansHash.hashBase64
+            )
+            emitMessage("App Lock PIN saved")
+        }
+    }
+
+    fun resetPinWithSecurityAnswer(answer: String, newPin: String, onResult: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val prefs = preferences.value
+            val valid = withContext(Dispatchers.Default) {
+                PinHasher.verifySecret(
+                    PinHasher.normalizeSecurityAnswer(answer),
+                    prefs.securityAnswerSaltBase64,
+                    prefs.securityAnswerHashBase64
+                )
+            }
+            if (!valid) {
+                onResult(false)
+                return@launch
+            }
+            val newPinHash = withContext(Dispatchers.Default) { PinHasher.hashSecret(newPin) }
+            settingsStore.updatePinOnly(newPinHash.saltBase64, newPinHash.hashBase64)
+            _isAppLocked.value = false
+            onResult(true)
+            emitMessage("PIN reset successfully")
+        }
+    }
+
+    fun setAppLockEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setAppLockEnabled(enabled) }
+    }
+
+    fun setBiometricEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setBiometricEnabled(enabled) }
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch { settingsStore.setThemeMode(mode) }
+    }
+
+    fun setLanguage(language: AppLanguage) {
+        viewModelScope.launch { settingsStore.setLanguage(language) }
+    }
+
+    fun updateCommissionSettings(normalBps: Int, level2Bps: Int, globalBps: Int) {
+        viewModelScope.launch {
+            repository.updateCommissionSettings(normalBps, level2Bps, globalBps)
+            emitMessage("Commission settings updated")
+        }
+    }
+
+    suspend fun previewNextSerial(entryDate: String): Int = repository.previewNextSerial(entryDate)
+
+    suspend fun isMonthLocked(monthKey: String): Boolean = repository.isMonthLocked(monthKey)
+
+    fun savePatientEntry(
+        request: EntrySaveRequest,
+        onSuccess: (PatientEntryWithDetails) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            try {
+                val saved = repository.savePatientEntry(request)
+                onSuccess(saved)
+            } catch (e: MonthLockedException) {
+                onError("Month ${e.monthKey} is locked. Unlock it first.")
+            } catch (e: Exception) {
+                onError(e.message ?: "Failed to save entry")
+            }
+        }
+    }
+
+    fun deletePatientEntry(entryId: String) {
+        viewModelScope.launch {
+            try {
+                repository.deletePatientEntry(entryId)
+                emitMessage("Entry deleted (snapshot saved in Audit Log)")
+            } catch (e: MonthLockedException) {
+                emitMessage("Cannot delete: month ${e.monthKey} is locked")
+            } catch (e: Exception) {
+                emitMessage(e.message ?: "Failed to delete entry")
+            }
+        }
+    }
+
+    fun saveDoctor(doctor: DoctorEntity) {
+        viewModelScope.launch {
+            repository.saveDoctor(doctor)
+            emitMessage("Doctor saved")
+        }
+    }
+
+    fun toggleDoctorActive(doctorId: String) {
+        viewModelScope.launch { repository.toggleDoctorActive(doctorId) }
+    }
+
+    fun saveTest(test: TestCatalogEntity) {
+        viewModelScope.launch {
+            repository.saveTest(test)
+            emitMessage("Test saved")
+        }
+    }
+
+    fun loadStandardUsgTests() {
+        viewModelScope.launch {
+            val added = repository.loadStandardUsgTests()
+            val msg = if (added > 0) "Loaded $added standard USG tests" else "All standard USG tests already present"
+            emitMessage(msg)
+        }
+    }
+
+    fun saveDoctorTestRate(doctorId: String, testId: String, type: CommissionRateType, value: Long) {
+        viewModelScope.launch {
+            repository.saveDoctorTestRate(doctorId, testId, type, value)
+            emitMessage("Special rate saved")
+        }
+    }
+
+    fun deleteDoctorTestRate(rateId: String) {
+        viewModelScope.launch {
+            repository.deleteDoctorTestRate(rateId)
+            emitMessage("Special rate removed")
+        }
+    }
+
+    fun recordPayment(
+        doctorId: String,
+        date: String,
+        amountPaise: Long,
+        method: PaymentMethod,
+        reference: String,
+        notes: String,
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            try {
+                repository.recordPayment(doctorId, date, amountPaise, method, reference, notes)
+                onSuccess()
+            } catch (e: MonthLockedException) {
+                onError("Month ${e.monthKey} is locked.")
+            } catch (e: OverpaymentException) {
+                onError("Overpayment blocked: pending balance is ${MoneyUtils.formatPaise(e.pendingPaise)}")
+            } catch (e: Exception) {
+                onError(e.message ?: "Failed to save payment")
+            }
+        }
+    }
+
+    fun reversePayment(paymentId: String, reason: String) {
+        viewModelScope.launch {
+            try {
+                repository.reversePayment(paymentId, DateUtils.todayIso(), reason)
+                emitMessage("Reversal entry recorded")
+            } catch (e: MonthLockedException) {
+                emitMessage("Month ${e.monthKey} is locked")
+            } catch (e: Exception) {
+                emitMessage(e.message ?: "Failed to reverse payment")
+            }
+        }
+    }
+
+    fun lockMonth(monthKey: String) {
+        viewModelScope.launch {
+            repository.lockMonth(monthKey)
+            emitMessage("Month $monthKey locked")
+        }
+    }
+
+    fun unlockMonthWithPin(monthKey: String, pin: String, onResult: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val prefs = preferences.value
+            if (prefs.hasPinConfigured && !PinHasher.verifySecret(pin, prefs.pinSaltBase64, prefs.pinHashBase64)) {
+                onResult(false)
+                return@launch
+            }
+            repository.unlockMonth(monthKey)
+            onResult(true)
+            emitMessage("Month $monthKey unlocked")
+        }
+    }
+
+    fun setBackupFolderUri(uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                app.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            val label = DocumentFile.fromTreeUri(app, uri)?.name ?: uri.lastPathSegment ?: "Selected Folder"
+            settingsStore.setBackupFolder(uri.toString(), label)
+            emitMessage("Backup folder set: $label")
+        }
+    }
+
+    fun backupNow(onComplete: ((String) -> Unit)? = null) {
+        viewModelScope.launch {
+            _isBackupRunning.value = true
+            try {
+                val status = withContext(Dispatchers.IO) {
+                    try {
+                        val csv = csvManager.exportToCsv()
+                        val prefs = settingsStore.getSnapshot()
+                        val msg = AutoBackupWorker.writeBackupToFolderOrInternal(
+                            context = app,
+                            folderUriString = prefs.backupFolderUri,
+                            csvContent = csv
+                        )
+                        settingsStore.recordBackupResult(System.currentTimeMillis(), msg)
+                        msg
+                    } catch (e: Exception) {
+                        val err = "Failed: ${e.message ?: "Unknown error"}"
+                        settingsStore.recordBackupResult(preferences.value.lastBackupEpochMs, err)
+                        err
+                    }
+                }
+                emitMessage(status)
+                onComplete?.invoke(status)
+            } finally {
+                _isBackupRunning.value = false
+            }
+        }
+    }
+
+    fun exportCsvToUri(uri: Uri) {
+        viewModelScope.launch {
+            _isBackupRunning.value = true
+            try {
+                val csv = withContext(Dispatchers.IO) { csvManager.exportToCsv() }
+                withContext(Dispatchers.IO) {
+                    app.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(csv.toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    } ?: throw IllegalStateException("Cannot write to selected file")
+                }
+                settingsStore.recordBackupResult(System.currentTimeMillis(), "Manual CSV exported")
+                emitMessage("CSV exported successfully")
+            } catch (e: Exception) {
+                emitMessage("Export failed: ${e.message}")
+            } finally {
+                _isBackupRunning.value = false
+            }
+        }
+    }
+
+    fun prepareCsvForShare(onReady: (File) -> Unit) {
+        viewModelScope.launch {
+            _isBackupRunning.value = true
+            try {
+                val file = withContext(Dispatchers.IO) {
+                    val csv = csvManager.exportToCsv()
+                    val dir = File(app.cacheDir, "exports").apply { mkdirs() }
+                    val f = File(dir, "Medico_Backup_${System.currentTimeMillis()}.csv")
+                    f.writeText(csv, Charsets.UTF_8)
+                    f
+                }
+                settingsStore.recordBackupResult(System.currentTimeMillis(), "CSV backup shared")
+                onReady(file)
+            } catch (e: Exception) {
+                emitMessage("Share export failed: ${e.message}")
+            } finally {
+                _isBackupRunning.value = false
+            }
+        }
+    }
+
+    fun inspectCsvUri(
+        uri: Uri,
+        onParsed: (BackupPreviewCounts, ParsedBackupPayload) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            _isParsingCsv.value = true
+            try {
+                val text = withContext(Dispatchers.IO) {
+                    app.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                        ?: throw IllegalStateException("Unable to read selected file")
+                }
+                val (counts, payload) = withContext(Dispatchers.Default) {
+                    csvManager.parseAndValidate(text)
+                }
+                onParsed(counts, payload)
+            } catch (e: Exception) {
+                onError(e.message ?: "Invalid backup CSV")
+            } finally {
+                _isParsingCsv.value = false
+            }
+        }
+    }
+
+    fun executeRestore(
+        payload: ParsedBackupPayload,
+        mode: RestoreMode,
+        onDone: () -> Unit,
+        onError: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            _isBackupRunning.value = true
+            try {
+                withContext(Dispatchers.IO) {
+                    csvManager.restoreBackup(payload, mode) { safetyCsv ->
+                        AutoBackupWorker.writeSafetyBackupFile(app, safetyCsv)
+                    }
+                }
+                emitMessage("Backup restored (${mode.name}). Safety backup saved.")
+                onDone()
+            } catch (e: Exception) {
+                onError("Restore failed (rolled back safely): ${e.message}")
+            } finally {
+                _isBackupRunning.value = false
+            }
+        }
+    }
+
+    fun generateDoctorStatementPdf(
+        doctorId: String,
+        fromDate: String,
+        toDate: String,
+        onPdfReady: (File) -> Unit
+    ) {
+        viewModelScope.launch {
+            _isGeneratingPdf.value = true
+            try {
+                val file = withContext(Dispatchers.IO) {
+                    val doctor = doctors.value.firstOrNull { it.id == doctorId }
+                        ?: throw IllegalArgumentException("Doctor not found")
+                    val docEntries = entries.value.filter {
+                        it.entry.doctorId == doctorId &&
+                            it.entry.entryDate >= fromDate &&
+                            it.entry.entryDate <= toDate
+                    }
+                    val allDocEntries = entries.value.filter { it.entry.doctorId == doctorId }
+                    val docPayments = payments.value.filter {
+                        it.doctorId == doctorId &&
+                            it.paymentDate >= fromDate &&
+                            it.paymentDate <= toDate
+                    }
+                    val allDocPayments = payments.value.filter { it.doctorId == doctorId }
+
+                    val totalTests = docEntries.sumOf { it.tests.size }
+                    val totalBilled = docEntries.sumOf { it.entry.finalCollectedPaise }
+                    val totalComm = docEntries.sumOf { it.entry.totalCommissionPaise }
+                    val periodPaid = docPayments.sumOf { it.amountPaise }
+                    val totalPending = doctor.openingBalancePaise +
+                        allDocEntries.sumOf { it.entry.totalCommissionPaise } -
+                        allDocPayments.sumOf { it.amountPaise }
+
+                    val summary = DoctorStatementPdfGenerator.StatementSummary(
+                        doctor = doctor,
+                        periodLabel = "$fromDate to $toDate",
+                        entries = docEntries,
+                        totalTests = totalTests,
+                        totalBilledPaise = totalBilled,
+                        totalCommissionPaise = totalComm,
+                        totalPaidPaise = periodPaid,
+                        pendingPaise = totalPending
+                    )
+                    DoctorStatementPdfGenerator.generateDoctorStatementPdf(app, summary)
+                }
+                onPdfReady(file)
+            } catch (e: Exception) {
+                emitMessage("PDF error: ${e.message}")
+            } finally {
+                _isGeneratingPdf.value = false
+            }
+        }
+    }
+
+    fun generateGenericReportPdf(
+        spec: ReportPdfGenerator.ReportPdfSpec,
+        onPdfReady: (File) -> Unit
+    ) {
+        viewModelScope.launch {
+            _isGeneratingPdf.value = true
+            try {
+                val file = withContext(Dispatchers.IO) {
+                    ReportPdfGenerator.generateReportPdf(app, spec)
+                }
+                onPdfReady(file)
+            } catch (e: Exception) {
+                emitMessage("PDF error: ${e.message}")
+            } finally {
+                _isGeneratingPdf.value = false
+            }
+        }
+    }
+
+    fun recentMonthKeys(): List<String> {
+        val fromEntries = entries.value.map { DateUtils.monthKeyOf(it.entry.entryDate) }
+        val fromPayments = payments.value.map { DateUtils.monthKeyOf(it.paymentDate) }
+        val fromLocked = lockedMonths.value.map { it.monthKey }
+        val current = YearMonth.now()
+        val rolling = (0..11).map { current.minusMonths(it.toLong()).toString() }
+        return (rolling + fromEntries + fromPayments + fromLocked).distinct().sortedDescending()
+    }
+}

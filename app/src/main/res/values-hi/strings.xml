@@ -1,0 +1,195 @@
+<resources>
+    <string name="app_name">लैब कमीशन</string>
+    <string name="lab_brand_name">मेडिको अल्ट्रासाउंड</string>
+    <string name="lab_brand_subtitle">कमीशन और खाता प्रबंधक</string>
+
+    <!-- Bottom Navigation -->
+    <string name="nav_dashboard">डैशबोर्ड</string>
+    <string name="nav_entries">प्रविष्टियाँ</string>
+    <string name="nav_doctors">डॉक्टर</string>
+    <string name="nav_payments">भुगतान</string>
+    <string name="nav_more">अधिक</string>
+
+    <!-- Dashboard -->
+    <string name="total_pending_payout">कुल बकाया कमीशन</string>
+    <string name="new_entry">+ नई प्रविष्टि</string>
+    <string name="today_collection">आज का संग्रह</string>
+    <string name="today_commission">आज का कमीशन</string>
+    <string name="today_entries">आज की प्रविष्टियाँ</string>
+    <string name="backup_warning_no_folder">ऑटो-बैकअप फ़ोल्डर सेट नहीं है। डेटा सुरक्षा के लिए फ़ोल्डर चुनें।</string>
+    <string name="backup_warning_stale">पिछले 3 दिनों में बैकअप नहीं लिया गया। अभी बैकअप लें।</string>
+    <string name="backup_warning_action">अभी बैकअप लें</string>
+    <string name="charts_analytics">विश्लेषण अवलोकन</string>
+    <string name="chart_entries_30_days">प्रविष्टियाँ / दिन (30 दिन)</string>
+    <string name="chart_monthly_commission">मासिक कमीशन (6 महीने)</string>
+    <string name="chart_top_doctors">शीर्ष 5 डॉक्टर</string>
+    <string name="chart_paid_vs_pending">भुगतान बनाम बकाया</string>
+    <string name="doctors_pending_balances">डॉक्टरों का बकाया</string>
+    <string name="recent_entries">हाल की प्रविष्टियाँ</string>
+    <string name="no_data_yet">अभी तक कोई डेटा दर्ज नहीं है</string>
+    <string name="empty_dashboard_tip">डॉक्टर जोड़ें, USG जांच लोड करें और पहली मरीज़ प्रविष्टि बनाएँ।</string>
+    <string name="total_label">कुल</string>
+    <string name="peak_label">शिखर</string>
+    <string name="paid_label">भुगतान</string>
+    <string name="pending_label">बकाया</string>
+
+    <!-- Patient Entry -->
+    <string name="patient_entry_title">नई मरीज़ प्रविष्टि</string>
+    <string name="edit_entry_title">प्रविष्टि संपादित करें</string>
+    <string name="patient_name">मरीज़ का नाम *</string>
+    <string name="patient_age">आयु</string>
+    <string name="patient_gender">लिंग</string>
+    <string name="gender_male">पुरुष</string>
+    <string name="gender_female">महिला</string>
+    <string name="gender_other">अन्य</string>
+    <string name="patient_mobile">मोबाइल नंबर</string>
+    <string name="entry_date">प्रविष्टि दिनांक</string>
+    <string name="referring_doctor">रेफर करने वाले डॉक्टर</string>
+    <string name="self_no_doctor">स्वयं / बिना डॉक्टर (0% कमीशन)</string>
+    <string name="tests_performed">की गई जांचें</string>
+    <string name="add_test">+ जांच जोड़ें</string>
+    <string name="pick_test">USG जांच चुनें</string>
+    <string name="price_rs">शुल्क (₹)</string>
+    <string name="discount_rs">छूट (₹)</string>
+    <string name="manual_commission_override">मैनुअल कमीशन ओवरराइड</string>
+    <string name="override_auto">स्वतः (नियम इंजन)</string>
+    <string name="override_percent">प्रतिशत (%)</string>
+    <string name="override_fixed">निश्चित (₹)</string>
+    <string name="override_value">ओवरराइड मान</string>
+    <string name="original_total">मूल कुल</string>
+    <string name="final_collected">अंतिम प्राप्त राशि</string>
+    <string name="total_commission">कुल कमीशन</string>
+    <string name="save_entry">प्रविष्टि सहेजें</string>
+    <string name="unsaved_changes_title">बदलाव छोड़ें?</string>
+    <string name="unsaved_changes_msg">आपके पास असहेजी प्रविष्टि जानकारी है। क्या आप वापस जाना चाहते हैं?</string>
+    <string name="discard">छोड़ें</string>
+    <string name="keep_editing">संपादन जारी रखें</string>
+    <string name="month_locked_banner">यह महीना लॉक है। जोड़ने, बदलने या हटाने के लिए माह लॉक से अनलॉक करें।</string>
+    <string name="serial_preview">सीरियल #</string>
+
+    <!-- Entries -->
+    <string name="entries_title">मरीज़ प्रविष्टियाँ</string>
+    <string name="search_entries_hint">मरीज़, सीरियल # या डॉक्टर खोजें…</string>
+    <string name="filter_all_doctors">सभी डॉक्टर</string>
+    <string name="filter_date">दिनांक फ़िल्टर</string>
+    <string name="clear_filters">फ़िल्टर साफ़ करें</string>
+    <string name="no_entries_found">कोई प्रविष्टि नहीं मिली</string>
+    <string name="entry_receipt">प्रविष्टि रसीद</string>
+    <string name="delete_entry">प्रविष्टि हटाएँ</string>
+    <string name="delete_entry_confirm">यह प्रविष्टि हटाएँ? ऑडिट लॉग में पूर्ण JSON स्नैपशॉट सहेजा जाएगा और सीरियल नंबर मुक्त होगा।</string>
+    <string name="delete_action">हटाएँ</string>
+    <string name="cancel">रद्द करें</string>
+    <string name="edit_action">संपादित करें</string>
+
+    <!-- Doctors -->
+    <string name="doctors_title">डॉक्टर</string>
+    <string name="add_doctor">डॉक्टर जोड़ें</string>
+    <string name="edit_doctor">डॉक्टर संपादित करें</string>
+    <string name="doctor_name">डॉक्टर का नाम *</string>
+    <string name="doctor_phone">फ़ोन</string>
+    <string name="doctor_clinic">क्लिनिक / अस्पताल</string>
+    <string name="opening_balance_rs">प्रारंभिक शेष (₹)</string>
+    <string name="default_commission">डिफ़ॉल्ट कमीशन</string>
+    <string name="commission_none">कैटलॉग / ग्लोबल नियम</string>
+    <string name="active_status">सक्रिय</string>
+    <string name="inactive_status">निष्क्रिय</string>
+    <string name="activate">सक्रिय करें</string>
+    <string name="deactivate">निष्क्रिय करें</string>
+    <string name="doctor_detail_title">डॉक्टर खाता</string>
+    <string name="total_billed">कुल बिल</string>
+    <string name="net_paid">कुल भुगतान</string>
+    <string name="special_rates">विशेष जांच दरें</string>
+    <string name="generate_statement_pdf">कमीशन स्टेटमेंट PDF</string>
+    <string name="no_doctors_yet">अभी तक कोई डॉक्टर नहीं जोड़ा गया</string>
+    <string name="search_doctors_hint">डॉक्टर या क्लिनिक खोजें…</string>
+
+    <!-- Payments -->
+    <string name="payments_title">डॉक्टर भुगतान</string>
+    <string name="record_payment">भुगतान दर्ज करें</string>
+    <string name="payment_method">भुगतान माध्यम</string>
+    <string name="method_cash">नकद (Cash)</string>
+    <string name="method_upi">UPI</string>
+    <string name="method_bank">बैंक ट्रांसफर</string>
+    <string name="method_cheque">चेक</string>
+    <string name="amount_rs">राशि (₹)</string>
+    <string name="pay_full">पूरा भुगतान</string>
+    <string name="reference_no">रेफ़रेंस / UTR / चेक नं.</string>
+    <string name="notes_optional">टिप्पणी (वैकल्पिक)</string>
+    <string name="save_payment">भुगतान सहेजें</string>
+    <string name="reversal_action">रिवर्स करें</string>
+    <string name="reversal_confirm">इस भुगतान के लिए रिवर्सल प्रविष्टि जोड़ें? लेजर इतिहास सुरक्षित रहेगा।</string>
+    <string name="overpayment_error">राशि डॉक्टर के बकाया से अधिक नहीं हो सकती</string>
+    <string name="no_payments_yet">अभी तक कोई भुगतान दर्ज नहीं है</string>
+
+    <!-- More & Sub-screens -->
+    <string name="more_title">लैब प्रबंधन</string>
+    <string name="tests_catalog">जांच कैटलॉग</string>
+    <string name="tests_catalog_sub">USG जांच शुल्क और कमीशन स्तर</string>
+    <string name="special_rates_title">डॉक्टर + जांच विशेष दरें</string>
+    <string name="special_rates_sub">प्रत्येक डॉक्टर के लिए विशेष कमीशन नियम</string>
+    <string name="reports_title">रिपोर्ट और PDF</string>
+    <string name="reports_sub">दैनिक, मासिक, डॉक्टर और जांच विश्लेषण</string>
+    <string name="backup_restore_title">बैकअप और रीस्टोर</string>
+    <string name="backup_restore_sub">UTF-8 CSV निर्यात, ऑटो-बैकअप और रीस्टोर</string>
+    <string name="month_lock_title">माह लॉक</string>
+    <string name="month_lock_sub">बंद महीनों में बदलाव रोकें</string>
+    <string name="app_lock_title">ऐप लॉक और सुरक्षा</string>
+    <string name="app_lock_sub">पिन, बायोमेट्रिक और सुरक्षा प्रश्न</string>
+    <string name="audit_log_title">ऑडिट लॉग</string>
+    <string name="audit_log_sub">हटाई गई प्रविष्टियाँ, लॉक और दर बदलाव</string>
+    <string name="settings_title">सेटिंग्स</string>
+    <string name="settings_sub">डिफ़ॉल्ट %, थीम और लाइव भाषा</string>
+
+    <!-- Tests Catalog -->
+    <string name="load_standard_usg">मानक USG जांचें लोड करें</string>
+    <string name="add_test_catalog">जांच जोड़ें</string>
+    <string name="edit_test_catalog">जांच संपादित करें</string>
+    <string name="test_name">जांच का नाम *</string>
+    <string name="test_category">श्रेणी</string>
+    <string name="test_level">कमीशन स्तर</string>
+    <string name="level_normal">सामान्य (50%)</string>
+    <string name="level_2">लेवल 2 (30%)</string>
+    <string name="save">सहेजें</string>
+
+    <!-- Reports & PDF -->
+    <string name="generate_share_pdf">A4 PDF बनाएँ और शेयर करें</string>
+    <string name="pdf_preview_title">A4 स्टेटमेंट पूर्वावलोकन</string>
+    <string name="share_pdf">PDF शेयर करें</string>
+    <string name="close">बंद करें</string>
+
+    <!-- Settings -->
+    <string name="normal_level_pct">सामान्य जांच कमीशन (%)</string>
+    <string name="level2_pct">लेवल 2 जांच कमीशन (%)</string>
+    <string name="global_pct">ग्लोबल फ़ॉलबैक कमीशन (%)</string>
+    <string name="theme_mode">थीम</string>
+    <string name="theme_light">लाइट</string>
+    <string name="theme_dark">डार्क</string>
+    <string name="theme_system">सिस्टम</string>
+    <string name="language_label">भाषा / Language</string>
+    <string name="lang_english">English</string>
+    <string name="lang_hindi">हिन्दी (Hindi)</string>
+
+    <!-- App Lock -->
+    <string name="enter_pin_title">मेडिको अल्ट्रासाउंड लॉक है</string>
+    <string name="enter_pin_subtitle">4–6 अंकों का पिन डालें या बायोमेट्रिक उपयोग करें</string>
+    <string name="unlock_biometric">बायोमेट्रिक उपयोग करें</string>
+    <string name="forgot_pin">पिन भूल गए?</string>
+    <string name="verify_pin">पिन सत्यापित करें</string>
+    <string name="set_pin">4–6 अंकों का पिन सेट करें</string>
+    <string name="security_question">सुरक्षा प्रश्न</string>
+    <string name="security_answer">सुरक्षा उत्तर</string>
+    <string name="reset_pin_btn">उत्तर सत्यापित करें और पिन रीसेट करें</string>
+
+    <!-- Backup -->
+    <string name="export_csv_file">फ़ाइल में CSV सहेजें</string>
+    <string name="share_csv">CSV शेयर करें</string>
+    <string name="import_csv">CSV आयात / रीस्टोर करें</string>
+    <string name="choose_backup_folder">ऑटो-बैकअप फ़ोल्डर चुनें</string>
+    <string name="replace_all">सभी बदलें (Replace All)</string>
+    <string name="merge_skip">मर्ज करें (डुप्लीकेट छोड़ें)</string>
+
+    <!-- General -->
+    <string name="ok">ठीक है</string>
+    <string name="confirm">पुष्टि करें</string>
+    <string name="loading">लोड हो रहा है…</string>
+</resources>

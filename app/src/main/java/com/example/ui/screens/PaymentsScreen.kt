@@ -1,0 +1,443 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
+import com.example.data.local.entity.PaymentEntity
+import com.example.data.model.PaymentMethod
+import com.example.data.repository.DoctorBalanceSummary
+import com.example.domain.DateUtils
+import com.example.domain.MoneyUtils
+import com.example.ui.LabViewModel
+import com.example.ui.components.DatePickerField
+import com.example.ui.components.EmptyStateCard
+import com.example.ui.theme.JetBrainsMono
+import com.example.ui.theme.MedicoAmberTertiary
+import com.example.ui.theme.MedicoEmerald
+import com.example.ui.theme.str
+
+@Composable
+fun PaymentsScreen(
+    viewModel: LabViewModel,
+    modifier: Modifier = Modifier
+) {
+    val balances by viewModel.doctorBalances.collectAsStateWithLifecycle()
+    val payments by viewModel.payments.collectAsStateWithLifecycle()
+    val doctors by viewModel.doctors.collectAsStateWithLifecycle()
+
+    val doctorById = remember(doctors) { doctors.associateBy { it.id } }
+    val reversedIds = remember(payments) { payments.mapNotNull { it.reversedPaymentId }.toHashSet() }
+    val pendingDoctors = remember(balances) {
+        balances.filter { it.pendingPaise > 0L }.sortedByDescending { it.pendingPaise }
+    }
+
+    var preselectedDoctorId by remember { mutableStateOf<String?>(null) }
+    var showPayDialog by remember { mutableStateOf(false) }
+    var confirmReversalPayment by remember { mutableStateOf<PaymentEntity?>(null) }
+
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        floatingActionButton = {
+            FloatingActionButton(
+                onClick = {
+                    preselectedDoctorId = pendingDoctors.firstOrNull()?.doctor?.id ?: doctors.firstOrNull()?.id
+                    showPayDialog = true
+                },
+                modifier = Modifier.testTag("record_payment_fab")
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = str(R.string.record_payment))
+            }
+        }
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 84.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                Text(
+                    text = str(R.string.doctors_pending_balances),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            if (pendingDoctors.isEmpty()) {
+                item {
+                    EmptyStateCard(
+                        icon = Icons.Outlined.AccountBalanceWallet,
+                        title = "All doctor accounts settled",
+                        subtitle = "No pending commission balances."
+                    )
+                }
+            } else {
+                items(pendingDoctors, key = { "pending_${it.doctor.id}" }) { bal ->
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 1.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(bal.doctor.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "Pending: ${MoneyUtils.formatPaise(bal.pendingPaise)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = JetBrainsMono,
+                                    color = MedicoAmberTertiary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            Button(
+                                onClick = {
+                                    preselectedDoctorId = bal.doctor.id
+                                    showPayDialog = true
+                                }
+                            ) {
+                                Text(str(R.string.pay_full))
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Add-Only Payment Ledger (${payments.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            if (payments.isEmpty()) {
+                item {
+                    EmptyStateCard(
+                        icon = Icons.Outlined.AccountBalanceWallet,
+                        title = str(R.string.no_payments_yet),
+                        actionLabel = str(R.string.record_payment),
+                        onAction = {
+                            preselectedDoctorId = pendingDoctors.firstOrNull()?.doctor?.id ?: doctors.firstOrNull()?.id
+                            showPayDialog = true
+                        }
+                    )
+                }
+            } else {
+                items(payments, key = { it.id }) { pay ->
+                    val docName = doctorById[pay.doctorId]?.name ?: "Doctor"
+                    val isAlreadyReversed = reversedIds.contains(pay.id)
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 1.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(docName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "${pay.paymentDate} • ${pay.method.name}" +
+                                        if (pay.isReversal) " • REVERSAL" else "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (pay.reference.isNotBlank() || pay.notes.isNotBlank()) {
+                                    Text(
+                                        text = listOf(pay.reference, pay.notes).filter { it.isNotBlank() }.joinToString(" • "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = MoneyUtils.formatPaise(pay.amountPaise),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontFamily = JetBrainsMono,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (pay.isReversal) MaterialTheme.colorScheme.error else MedicoEmerald
+                                )
+                                if (!pay.isReversal && !isAlreadyReversed) {
+                                    TextButton(onClick = { confirmReversalPayment = pay }) {
+                                        Icon(Icons.AutoMirrored.Outlined.Undo, contentDescription = str(R.string.reversal_action), modifier = Modifier.width(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(str(R.string.reversal_action))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showPayDialog) {
+        RecordPaymentDialog(
+            balances = balances,
+            initialDoctorId = preselectedDoctorId,
+            onSave = { docId, date, amountPaise, method, ref, notes, onError ->
+                viewModel.recordPayment(
+                    doctorId = docId,
+                    date = date,
+                    amountPaise = amountPaise,
+                    method = method,
+                    reference = ref,
+                    notes = notes,
+                    onSuccess = {
+                        showPayDialog = false
+                        viewModel.emitMessage("Payment recorded")
+                    },
+                    onError = onError
+                )
+            },
+            onDismiss = { showPayDialog = false }
+        )
+    }
+
+    confirmReversalPayment?.let { pay ->
+        var reason by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { confirmReversalPayment = null },
+            title = { Text(str(R.string.reversal_action)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(str(R.string.reversal_confirm))
+                    OutlinedTextField(
+                        value = reason,
+                        onValueChange = { reason = it },
+                        label = { Text("Reason (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.reversePayment(pay.id, reason)
+                    confirmReversalPayment = null
+                }) { Text(str(R.string.confirm)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmReversalPayment = null }) { Text(str(R.string.cancel)) }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun RecordPaymentDialog(
+    balances: List<DoctorBalanceSummary>,
+    initialDoctorId: String?,
+    onSave: (
+        doctorId: String,
+        date: String,
+        amountPaise: Long,
+        method: PaymentMethod,
+        reference: String,
+        notes: String,
+        onError: (String) -> Unit
+    ) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var selectedDoctorId by remember { mutableStateOf(initialDoctorId ?: balances.firstOrNull()?.doctor?.id ?: "") }
+    var docMenuExpanded by remember { mutableStateOf(false) }
+    val selectedBalance = balances.firstOrNull { it.doctor.id == selectedDoctorId }
+    val pendingPaise = selectedBalance?.pendingPaise ?: 0L
+
+    var paymentDate by remember { mutableStateOf(DateUtils.todayIso()) }
+    var amountText by remember(selectedDoctorId) {
+        mutableStateOf(if (pendingPaise > 0L) MoneyUtils.paiseToEditableRupees(pendingPaise) else "")
+    }
+    var method by remember { mutableStateOf(PaymentMethod.CASH) }
+    var reference by remember { mutableStateOf("") }
+    var notes by remember { mutableStateOf("") }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(str(R.string.record_payment)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!errorMsg.isNullOrBlank()) {
+                    Text(errorMsg!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+                ExposedDropdownMenuBox(
+                    expanded = docMenuExpanded,
+                    onExpandedChange = { docMenuExpanded = it }
+                ) {
+                    OutlinedTextField(
+                        value = selectedBalance?.doctor?.name ?: "Select Doctor",
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Doctor") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = docMenuExpanded) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                    )
+                    ExposedDropdownMenu(expanded = docMenuExpanded, onDismissRequest = { docMenuExpanded = false }) {
+                        balances.forEach { bal ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text("${bal.doctor.name} (Due ${MoneyUtils.formatPaise(bal.pendingPaise)})")
+                                },
+                                onClick = {
+                                    selectedDoctorId = bal.doctor.id
+                                    docMenuExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = "Pending Balance: ${MoneyUtils.formatPaise(pendingPaise)}",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontFamily = JetBrainsMono,
+                    color = MedicoAmberTertiary
+                )
+
+                DatePickerField(
+                    label = "Payment Date",
+                    dateIso = paymentDate,
+                    onDateSelected = { paymentDate = it }
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = amountText,
+                        onValueChange = { amountText = it; errorMsg = null },
+                        label = { Text(str(R.string.amount_rs)) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            if (pendingPaise > 0L) {
+                                amountText = MoneyUtils.paiseToEditableRupees(pendingPaise)
+                                errorMsg = null
+                            }
+                        }
+                    ) { Text(str(R.string.pay_full)) }
+                }
+
+                Text(str(R.string.payment_method), style = MaterialTheme.typography.labelMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        PaymentMethod.CASH to str(R.string.method_cash),
+                        PaymentMethod.UPI to str(R.string.method_upi),
+                        PaymentMethod.BANK to str(R.string.method_bank),
+                        PaymentMethod.CHEQUE to str(R.string.method_cheque)
+                    ).forEach { (m, label) ->
+                        FilterChip(
+                            selected = method == m,
+                            onClick = { method = m },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = reference,
+                    onValueChange = { reference = it },
+                    label = { Text(str(R.string.reference_no)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = notes,
+                    onValueChange = { notes = it },
+                    label = { Text(str(R.string.notes_optional)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                if (selectedDoctorId.isBlank()) {
+                    errorMsg = "Select a doctor"
+                    return@Button
+                }
+                val paise = MoneyUtils.parseRupeesToPaise(amountText) ?: 0L
+                if (paise <= 0L) {
+                    errorMsg = "Enter a valid amount > 0"
+                    return@Button
+                }
+                if (paise > pendingPaise) {
+                    errorMsg = "Overpayment blocked: pending is ${MoneyUtils.formatPaise(pendingPaise)}"
+                    return@Button
+                }
+                onSave(selectedDoctorId, paymentDate, paise, method, reference, notes) { err ->
+                    errorMsg = err
+                }
+            }) { Text(str(R.string.save_payment)) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(str(R.string.cancel)) }
+        }
+    )
+}

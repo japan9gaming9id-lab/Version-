@@ -1,0 +1,46 @@
+package com.example.data.model
+
+enum class CommissionRateType {
+    NONE,
+    PERCENT,
+    FIXED
+}
+
+enum class TestLevel {
+    NORMAL,
+    LEVEL_2
+}
+
+enum class Gender {
+    MALE,
+    FEMALE,
+    OTHER
+}
+
+enum class PaymentMethod {
+    CASH,
+    UPI,
+    BANK,
+    CHEQUE
+}
+
+enum class CommissionRuleSource {
+    SELF_ZERO,
+    MANUAL_OVERRIDE,
+    DOCTOR_TEST_RATE,
+    DOCTOR_DEFAULT,
+    TEST_LEVEL,
+    GLOBAL_DEFAULT
+}
+
+enum class AuditAction {
+    ENTRY_DELETE,
+    ENTRY_EDIT,
+    MONTH_LOCK,
+    MONTH_UNLOCK,
+    PRICE_CHANGE,
+    RATE_CHANGE,
+    PAYMENT_ADDED,
+    PAYMENT_REVERSAL,
+    BACKUP_RESTORE
+}

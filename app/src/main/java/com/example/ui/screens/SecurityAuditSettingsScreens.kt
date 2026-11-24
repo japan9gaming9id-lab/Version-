@@ -1,0 +1,702 @@
+package com.example.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Fingerprint
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
+import com.example.domain.DateUtils
+import com.example.domain.MoneyUtils
+import com.example.ui.LabViewModel
+import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.PinConfirmDialog
+import com.example.ui.theme.AppLanguage
+import com.example.ui.theme.JetBrainsMono
+import com.example.ui.theme.ThemeMode
+import com.example.ui.theme.str
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun SettingsScreen(
+    viewModel: LabViewModel,
+    onBack: () -> Unit
+) {
+    BackHandler(onBack = onBack)
+    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val commSettings by viewModel.commissionSettings.collectAsStateWithLifecycle()
+
+    var normalPct by remember(commSettings) { mutableStateOf(MoneyUtils.bpsToEditablePercent(commSettings.normalPercentBps)) }
+    var level2Pct by remember(commSettings) { mutableStateOf(MoneyUtils.bpsToEditablePercent(commSettings.level2PercentBps)) }
+    var globalPct by remember(commSettings) { mutableStateOf(MoneyUtils.bpsToEditablePercent(commSettings.globalPercentBps)) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(str(R.string.settings_title), fontWeight = FontWeight.Bold) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+                    }
+                }
+            )
+        }
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 1.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Default Commission Rates", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        OutlinedTextField(
+                            value = normalPct,
+                            onValueChange = { normalPct = it },
+                            label = { Text(str(R.string.normal_level_pct)) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = level2Pct,
+                            onValueChange = { level2Pct = it },
+                            label = { Text(str(R.string.level2_pct)) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = globalPct,
+                            onValueChange = { globalPct = it },
+                            label = { Text(str(R.string.global_pct)) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            onClick = {
+                                val n = MoneyUtils.parsePercentToBps(normalPct) ?: 5000
+                                val l2 = MoneyUtils.parsePercentToBps(level2Pct) ?: 3000
+                                val g = MoneyUtils.parsePercentToBps(globalPct) ?: 4000
+                                viewModel.updateCommissionSettings(n, l2, g)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text(str(R.string.save)) }
+                    }
+                }
+            }
+
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 1.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(str(R.string.theme_mode), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(
+                                ThemeMode.LIGHT to str(R.string.theme_light),
+                                ThemeMode.DARK to str(R.string.theme_dark),
+                                ThemeMode.SYSTEM to str(R.string.theme_system)
+                            ).forEach { (mode, label) ->
+                                FilterChip(
+                                    selected = prefs.themeMode == mode,
+                                    onClick = { viewModel.setThemeMode(mode) },
+                                    label = { Text(label) }
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(str(R.string.language_label), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = prefs.language == AppLanguage.ENGLISH,
+                                onClick = { viewModel.setLanguage(AppLanguage.ENGLISH) },
+                                label = { Text(str(R.string.lang_english)) }
+                            )
+                            FilterChip(
+                                selected = prefs.language == AppLanguage.HINDI,
+                                onClick = { viewModel.setLanguage(AppLanguage.HINDI) },
+                                label = { Text(str(R.string.lang_hindi)) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MonthLockScreen(
+    viewModel: LabViewModel,
+    onBack: () -> Unit
+) {
+    BackHandler(onBack = onBack)
+    val lockedMonths by viewModel.lockedMonths.collectAsStateWithLifecycle()
+    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val lockedSet = remember(lockedMonths) { lockedMonths.map { it.monthKey }.toHashSet() }
+    val months = viewModel.recentMonthKeys()
+
+    var pendingUnlockMonth by remember { mutableStateOf<String?>(null) }
+    var pinError by remember { mutableStateOf<String?>(null) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(str(R.string.month_lock_title), fontWeight = FontWeight.Bold) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+                    }
+                }
+            )
+        }
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            items(months, key = { it }) { mk ->
+                val isLocked = lockedSet.contains(mk)
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 1.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = if (isLocked) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
+                                contentDescription = mk,
+                                tint = if (isLocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text(DateUtils.formatMonthKey(mk), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text(mk, style = MaterialTheme.typography.labelSmall, fontFamily = JetBrainsMono)
+                            }
+                        }
+                        if (isLocked) {
+                            OutlinedButton(onClick = {
+                                if (prefs.hasPinConfigured) {
+                                    pinError = null
+                                    pendingUnlockMonth = mk
+                                } else {
+                                    viewModel.unlockMonthWithPin(mk, "") {}
+                                }
+                            }) { Text("Unlock") }
+                        } else {
+                            Button(onClick = { viewModel.lockMonth(mk) }) { Text("Lock") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pendingUnlockMonth?.let { mk ->
+        PinConfirmDialog(
+            title = "Unlock $mk",
+            subtitle = "Enter your App Lock PIN to unlock this month.",
+            errorText = pinError,
+            onConfirmPin = { pin ->
+                viewModel.unlockMonthWithPin(mk, pin) { ok ->
+                    if (ok) {
+                        pendingUnlockMonth = null
+                    } else {
+                        pinError = "Incorrect PIN"
+                    }
+                }
+            },
+            onDismiss = { pendingUnlockMonth = null }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AuditLogScreen(
+    viewModel: LabViewModel,
+    onBack: () -> Unit
+) {
+    BackHandler(onBack = onBack)
+    val logs by viewModel.auditLogs.collectAsStateWithLifecycle()
+    var expandedId by remember { mutableStateOf<String?>(null) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(str(R.string.audit_log_title), fontWeight = FontWeight.Bold) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+                    }
+                }
+            )
+        }
+    ) { innerPadding ->
+        if (logs.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.Center
+            ) {
+                EmptyStateCard(icon = Icons.Outlined.History, title = "No audit events recorded yet")
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(logs, key = { it.id }) { log ->
+                    val ts = remember(log.createdAt) {
+                        SimpleDateFormat("dd MMM yyyy HH:mm", Locale.getDefault()).format(Date(log.createdAt))
+                    }
+                    val expanded = expandedId == log.id
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 1.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { expandedId = if (expanded) null else log.id }
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer
+                                ) {
+                                    Text(
+                                        text = log.action.name,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                                Text(ts, style = MaterialTheme.typography.labelSmall, fontFamily = JetBrainsMono)
+                            }
+                            Text(log.summary, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            if (expanded) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = log.snapshotJson,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMono,
+                                        modifier = Modifier.padding(8.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AppLockSettingsScreen(
+    viewModel: LabViewModel,
+    onBack: () -> Unit
+) {
+    BackHandler(onBack = onBack)
+    val context = LocalContext.current
+    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+
+    var pin by remember { mutableStateOf("") }
+    var question by remember(prefs.securityQuestion) {
+        mutableStateOf(prefs.securityQuestion.ifBlank { "What is your lab city?" })
+    }
+    var answer by remember { mutableStateOf("") }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    val biometricSupported = remember(context) {
+        BiometricManager.from(context).canAuthenticate(
+            BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.BIOMETRIC_WEAK
+        ) == BiometricManager.BIOMETRIC_SUCCESS
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(str(R.string.app_lock_title), fontWeight = FontWeight.Bold) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+                    }
+                }
+            )
+        }
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 1.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Enable App Lock", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Switch(
+                                checked = prefs.appLockEnabled,
+                                enabled = prefs.hasPinConfigured,
+                                onCheckedChange = { viewModel.setAppLockEnabled(it) }
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (biometricSupported) "Enable Biometric Unlock" else "Biometric unavailable on device",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Switch(
+                                checked = prefs.biometricEnabled,
+                                enabled = biometricSupported && prefs.hasPinConfigured,
+                                onCheckedChange = { viewModel.setBiometricEnabled(it) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 1.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(str(R.string.set_pin), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        if (!errorMsg.isNullOrBlank()) {
+                            Text(errorMsg!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        }
+                        OutlinedTextField(
+                            value = pin,
+                            onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) pin = it },
+                            label = { Text("New PIN (4–6 digits)") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = question,
+                            onValueChange = { question = it },
+                            label = { Text(str(R.string.security_question)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = answer,
+                            onValueChange = { answer = it },
+                            label = { Text(str(R.string.security_answer)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            onClick = {
+                                when {
+                                    pin.length !in 4..6 -> errorMsg = "PIN must be 4 to 6 digits"
+                                    question.isBlank() || answer.isBlank() -> errorMsg = "Security question and answer required"
+                                    else -> {
+                                        errorMsg = null
+                                        viewModel.setupPinAndSecurity(pin, question, answer)
+                                        pin = ""
+                                        answer = ""
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text(str(R.string.save)) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AppLockGateScreen(
+    viewModel: LabViewModel
+) {
+    val context = LocalContext.current
+    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+
+    var pin by remember { mutableStateOf("") }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    var showForgotDialog by remember { mutableStateOf(false) }
+
+    val launchBiometric = remember(context) {
+        {
+            val activity = context as? FragmentActivity
+            if (activity != null) {
+                val executor = ContextCompat.getMainExecutor(activity)
+                val prompt = BiometricPrompt(
+                    activity,
+                    executor,
+                    object : BiometricPrompt.AuthenticationCallback() {
+                        override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                            viewModel.unlockWithBiometricSuccess()
+                        }
+                    }
+                )
+                val promptInfo = BiometricPrompt.PromptInfo.Builder()
+                    .setTitle(context.getString(R.string.lab_brand_name))
+                    .setSubtitle(context.getString(R.string.enter_pin_subtitle))
+                    .setNegativeButtonText(context.getString(R.string.cancel))
+                    .build()
+                prompt.authenticate(promptInfo)
+            }
+        }
+    }
+
+    LaunchedEffect(prefs.biometricEnabled) {
+        if (prefs.biometricEnabled) {
+            launchBiometric()
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 4.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Lock,
+                    contentDescription = "Locked",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(48.dp)
+                )
+                Text(str(R.string.enter_pin_title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(
+                    str(R.string.enter_pin_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                OutlinedTextField(
+                    value = pin,
+                    onValueChange = {
+                        if (it.length <= 6 && it.all(Char::isDigit)) {
+                            pin = it
+                            errorText = null
+                        }
+                    },
+                    label = { Text("PIN") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    singleLine = true,
+                    isError = !errorText.isNullOrBlank(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("app_lock_pin_input")
+                )
+                if (!errorText.isNullOrBlank()) {
+                    Text(errorText!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+
+                Button(
+                    onClick = {
+                        if (!viewModel.verifyAndUnlockWithPin(pin)) {
+                            errorText = "Incorrect PIN"
+                        } else {
+                            pin = ""
+                        }
+                    },
+                    enabled = pin.length in 4..6,
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text(str(R.string.verify_pin)) }
+
+                if (prefs.biometricEnabled) {
+                    OutlinedButton(
+                        onClick = launchBiometric,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Outlined.Fingerprint, contentDescription = str(R.string.unlock_biometric))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(str(R.string.unlock_biometric))
+                    }
+                }
+
+                if (prefs.securityQuestion.isNotBlank()) {
+                    TextButton(onClick = { showForgotDialog = true }) {
+                        Text(str(R.string.forgot_pin))
+                    }
+                }
+            }
+        }
+    }
+
+    if (showForgotDialog) {
+        var answer by remember { mutableStateOf("") }
+        var newPin by remember { mutableStateOf("") }
+        var resetError by remember { mutableStateOf<String?>(null) }
+
+        AlertDialog(
+            onDismissRequest = { showForgotDialog = false },
+            title = { Text(str(R.string.forgot_pin)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(prefs.securityQuestion, fontWeight = FontWeight.SemiBold)
+                    OutlinedTextField(
+                        value = answer,
+                        onValueChange = { answer = it },
+                        label = { Text(str(R.string.security_answer)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = newPin,
+                        onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) newPin = it },
+                        label = { Text("New PIN (4–6 digits)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (!resetError.isNullOrBlank()) {
+                        Text(resetError!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = answer.isNotBlank() && newPin.length in 4..6,
+                    onClick = {
+                        viewModel.resetPinWithSecurityAnswer(answer, newPin) { ok ->
+                            if (ok) showForgotDialog = false
+                            else resetError = "Incorrect security answer"
+                        }
+                    }
+                ) { Text(str(R.string.reset_pin_btn)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showForgotDialog = false }) { Text(str(R.string.cancel)) }
+            }
+        )
+    }
+}

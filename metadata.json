@@ -1,0 +1,6 @@
+{
+  "name": "Lab Commission",
+  "description": "Offline Lab Commission Manager for Medico Ultrasound with serial tracking, doctor payout ledger, A4 PDF statements, CSV backup/restore, month lock, audit log, and PIN/biometric app lock.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

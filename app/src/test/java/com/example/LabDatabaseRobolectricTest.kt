@@ -1,0 +1,218 @@
+package com.example
+
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.example.backup.CsvBackupManager
+import com.example.backup.RestoreMode
+import com.example.data.local.AppDatabase
+import com.example.data.local.entity.DoctorEntity
+import com.example.data.local.entity.TestCatalogEntity
+import com.example.data.model.CommissionRateType
+import com.example.data.model.Gender
+import com.example.data.model.PaymentMethod
+import com.example.data.model.TestLevel
+import com.example.data.repository.EntrySaveRequest
+import com.example.data.repository.EntryTestDraft
+import com.example.data.repository.LabRepository
+import com.example.data.repository.MonthLockedException
+import com.example.data.repository.OverpaymentException
+import com.example.security.PinHasher
+import kotlinx.coroutines.test.runTest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class LabDatabaseRobolectricTest {
+
+    private lateinit var db: AppDatabase
+    private lateinit var repo: LabRepository
+    private lateinit var backupManager: CsvBackupManager
+
+    @Before
+    fun setup() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        repo = LabRepository(db)
+        backupManager = CsvBackupManager(db, repo)
+    }
+
+    @After
+    fun teardown() {
+        db.close()
+    }
+
+    @Test
+    fun `serial restarts daily and fills gaps in room transaction`() = runTest {
+        val doc = DoctorEntity(id = "d1", name = "Dr. Verma")
+        repo.saveDoctor(doc)
+        val test = TestCatalogEntity(id = "t1", name = "USG Abdomen", defaultPricePaise = 1000_00L, level = TestLevel.NORMAL)
+        repo.saveTest(test)
+
+        fun req(date: String, name: String) = EntrySaveRequest(
+            entryDate = date,
+            patientName = name,
+            patientAge = 30,
+            patientGender = Gender.MALE,
+            patientMobile = "",
+            doctorId = doc.id,
+            tests = listOf(EntryTestDraft(testId = test.id, testName = test.name, category = test.category, level = test.level, catalogPricePaise = test.defaultPricePaise, entryPricePaise = 1000_00L)),
+            discountPaise = 0L,
+            manualOverrideType = CommissionRateType.NONE,
+            manualOverrideValue = 0L
+        )
+
+        val e1 = repo.savePatientEntry(req("2026-11-24", "Patient 1"))
+        val e2 = repo.savePatientEntry(req("2026-11-24", "Patient 2"))
+        val e3 = repo.savePatientEntry(req("2026-11-24", "Patient 3"))
+        assertEquals(1, e1.entry.serialNo)
+        assertEquals(2, e2.entry.serialNo)
+        assertEquals(3, e3.entry.serialNo)
+
+        // Delete serial 2 -> next on same day gets 2, then 4
+        repo.deletePatientEntry(e2.entry.id)
+        val eGap = repo.savePatientEntry(req("2026-11-24", "Patient Gap"))
+        val eNext = repo.savePatientEntry(req("2026-11-24", "Patient Next"))
+        assertEquals(2, eGap.entry.serialNo)
+        assertEquals(4, eNext.entry.serialNo)
+
+        // Different day restarts at 1
+        val nextDay = repo.savePatientEntry(req("2026-11-25", "Patient Day 2"))
+        assertEquals(1, nextDay.entry.serialNo)
+    }
+
+    @Test
+    fun `month lock blocks entry add delete and payment`() = runTest {
+        val doc = DoctorEntity(id = "d1", name = "Dr. Khan")
+        repo.saveDoctor(doc)
+        val entry = repo.savePatientEntry(
+            EntrySaveRequest(
+                entryDate = "2026-10-15",
+                patientName = "Asha",
+                patientAge = 28,
+                patientGender = Gender.FEMALE,
+                patientMobile = "",
+                doctorId = doc.id,
+                tests = listOf(EntryTestDraft(testId = null, testName = "USG KUB", category = "Urology", level = TestLevel.NORMAL, catalogPricePaise = 800_00L, entryPricePaise = 800_00L)),
+                discountPaise = 0L,
+                manualOverrideType = CommissionRateType.NONE,
+                manualOverrideValue = 0L
+            )
+        )
+
+        repo.lockMonth("2026-10")
+
+        var deleteBlocked = false
+        try {
+            repo.deletePatientEntry(entry.entry.id)
+        } catch (_: MonthLockedException) {
+            deleteBlocked = true
+        }
+        assertTrue(deleteBlocked)
+
+        var paymentBlocked = false
+        try {
+            repo.recordPayment(doc.id, "2026-10-20", 100_00L, PaymentMethod.CASH, "", "")
+        } catch (_: MonthLockedException) {
+            paymentBlocked = true
+        }
+        assertTrue(paymentBlocked)
+
+        repo.unlockMonth("2026-10")
+        repo.deletePatientEntry(entry.entry.id)
+        assertEquals(0, db.patientEntryDao().getAllEntries().size)
+    }
+
+    @Test
+    fun `payment blocks overpayment and supports add-only reversal`() = runTest {
+        val doc = DoctorEntity(id = "d1", name = "Dr. Mehta", openingBalancePaise = 100_00L)
+        repo.saveDoctor(doc)
+        repo.savePatientEntry(
+            EntrySaveRequest(
+                entryDate = "2026-11-20",
+                patientName = "Ravi",
+                patientAge = 40,
+                patientGender = Gender.MALE,
+                patientMobile = "",
+                doctorId = doc.id,
+                tests = listOf(EntryTestDraft(testId = null, testName = "USG Pelvis", category = "Pelvis", level = TestLevel.NORMAL, catalogPricePaise = 800_00L, entryPricePaise = 800_00L)),
+                discountPaise = 0L,
+                manualOverrideType = CommissionRateType.NONE,
+                manualOverrideValue = 0L
+            )
+        )
+        // Pending = 100 opening + 400 (50% of 800) = 500.00
+        assertEquals(500_00L, repo.getDoctorPendingPaise(doc.id))
+
+        var overBlocked = false
+        try {
+            repo.recordPayment(doc.id, "2026-11-21", 600_00L, PaymentMethod.UPI, "UTR1", "")
+        } catch (_: OverpaymentException) {
+            overBlocked = true
+        }
+        assertTrue(overBlocked)
+
+        val pay = repo.recordPayment(doc.id, "2026-11-21", 300_00L, PaymentMethod.UPI, "UTR1", "")
+        assertEquals(200_00L, repo.getDoctorPendingPaise(doc.id))
+
+        repo.reversePayment(pay.id, "2026-11-22", "Wrong doctor")
+        assertEquals(500_00L, repo.getDoctorPendingPaise(doc.id))
+    }
+
+    @Test
+    fun `csv backup export validate safety backup and replace restore`() = runTest {
+        val doc = DoctorEntity(id = "d1", name = "Dr. Rao")
+        repo.saveDoctor(doc)
+        repo.loadStandardUsgTests()
+        repo.savePatientEntry(
+            EntrySaveRequest(
+                entryDate = "2026-11-24",
+                patientName = "Sita",
+                patientAge = 26,
+                patientGender = Gender.FEMALE,
+                patientMobile = "9999999999",
+                doctorId = doc.id,
+                tests = listOf(EntryTestDraft(testId = null, testName = "USG Abdomen", category = "Abdomen", level = TestLevel.NORMAL, catalogPricePaise = 900_00L, entryPricePaise = 900_00L)),
+                discountPaise = 0L,
+                manualOverrideType = CommissionRateType.NONE,
+                manualOverrideValue = 0L
+            )
+        )
+
+        val csv = backupManager.exportToCsv()
+        val (counts, payload) = backupManager.parseAndValidate(csv)
+        assertEquals(1, counts.doctorsCount)
+        assertEquals(18, counts.testsCount)
+        assertEquals(1, counts.entriesCount)
+
+        // Wipe and restore
+        var safetyWritten = false
+        db.patientEntryDao().deleteAllEntries()
+        assertEquals(0, db.patientEntryDao().getAllEntries().size)
+
+        backupManager.restoreBackup(payload, RestoreMode.REPLACE_ALL) { safetyCsv ->
+            assertTrue(safetyCsv.contains(CsvBackupManager.HEADER_VERSION))
+            safetyWritten = true
+        }
+        assertTrue(safetyWritten)
+        assertEquals(1, db.patientEntryDao().getAllEntries().size)
+        assertEquals(18, db.testCatalogDao().getAll().size)
+    }
+
+    @Test
+    fun `pbkdf2 pin and security answer verification`() {
+        val hash = PinHasher.hashSecret("123456")
+        assertTrue(PinHasher.verifySecret("123456", hash.saltBase64, hash.hashBase64))
+        assertFalse(PinHasher.verifySecret("654321", hash.saltBase64, hash.hashBase64))
+    }
+}

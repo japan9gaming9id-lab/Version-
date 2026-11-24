@@ -1,0 +1,130 @@
+package com.example.data.datastore
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.ui.theme.AppLanguage
+import com.example.ui.theme.ThemeMode
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+
+private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "medico_prefs")
+
+data class AppPreferences(
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val language: AppLanguage = AppLanguage.ENGLISH,
+    val appLockEnabled: Boolean = false,
+    val biometricEnabled: Boolean = false,
+    val pinSaltBase64: String = "",
+    val pinHashBase64: String = "",
+    val securityQuestion: String = "",
+    val securityAnswerSaltBase64: String = "",
+    val securityAnswerHashBase64: String = "",
+    val backupFolderUri: String = "",
+    val backupFolderLabel: String = "",
+    val lastBackupEpochMs: Long = 0L,
+    val lastBackupStatus: String = ""
+) {
+    val hasPinConfigured: Boolean
+        get() = pinSaltBase64.isNotBlank() && pinHashBase64.isNotBlank()
+}
+
+class SettingsDataStore(private val context: Context) {
+
+    private object Keys {
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val LANGUAGE = stringPreferencesKey("language")
+        val APP_LOCK_ENABLED = booleanPreferencesKey("app_lock_enabled")
+        val BIOMETRIC_ENABLED = booleanPreferencesKey("biometric_enabled")
+        val PIN_SALT = stringPreferencesKey("pin_salt")
+        val PIN_HASH = stringPreferencesKey("pin_hash")
+        val SECURITY_QUESTION = stringPreferencesKey("security_question")
+        val SECURITY_ANSWER_SALT = stringPreferencesKey("security_answer_salt")
+        val SECURITY_ANSWER_HASH = stringPreferencesKey("security_answer_hash")
+        val BACKUP_FOLDER_URI = stringPreferencesKey("backup_folder_uri")
+        val BACKUP_FOLDER_LABEL = stringPreferencesKey("backup_folder_label")
+        val LAST_BACKUP_MS = longPreferencesKey("last_backup_ms")
+        val LAST_BACKUP_STATUS = stringPreferencesKey("last_backup_status")
+    }
+
+    val preferencesFlow: Flow<AppPreferences> = context.settingsDataStore.data.map { prefs ->
+        AppPreferences(
+            themeMode = ThemeMode.fromStorage(prefs[Keys.THEME_MODE]),
+            language = AppLanguage.fromCode(prefs[Keys.LANGUAGE]),
+            appLockEnabled = prefs[Keys.APP_LOCK_ENABLED] ?: false,
+            biometricEnabled = prefs[Keys.BIOMETRIC_ENABLED] ?: false,
+            pinSaltBase64 = prefs[Keys.PIN_SALT] ?: "",
+            pinHashBase64 = prefs[Keys.PIN_HASH] ?: "",
+            securityQuestion = prefs[Keys.SECURITY_QUESTION] ?: "",
+            securityAnswerSaltBase64 = prefs[Keys.SECURITY_ANSWER_SALT] ?: "",
+            securityAnswerHashBase64 = prefs[Keys.SECURITY_ANSWER_HASH] ?: "",
+            backupFolderUri = prefs[Keys.BACKUP_FOLDER_URI] ?: "",
+            backupFolderLabel = prefs[Keys.BACKUP_FOLDER_LABEL] ?: "",
+            lastBackupEpochMs = prefs[Keys.LAST_BACKUP_MS] ?: 0L,
+            lastBackupStatus = prefs[Keys.LAST_BACKUP_STATUS] ?: ""
+        )
+    }
+
+    suspend fun getSnapshot(): AppPreferences = preferencesFlow.first()
+
+    suspend fun setThemeMode(mode: ThemeMode) {
+        context.settingsDataStore.edit { it[Keys.THEME_MODE] = mode.storageValue }
+    }
+
+    suspend fun setLanguage(language: AppLanguage) {
+        context.settingsDataStore.edit { it[Keys.LANGUAGE] = language.code }
+    }
+
+    suspend fun setAppLockEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.APP_LOCK_ENABLED] = enabled }
+    }
+
+    suspend fun setBiometricEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.BIOMETRIC_ENABLED] = enabled }
+    }
+
+    suspend fun savePinAndSecurityQuestion(
+        pinSaltBase64: String,
+        pinHashBase64: String,
+        securityQuestion: String,
+        answerSaltBase64: String,
+        answerHashBase64: String
+    ) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.PIN_SALT] = pinSaltBase64
+            prefs[Keys.PIN_HASH] = pinHashBase64
+            prefs[Keys.SECURITY_QUESTION] = securityQuestion
+            prefs[Keys.SECURITY_ANSWER_SALT] = answerSaltBase64
+            prefs[Keys.SECURITY_ANSWER_HASH] = answerHashBase64
+            prefs[Keys.APP_LOCK_ENABLED] = true
+        }
+    }
+
+    suspend fun updatePinOnly(pinSaltBase64: String, pinHashBase64: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.PIN_SALT] = pinSaltBase64
+            prefs[Keys.PIN_HASH] = pinHashBase64
+            prefs[Keys.APP_LOCK_ENABLED] = true
+        }
+    }
+
+    suspend fun setBackupFolder(uri: String, label: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.BACKUP_FOLDER_URI] = uri
+            prefs[Keys.BACKUP_FOLDER_LABEL] = label
+        }
+    }
+
+    suspend fun recordBackupResult(timestampMs: Long, status: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.LAST_BACKUP_MS] = timestampMs
+            prefs[Keys.LAST_BACKUP_STATUS] = status
+        }
+    }
+}
