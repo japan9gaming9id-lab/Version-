@@ -187,6 +187,8 @@
     <string name="audit_log_sub">Entry snapshots, locks &amp; rate changes</string>
     <string name="settings_title">Settings</string>
     <string name="settings_sub">Default %, theme &amp; live language</string>
+    <string name="doctor_debug_title">Doctor Debug</string>
+    <string name="doctor_debug_sub">Inspect raw Room doctors count &amp; rows</string>
 
     <!-- Tests Catalog -->
     <string name="load_standard_replace_all">Load Standard Tests (Replace All)</string>

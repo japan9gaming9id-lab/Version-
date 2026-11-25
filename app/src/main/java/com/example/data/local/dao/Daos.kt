@@ -22,7 +22,7 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface DoctorDao {
-    @Query("SELECT * FROM doctors ORDER BY isActive DESC, name COLLATE NOCASE ASC, clinic COLLATE NOCASE ASC")
+    @Query("SELECT * FROM doctors ORDER BY name COLLATE NOCASE ASC, clinic COLLATE NOCASE ASC")
     fun observeAll(): Flow<List<DoctorEntity>>
 
     @Query("SELECT * FROM doctors WHERE isActive = 1 ORDER BY name COLLATE NOCASE ASC, clinic COLLATE NOCASE ASC")
@@ -31,14 +31,32 @@ interface DoctorDao {
     @Query("SELECT * FROM doctors")
     suspend fun getAll(): List<DoctorEntity>
 
+    @Query("SELECT COUNT(*) FROM doctors")
+    suspend fun getRawCount(): Int
+
+    @Query("SELECT COUNT(*) FROM doctors WHERE isActive = 1")
+    suspend fun getActiveCount(): Int
+
+    @Query("SELECT * FROM doctors ORDER BY name COLLATE NOCASE ASC, clinic COLLATE NOCASE ASC LIMIT 15")
+    suspend fun getFirst15(): List<DoctorEntity>
+
     @Query("SELECT * FROM doctors WHERE id = :id")
     suspend fun getById(id: String): DoctorEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAll(doctors: List<DoctorEntity>)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(doctor: DoctorEntity)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(doctors: List<DoctorEntity>)
+
+    @Query(
+        "DELETE FROM doctors WHERE id NOT IN (SELECT DISTINCT doctorId FROM patient_entries WHERE doctorId IS NOT NULL) " +
+            "AND id NOT IN (SELECT DISTINCT doctorId FROM payments)"
+    )
+    suspend fun deleteUnusedDoctors(): Int
 
     @Query("DELETE FROM doctors")
     suspend fun deleteAll()

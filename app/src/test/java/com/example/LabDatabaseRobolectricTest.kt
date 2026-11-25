@@ -18,6 +18,7 @@ import com.example.data.repository.LabRepository
 import com.example.data.repository.MonthLockedException
 import com.example.data.repository.OverpaymentException
 import com.example.security.PinHasher
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -282,5 +283,24 @@ class LabDatabaseRobolectricTest {
             )
         )
         assertEquals(1100_00L, entry.entry.totalCommissionPaise)
+    }
+
+    @Test
+    fun `loader on empty db inserts 128 rows with non-empty name != clinic and observeAll returns 128 rows`() = runTest {
+        assertEquals(0, db.doctorDao().getRawCount())
+
+        val result = repo.loadStandardDoctors()
+        assertEquals(128, result.addedCount)
+        assertEquals(0, result.skippedCount)
+        assertEquals(128, db.doctorDao().getRawCount())
+        assertEquals(128, db.doctorDao().getActiveCount())
+
+        val listRows = db.doctorDao().observeAll().first()
+        assertEquals(128, listRows.size)
+        listRows.forEach { doc ->
+            assertTrue(doc.name.isNotBlank())
+            assertTrue(doc.name != doc.clinic)
+            assertTrue(doc.isActive)
+        }
     }
 }

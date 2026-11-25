@@ -187,6 +187,8 @@
     <string name="audit_log_sub">हटाई गई प्रविष्टियाँ, लॉक और दर बदलाव</string>
     <string name="settings_title">सेटिंग्स</string>
     <string name="settings_sub">डिफ़ॉल्ट %, थीम और लाइव भाषा</string>
+    <string name="doctor_debug_title">डॉक्टर डीबग (Doctor Debug)</string>
+    <string name="doctor_debug_sub">Room डेटाबेस में डॉक्टर गिनती और पंक्तियाँ देखें</string>
 
     <!-- Tests Catalog -->
     <string name="load_standard_replace_all">मानक जांचें लोड करें (सभी बदलें)</string>

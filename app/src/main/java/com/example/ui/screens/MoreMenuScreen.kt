@@ -19,6 +19,7 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.Backup
+import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.EventBusy
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.History
@@ -62,6 +63,7 @@ object MoreRoutes {
     const val APP_LOCK = "app_lock"
     const val AUDIT_LOG = "audit_log"
     const val SETTINGS = "settings"
+    const val DOCTOR_DEBUG = "doctor_debug"
 }
 
 @Composable
@@ -81,7 +83,8 @@ fun MoreMenuScreen(
         MoreRouteItem(MoreRoutes.MONTH_LOCK, R.string.month_lock_title, R.string.month_lock_sub, Icons.Outlined.EventBusy),
         MoreRouteItem(MoreRoutes.APP_LOCK, R.string.app_lock_title, R.string.app_lock_sub, Icons.Outlined.Fingerprint),
         MoreRouteItem(MoreRoutes.AUDIT_LOG, R.string.audit_log_title, R.string.audit_log_sub, Icons.Outlined.History),
-        MoreRouteItem(MoreRoutes.SETTINGS, R.string.settings_title, R.string.settings_sub, Icons.Outlined.Settings)
+        MoreRouteItem(MoreRoutes.SETTINGS, R.string.settings_title, R.string.settings_sub, Icons.Outlined.Settings),
+        MoreRouteItem(MoreRoutes.DOCTOR_DEBUG, R.string.doctor_debug_title, R.string.doctor_debug_sub, Icons.Outlined.BugReport)
     )
 
     LazyColumn(

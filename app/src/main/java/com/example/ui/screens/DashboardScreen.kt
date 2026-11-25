@@ -464,8 +464,15 @@ fun DashboardScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            val recentDocName = if (item.entry.doctorId == null) {
+                                str(R.string.self_no_doctor)
+                            } else {
+                                state.doctorNamesById[item.entry.doctorId]
+                                    ?: item.entry.doctorNameSnapshot.takeIf { it.isNotBlank() && it != "Self / No Doctor" }
+                                    ?: "Doctor"
+                            }
                             Text(
-                                text = "${item.entry.entryDate} • ${item.entry.doctorNameSnapshot}",
+                                text = "${item.entry.entryDate} • $recentDocName",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,

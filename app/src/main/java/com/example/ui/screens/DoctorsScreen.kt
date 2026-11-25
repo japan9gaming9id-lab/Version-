@@ -70,6 +70,7 @@ import com.example.domain.MoneyUtils
 import com.example.ui.LabViewModel
 import com.example.ui.components.DateInputField
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.LoadingStateBox
 import com.example.ui.components.PdfPreviewDialog
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.MedicoAmberTertiary
@@ -86,6 +87,7 @@ fun DoctorsScreen(
     modifier: Modifier = Modifier
 ) {
     val balances by viewModel.doctorBalances.collectAsStateWithLifecycle()
+    val isDoctorsLoaded by viewModel.isDoctorsLoaded.collectAsStateWithLifecycle()
     val isLoadingStandardDoctors by viewModel.isLoadingStandardDoctors.collectAsStateWithLifecycle()
     var query by remember { mutableStateOf("") }
     var showInactive by remember { mutableStateOf(true) }
@@ -198,10 +200,17 @@ fun DoctorsScreen(
                 }
             }
 
-            if (filtered.isEmpty()) {
+            if (!isDoctorsLoaded && balances.isEmpty()) {
+                LoadingStateBox(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                )
+            } else if (filtered.isEmpty()) {
                 Column(
                     modifier = Modifier
-                        .fillMaxSize()
+                        .weight(1f)
+                        .fillMaxWidth()
                         .padding(20.dp),
                     verticalArrangement = Arrangement.Center
                 ) {
@@ -214,7 +223,9 @@ fun DoctorsScreen(
                 }
             } else {
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 84.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -238,6 +249,7 @@ fun DoctorsScreen(
                                             text = doc.name,
                                             style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f, fill = false)

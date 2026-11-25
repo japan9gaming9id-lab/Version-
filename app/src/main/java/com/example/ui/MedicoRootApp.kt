@@ -59,6 +59,7 @@ import com.example.ui.screens.AuditLogScreen
 import com.example.ui.screens.BackupRestoreScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DoctorCommissionScreen
+import com.example.ui.screens.DoctorDebugScreen
 import com.example.ui.screens.DoctorDetailScreen
 import com.example.ui.screens.DoctorsScreen
 import com.example.ui.screens.EntriesScreen
@@ -330,6 +331,9 @@ fun MedicoRootApp(viewModel: LabViewModel) {
                                     }
                                     composable(MoreRoutes.SETTINGS) {
                                         SettingsScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                                    }
+                                    composable(MoreRoutes.DOCTOR_DEBUG) {
+                                        DoctorDebugScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
                                     }
                                 }
                             }

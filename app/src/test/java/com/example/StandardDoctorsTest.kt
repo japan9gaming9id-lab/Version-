@@ -51,10 +51,12 @@ class StandardDoctorsTest {
         assertEquals(0, firstRun.skippedCount)
         assertEquals(128, firstRun.insertedDoctors.size)
 
-        // All 128 have unique UUIDs, active=true, empty phone, opening=0, PERCENT 5000 bps (50%)
+        // All 128 have unique UUIDs, non-empty name, name != clinic, active=true, empty phone, opening=0, PERCENT 5000 bps (50%)
         val uniqueIds = firstRun.insertedDoctors.map { it.id }.toSet()
         assertEquals(128, uniqueIds.size)
         firstRun.insertedDoctors.forEach { doc ->
+            assertTrue(doc.name.isNotBlank())
+            assertTrue(doc.name != doc.clinic)
             assertTrue(doc.isActive)
             assertEquals("", doc.phone)
             assertEquals(0L, doc.openingBalancePaise)

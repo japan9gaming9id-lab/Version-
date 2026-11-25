@@ -27,12 +27,20 @@ import com.example.domain.CommissionEngine
 import com.example.domain.DateUtils
 import com.example.domain.MoneyUtils
 import com.example.domain.SerialManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+
+data class DoctorDebugSnapshot(
+    val rawCount: Int,
+    val activeCount: Int,
+    val first15: List<DoctorEntity>
+)
 
 data class DoctorBalanceSummary(
     val doctor: DoctorEntity,
@@ -431,15 +439,47 @@ class LabRepository(private val db: AppDatabase) {
         return items.size
     }
 
-    suspend fun loadStandardDoctors(): BulkDoctorLoadResult {
+    suspend fun loadStandardDoctors(): BulkDoctorLoadResult = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
-        return db.withTransaction {
+        db.withTransaction {
             val existing = doctorDao.getAll()
             val plan = StandardDoctors.prepareMergeInsert(existing, now)
             if (plan.insertedDoctors.isNotEmpty()) {
-                doctorDao.upsertAll(plan.insertedDoctors)
+                doctorDao.insertAll(plan.insertedDoctors)
             }
             plan
+        }
+    }
+
+    suspend fun seedStandardDoctorsOnFreshInstallIfEmpty(
+        alreadySeeded: Boolean,
+        markSeeded: suspend () -> Unit
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (alreadySeeded) return@withContext false
+        val currentCount = doctorDao.getRawCount()
+        val seeded = if (currentCount == 0) {
+            loadStandardDoctors()
+            true
+        } else {
+            false
+        }
+        markSeeded()
+        seeded
+    }
+
+    suspend fun getDoctorDebugSnapshot(): DoctorDebugSnapshot = withContext(Dispatchers.IO) {
+        db.withTransaction {
+            DoctorDebugSnapshot(
+                rawCount = doctorDao.getRawCount(),
+                activeCount = doctorDao.getActiveCount(),
+                first15 = doctorDao.getFirst15()
+            )
+        }
+    }
+
+    suspend fun deleteUnusedDoctors(): Int = withContext(Dispatchers.IO) {
+        db.withTransaction {
+            doctorDao.deleteUnusedDoctors()
         }
     }
 

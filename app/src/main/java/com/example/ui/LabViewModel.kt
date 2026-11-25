@@ -29,6 +29,7 @@ import com.example.data.local.entity.TestCatalogEntity
 import com.example.data.model.CommissionRateType
 import com.example.data.model.PaymentMethod
 import com.example.data.repository.DoctorBalanceSummary
+import com.example.data.repository.DoctorDebugSnapshot
 import com.example.data.repository.EntrySaveRequest
 import com.example.data.repository.MonthLockedException
 import com.example.data.repository.OverpaymentException
@@ -96,7 +97,8 @@ data class DashboardState(
     val monthlyCommission6M: List<MonthCommissionPoint> = emptyList(),
     val top5Doctors: List<DoctorBarPoint> = emptyList(),
     val pendingDoctors: List<DoctorBalanceSummary> = emptyList(),
-    val recentEntries: List<PatientEntryWithDetails> = emptyList()
+    val recentEntries: List<PatientEntryWithDetails> = emptyList(),
+    val doctorNamesById: Map<String, String> = emptyMap()
 )
 
 data class SnackbarActionEvent(
@@ -122,6 +124,11 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
     val isAppLocked: StateFlow<Boolean> = _isAppLocked.asStateFlow()
 
     private val _isInitialDataLoaded = MutableStateFlow(false)
+    private val _isDoctorsLoaded = MutableStateFlow(false)
+    val isDoctorsLoaded: StateFlow<Boolean> = _isDoctorsLoaded.asStateFlow()
+
+    private val _doctorDebugState = MutableStateFlow<DoctorDebugSnapshot?>(null)
+    val doctorDebugState: StateFlow<DoctorDebugSnapshot?> = _doctorDebugState.asStateFlow()
 
     private val _isGeneratingPdf = MutableStateFlow(false)
     val isGeneratingPdf: StateFlow<Boolean> = _isGeneratingPdf.asStateFlow()
@@ -150,6 +157,7 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), CommissionSettingsEntity())
 
     val doctors: StateFlow<List<DoctorEntity>> = repository.doctorsFlow
+        .onEach { _isDoctorsLoaded.value = true }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val activeDoctors: StateFlow<List<DoctorEntity>> = repository.activeDoctorsFlow
@@ -178,6 +186,7 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val doctorBalances: StateFlow<List<DoctorBalanceSummary>> = repository.doctorBalancesFlow
+        .onEach { _isDoctorsLoaded.value = true }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val dashboardState: StateFlow<DashboardState> = combine(
@@ -246,7 +255,8 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
             monthlyCommission6M = series6M,
             top5Doctors = top5,
             pendingDoctors = balances.filter { it.pendingPaise > 0L }.sortedByDescending { it.pendingPaise },
-            recentEntries = allEntries.take(8)
+            recentEntries = allEntries.take(8),
+            doctorNamesById = balances.associate { it.doctor.id to it.doctor.name }
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DashboardState())
 
@@ -257,6 +267,13 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
             repository.getSettings()
             repository.seedStandardTestsOnFreshInstallIfEmpty(initialPrefs.standardCatalogSeeded) {
                 settingsStore.markStandardCatalogSeeded()
+            }
+            try {
+                repository.seedStandardDoctorsOnFreshInstallIfEmpty(initialPrefs.standardDoctorsSeeded) {
+                    settingsStore.markStandardDoctorsSeeded()
+                }
+            } catch (e: Exception) {
+                emitMessage("Doctor seed error: ${e.message ?: e::class.java.simpleName}")
             }
         }
     }
@@ -437,12 +454,38 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isLoadingStandardDoctors.value = true
             try {
-                val result = withContext(Dispatchers.IO) {
-                    repository.loadStandardDoctors()
-                }
+                val result = repository.loadStandardDoctors()
+                settingsStore.markStandardDoctorsSeeded()
+                _doctorDebugState.value = repository.getDoctorDebugSnapshot()
                 emitMessage("${result.addedCount} added, ${result.skippedCount} skipped")
             } catch (e: Exception) {
-                emitMessage("Failed to load doctors: ${e.message ?: "Unknown error"}")
+                emitMessage("Failed to load doctors: ${e.message ?: e::class.java.simpleName}")
+            } finally {
+                _isLoadingStandardDoctors.value = false
+            }
+        }
+    }
+
+    fun refreshDoctorDebug() {
+        viewModelScope.launch {
+            try {
+                _doctorDebugState.value = repository.getDoctorDebugSnapshot()
+            } catch (e: Exception) {
+                emitMessage("Doctor debug error: ${e.message ?: e::class.java.simpleName}")
+            }
+        }
+    }
+
+    fun deleteUnusedDoctors() {
+        if (_isLoadingStandardDoctors.value) return
+        viewModelScope.launch {
+            _isLoadingStandardDoctors.value = true
+            try {
+                val deleted = repository.deleteUnusedDoctors()
+                _doctorDebugState.value = repository.getDoctorDebugSnapshot()
+                emitMessage("Deleted $deleted unused doctors")
+            } catch (e: Exception) {
+                emitMessage("Delete failed: ${e.message ?: e::class.java.simpleName}")
             } finally {
                 _isLoadingStandardDoctors.value = false
             }

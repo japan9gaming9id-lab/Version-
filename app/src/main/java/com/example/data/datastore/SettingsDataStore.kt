@@ -30,7 +30,8 @@ data class AppPreferences(
     val backupFolderLabel: String = "",
     val lastBackupEpochMs: Long = 0L,
     val lastBackupStatus: String = "",
-    val standardCatalogSeeded: Boolean = false
+    val standardCatalogSeeded: Boolean = false,
+    val standardDoctorsSeeded: Boolean = false
 ) {
     val hasPinConfigured: Boolean
         get() = pinSaltBase64.isNotBlank() && pinHashBase64.isNotBlank()
@@ -53,6 +54,7 @@ class SettingsDataStore(private val context: Context) {
         val LAST_BACKUP_MS = longPreferencesKey("last_backup_ms")
         val LAST_BACKUP_STATUS = stringPreferencesKey("last_backup_status")
         val STANDARD_CATALOG_SEEDED = booleanPreferencesKey("standard_catalog_seeded")
+        val STANDARD_DOCTORS_SEEDED = booleanPreferencesKey("standard_doctors_seeded")
     }
 
     val preferencesFlow: Flow<AppPreferences> = context.settingsDataStore.data.map { prefs ->
@@ -70,7 +72,8 @@ class SettingsDataStore(private val context: Context) {
             backupFolderLabel = prefs[Keys.BACKUP_FOLDER_LABEL] ?: "",
             lastBackupEpochMs = prefs[Keys.LAST_BACKUP_MS] ?: 0L,
             lastBackupStatus = prefs[Keys.LAST_BACKUP_STATUS] ?: "",
-            standardCatalogSeeded = prefs[Keys.STANDARD_CATALOG_SEEDED] ?: false
+            standardCatalogSeeded = prefs[Keys.STANDARD_CATALOG_SEEDED] ?: false,
+            standardDoctorsSeeded = prefs[Keys.STANDARD_DOCTORS_SEEDED] ?: false
         )
     }
 
@@ -134,6 +137,12 @@ class SettingsDataStore(private val context: Context) {
     suspend fun markStandardCatalogSeeded() {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.STANDARD_CATALOG_SEEDED] = true
+        }
+    }
+
+    suspend fun markStandardDoctorsSeeded() {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.STANDARD_DOCTORS_SEEDED] = true
         }
     }
 }

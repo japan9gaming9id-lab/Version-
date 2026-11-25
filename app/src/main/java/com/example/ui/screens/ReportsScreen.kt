@@ -173,10 +173,17 @@ fun ReportsScreen(
                     ),
                     columns = listOf("Serial", "Patient", "Doctor", "Collected", "Commission"),
                     rows = filtered.map {
+                        val docLabel = if (it.item.entry.doctorId == null) {
+                            "Self / No Doctor"
+                        } else {
+                            doctorById[it.item.entry.doctorId]?.name
+                                ?: it.item.entry.doctorNameSnapshot.takeIf { s -> s.isNotBlank() && s != "Self / No Doctor" }
+                                ?: "Doctor"
+                        }
                         listOf(
                             "#${it.item.entry.serialNo}",
                             it.item.entry.patientName,
-                            it.item.entry.doctorNameSnapshot,
+                            docLabel,
                             MoneyUtils.formatPaise(it.billedPaise),
                             MoneyUtils.formatPaise(it.commissionPaise)
                         )
@@ -198,11 +205,18 @@ fun ReportsScreen(
                     ),
                     columns = listOf("Date", "Serial", "Patient", "Doctor", "Commission"),
                     rows = filtered.map {
+                        val docLabel = if (it.item.entry.doctorId == null) {
+                            "Self / No Doctor"
+                        } else {
+                            doctorById[it.item.entry.doctorId]?.name
+                                ?: it.item.entry.doctorNameSnapshot.takeIf { s -> s.isNotBlank() && s != "Self / No Doctor" }
+                                ?: "Doctor"
+                        }
                         listOf(
                             it.item.entry.entryDate,
                             "#${it.item.entry.serialNo}",
                             it.item.entry.patientName,
-                            it.item.entry.doctorNameSnapshot,
+                            docLabel,
                             MoneyUtils.formatPaise(it.commissionPaise)
                         )
                     }
@@ -232,7 +246,15 @@ fun ReportsScreen(
             }
             ReportType.DOCTOR_WISE -> {
                 val filteredEntries = applyDeptFilter(entries.filter { it.entry.entryDate in fromDate..toDate }, departmentFilter)
-                val grouped = filteredEntries.groupBy { it.item.entry.doctorNameSnapshot }
+                val grouped = filteredEntries.groupBy { amt ->
+                    if (amt.item.entry.doctorId == null) {
+                        "Self / No Doctor"
+                    } else {
+                        doctorById[amt.item.entry.doctorId]?.name
+                            ?: amt.item.entry.doctorNameSnapshot.takeIf { s -> s.isNotBlank() && s != "Self / No Doctor" }
+                            ?: "Doctor"
+                    }
+                }
                 ReportPdfGenerator.ReportPdfSpec(
                     title = "DOCTOR-WISE REPORT",
                     subtitle = "$fromDate to $toDate • $deptSuffix",

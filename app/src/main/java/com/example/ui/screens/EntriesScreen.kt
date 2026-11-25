@@ -89,6 +89,7 @@ fun EntriesScreen(
         entries.map { it.entry.entryDate }.distinct().sortedDescending()
     }
     val lockedMonthSet = remember(lockedMonths) { lockedMonths.map { it.monthKey }.toHashSet() }
+    val doctorById = remember(doctors) { doctors.associateBy { it.id } }
 
     val filteredEntries = remember(entries, searchQuery, selectedDoctorId, selectedDateFilter) {
         entries.filter { item ->
@@ -255,8 +256,15 @@ fun EntriesScreen(
                                         )
                                     }
                                 }
+                                val entryDocName = if (item.entry.doctorId == null) {
+                                    str(R.string.self_no_doctor)
+                                } else {
+                                    doctorById[item.entry.doctorId]?.name
+                                        ?: item.entry.doctorNameSnapshot.takeIf { it.isNotBlank() && it != "Self / No Doctor" }
+                                        ?: "Doctor"
+                                }
                                 Text(
-                                    text = "${item.entry.entryDate} • ${item.entry.doctorNameSnapshot}",
+                                    text = "${item.entry.entryDate} • $entryDocName",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -295,8 +303,16 @@ fun EntriesScreen(
     selectedEntry?.let { item ->
         val isMonthLocked = lockedMonthSet.contains(DateUtils.monthKeyOf(item.entry.entryDate))
         ModalBottomSheet(onDismissRequest = { selectedEntry = null }) {
+            val sheetDocName = if (item.entry.doctorId == null) {
+                str(R.string.self_no_doctor)
+            } else {
+                doctorById[item.entry.doctorId]?.name
+                    ?: item.entry.doctorNameSnapshot.takeIf { it.isNotBlank() && it != "Self / No Doctor" }
+                    ?: "Doctor"
+            }
             ReceiptDetailSheet(
                 item = item,
+                resolvedDoctorName = sheetDocName,
                 isMonthLocked = isMonthLocked,
                 onEdit = {
                     selectedEntry = null
@@ -347,6 +363,7 @@ fun EntriesScreen(
 @Composable
 private fun ReceiptDetailSheet(
     item: PatientEntryWithDetails,
+    resolvedDoctorName: String,
     isMonthLocked: Boolean,
     onEdit: () -> Unit,
     onDelete: () -> Unit
@@ -395,7 +412,7 @@ private fun ReceiptDetailSheet(
             Text("Mobile: ${item.entry.patientMobile}", style = MaterialTheme.typography.bodySmall)
         }
         Text(
-            text = "${str(R.string.referring_doctor)}: ${item.entry.doctorNameSnapshot}",
+            text = "${str(R.string.referring_doctor)}: $resolvedDoctorName",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
