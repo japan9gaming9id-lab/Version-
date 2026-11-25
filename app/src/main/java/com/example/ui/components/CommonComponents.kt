@@ -41,14 +41,17 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDefaults
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -70,9 +73,13 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -84,6 +91,9 @@ import com.example.data.local.entity.DoctorEntity
 import com.example.data.local.entity.TestCatalogEntity
 import com.example.data.model.DepartmentFilter
 import com.example.data.model.TestDepartment
+import com.example.domain.DateInputError
+import com.example.domain.DateUtils
+import com.example.domain.DateValidationResult
 import com.example.domain.DepartmentSplitSummary
 import com.example.domain.DoctorCommissionCalculator
 import com.example.domain.MoneyUtils
@@ -735,40 +745,168 @@ fun SearchableTestPickerDialog(
     }
 }
 
+class DateDdMmYyyyVisualTransformation : VisualTransformation {
+    override fun filter(text: AnnotatedString): TransformedText {
+        val raw = DateUtils.filterDateDigits(text.text)
+        val formatted = DateUtils.formatDateDigitsForDisplay(raw)
+        val len = raw.length
+        val offsetMapping = object : OffsetMapping {
+            override fun originalToTransformed(offset: Int): Int {
+                val o = offset.coerceIn(0, len)
+                val t = when {
+                    o <= 1 -> o
+                    o == 2 -> if (len > 2) 3 else 2
+                    o == 3 -> 4
+                    o == 4 -> if (len > 4) 6 else 5
+                    else -> o + 2
+                }
+                return t.coerceIn(0, formatted.length)
+            }
+
+            override fun transformedToOriginal(offset: Int): Int {
+                val t = offset.coerceIn(0, formatted.length)
+                val o = when {
+                    t <= 2 -> t
+                    t <= 5 -> t - 1
+                    else -> t - 2
+                }
+                return o.coerceIn(0, len)
+            }
+        }
+        return TransformedText(AnnotatedString(formatted), offsetMapping)
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DatePickerField(
+fun DateInputField(
     label: String,
     dateIso: String,
     onDateSelected: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    allowFutureDates: Boolean = true,
+    lockedMonthKeys: Set<String> = emptySet(),
+    showTodayButton: Boolean = false,
+    onValidityChange: (Boolean) -> Unit = {},
+    onUserModified: () -> Unit = {},
+    testTagPrefix: String = "date_input"
 ) {
+    var digits by remember { mutableStateOf(DateUtils.isoToDdMmYyyyDigits(dateIso)) }
     var showPicker by remember { mutableStateOf(false) }
+    val dateVisualTransformation = remember { DateDdMmYyyyVisualTransformation() }
 
-    OutlinedTextField(
-        value = dateIso,
-        onValueChange = {},
-        readOnly = true,
-        label = { Text(label) },
-        trailingIcon = {
-            Icon(
-                imageVector = Icons.Outlined.CalendarMonth,
-                contentDescription = label,
-                modifier = Modifier.clickable { showPicker = true }
-            )
-        },
-        modifier = modifier
-            .fillMaxWidth()
-            .clickable { showPicker = true }
-    )
+    LaunchedEffect(dateIso) {
+        val incomingDigits = DateUtils.isoToDdMmYyyyDigits(dateIso)
+        val currentIso = (DateUtils.validateDateDigits(digits, allowFutureDates = true) as? DateValidationResult.Valid)?.isoDate
+        if (incomingDigits.isNotEmpty() && dateIso != currentIso) {
+            digits = incomingDigits
+        }
+    }
+
+    val validation = remember(digits, allowFutureDates, lockedMonthKeys) {
+        DateUtils.validateDateDigits(
+            digitsInput = digits,
+            allowFutureDates = allowFutureDates,
+            lockedMonthKeys = lockedMonthKeys
+        )
+    }
+    val errorText: String? = when (validation) {
+        is DateValidationResult.Valid -> null
+        is DateValidationResult.Invalid -> when (validation.error) {
+            DateInputError.INCOMPLETE -> str(R.string.date_error_incomplete)
+            DateInputError.INVALID_DATE -> str(R.string.date_error_invalid)
+            DateInputError.FUTURE_DATE -> str(R.string.date_error_future)
+            DateInputError.MONTH_LOCKED -> str(R.string.date_error_month_locked)
+        }
+    }
+
+    LaunchedEffect(validation) {
+        onValidityChange(validation is DateValidationResult.Valid)
+    }
+
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        OutlinedTextField(
+            value = digits,
+            onValueChange = { raw ->
+                val nextDigits = DateUtils.filterDateDigits(raw)
+                if (nextDigits != digits) {
+                    digits = nextDigits
+                    onUserModified()
+                    val calendarResult = DateUtils.validateDateDigits(
+                        digitsInput = nextDigits,
+                        allowFutureDates = allowFutureDates,
+                        lockedMonthKeys = emptySet()
+                    )
+                    if (calendarResult is DateValidationResult.Valid) {
+                        onDateSelected(calendarResult.isoDate)
+                    }
+                }
+            },
+            label = { Text(label) },
+            placeholder = { Text("DD/MM/YYYY") },
+            singleLine = true,
+            isError = errorText != null,
+            supportingText = errorText?.let { err -> { Text(err) } },
+            visualTransformation = dateVisualTransformation,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            trailingIcon = {
+                IconButton(
+                    onClick = { showPicker = true },
+                    modifier = Modifier.testTag("${testTagPrefix}_calendar_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.CalendarMonth,
+                        contentDescription = label
+                    )
+                }
+            },
+            modifier = Modifier
+                .weight(1f)
+                .testTag(testTagPrefix)
+        )
+        if (showTodayButton) {
+            FilledTonalButton(
+                onClick = {
+                    val todayIso = DateUtils.todayIso()
+                    digits = DateUtils.isoToDdMmYyyyDigits(todayIso)
+                    onUserModified()
+                    onDateSelected(todayIso)
+                },
+                modifier = Modifier
+                    .padding(top = 6.dp)
+                    .heightIn(min = 48.dp)
+                    .testTag("${testTagPrefix}_today_btn")
+            ) {
+                Text(str(R.string.preset_today), maxLines = 1)
+            }
+        }
+    }
 
     if (showPicker) {
-        val initialMillis = remember(dateIso) {
-            runCatching {
-                LocalDate.parse(dateIso).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
-            }.getOrNull() ?: System.currentTimeMillis()
+        val activeLocalDate = when (val res = DateUtils.validateDateDigits(digits, allowFutureDates = true)) {
+            is DateValidationResult.Valid -> res.localDate
+            else -> runCatching { LocalDate.parse(dateIso) }.getOrNull() ?: LocalDate.now()
         }
-        val state = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
+        val initialMillis = remember(showPicker, activeLocalDate) {
+            activeLocalDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        }
+        val state = rememberDatePickerState(
+            initialSelectedDateMillis = initialMillis,
+            selectableDates = if (allowFutureDates) {
+                DatePickerDefaults.AllDates
+            } else {
+                object : SelectableDates {
+                    override fun isSelectableDate(utcTimeMillis: Long): Boolean {
+                        val pickedDate = Instant.ofEpochMilli(utcTimeMillis).atZone(ZoneOffset.UTC).toLocalDate()
+                        return !pickedDate.isAfter(LocalDate.now())
+                    }
+                }
+            }
+        )
         DatePickerDialog(
             onDismissRequest = { showPicker = false },
             confirmButton = {
@@ -779,6 +917,8 @@ fun DatePickerField(
                                 .atZone(ZoneOffset.UTC)
                                 .toLocalDate()
                                 .format(DateTimeFormatter.ISO_LOCAL_DATE)
+                            digits = DateUtils.isoToDdMmYyyyDigits(picked)
+                            onUserModified()
                             onDateSelected(picked)
                         }
                         showPicker = false

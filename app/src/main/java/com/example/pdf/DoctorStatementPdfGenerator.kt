@@ -47,7 +47,6 @@ object DoctorStatementPdfGenerator {
     data class TableRowData(
         val srNoCol: String,
         val dateCol: String,
-        val daySrCol: String,
         val patientCol: String,
         val testsCol: String,
         val priceCol: String,
@@ -58,13 +57,6 @@ object DoctorStatementPdfGenerator {
         data class PatientRow(
             val row: TableRowData,
             val zebra: Boolean
-        ) : PdfSectionItem()
-
-        data class DateSubtotal(
-            val dateIso: String,
-            val patientCount: Int,
-            val totalBilledPaise: Long,
-            val totalCommissionPaise: Long
         ) : PdfSectionItem()
 
         data class GrandTotal(
@@ -93,13 +85,6 @@ object DoctorStatementPdfGenerator {
             override val height: Float
         ) : MeasuredItem()
 
-        data class DateSubtotal(
-            val label: String,
-            val billedText: String,
-            val commissionText: String,
-            override val height: Float = 24f
-        ) : MeasuredItem()
-
         data class GrandTotal(
             val label: String,
             val billedText: String,
@@ -108,12 +93,11 @@ object DoctorStatementPdfGenerator {
         ) : MeasuredItem()
     }
 
-    // Column widths sum to 531f: 34 + 62 + 40 + 102 + 153 + 70 + 70 = 531
-    private val colWidths = floatArrayOf(34f, 62f, 40f, 102f, 153f, 70f, 70f)
-    private val colTitles = listOf(
+    // Column widths sum to 531f: 34 + 62 + 116 + 175 + 70 + 74 = 531
+    internal val colWidths = floatArrayOf(34f, 62f, 116f, 175f, 70f, 74f)
+    internal val colTitles = listOf(
         "Sr. No.",
         "Date",
-        "Day Sr.",
         "Patient Name",
         "Tests Performed",
         "Total Price",
@@ -128,7 +112,6 @@ object DoctorStatementPdfGenerator {
                 TableRowData(
                     srNoCol = "${idx + 1}",
                     dateCol = item.entry.entryDate,
-                    daySrCol = "#${item.entry.serialNo}",
                     patientCol = item.entry.patientName,
                     testsCol = testsText,
                     priceCol = MoneyUtils.formatPaise(item.entry.totalOriginalPricePaise),
@@ -147,35 +130,26 @@ object DoctorStatementPdfGenerator {
 
         dateGroups.sortedBy { it.dateIso }.forEach { group ->
             group.rows
-                .sortedWith(compareBy<com.example.domain.DoctorCommissionPatientRow> {
-                    if (it.runningSerialNo > 0) it.runningSerialNo else it.serialNo
-                })
-                .forEachIndexed { idx, row ->
+                .sortedWith(
+                    compareBy<com.example.domain.DoctorCommissionPatientRow> { it.serialNo }
+                        .thenBy { it.runningSerialNo }
+                )
+                .forEach { row ->
                     runningCounter++
-                    val effectiveSr = if (row.runningSerialNo > 0) row.runningSerialNo else runningCounter
                     out.add(
                         PdfSectionItem.PatientRow(
                             row = TableRowData(
-                                srNoCol = effectiveSr.toString(),
+                                srNoCol = runningCounter.toString(),
                                 dateCol = row.entryDate,
-                                daySrCol = "#${row.serialNo}",
                                 patientCol = row.patientName,
                                 testsCol = row.testsSummary,
                                 priceCol = MoneyUtils.formatPaise(row.billedPaise),
                                 commissionCol = MoneyUtils.formatPaise(row.commissionPaise)
                             ),
-                            zebra = idx % 2 == 1
+                            zebra = (runningCounter - 1) % 2 == 1
                         )
                     )
                 }
-            out.add(
-                PdfSectionItem.DateSubtotal(
-                    dateIso = group.dateIso,
-                    patientCount = group.patientCount,
-                    totalBilledPaise = group.totalBilledPaise,
-                    totalCommissionPaise = group.totalCommissionPaise
-                )
-            )
             grandPatients += group.patientCount
             grandTests += group.testCount
             grandBilled += group.totalBilledPaise
@@ -201,7 +175,8 @@ object DoctorStatementPdfGenerator {
         page1StartY: Float = PAGE_1_START_Y,
         nextPageStartY: Float = NEXT_PAGE_START_Y,
         tableHeaderHeight: Float = TABLE_HEADER_HEIGHT,
-        maxBodyY: Float = MAX_BODY_Y
+        maxBodyY: Float = MAX_BODY_Y,
+        isTrailingSummary: (T) -> Boolean = { false }
     ): List<PaginatedPage<T>> {
         val rawPages = mutableListOf<List<T>>()
         var currentList = mutableListOf<T>()
@@ -219,6 +194,17 @@ object DoctorStatementPdfGenerator {
         }
         if (currentList.isNotEmpty() || rawPages.isEmpty()) {
             rawPages.add(currentList)
+        }
+        // Never leave a trailing GRAND TOTAL row orphaned alone on the final page
+        if (rawPages.size >= 2 &&
+            rawPages.last().size == 1 &&
+            isTrailingSummary(rawPages.last().single()) &&
+            rawPages[rawPages.lastIndex - 1].size >= 2
+        ) {
+            val prevPage = rawPages[rawPages.lastIndex - 1].toMutableList()
+            val carriedRow = prevPage.removeAt(prevPage.lastIndex)
+            rawPages[rawPages.lastIndex - 1] = prevPage
+            rawPages[rawPages.lastIndex] = listOf(carriedRow, rawPages.last().single())
         }
         val total = rawPages.size
         return rawPages.mapIndexed { idx, pageRows ->
@@ -269,19 +255,18 @@ object DoctorStatementPdfGenerator {
             val texts = listOf(
                 row.srNoCol.ifBlank { "-" },
                 row.dateCol.ifBlank { "-" },
-                row.daySrCol.ifBlank { "-" },
                 row.patientCol.ifBlank { "-" },
                 row.testsCol.ifBlank { "-" },
                 row.priceCol.ifBlank { "₹0" },
                 row.commissionCol.ifBlank { "₹0" }
             )
             val layouts = texts.mapIndexed { idx, txt ->
-                val align = if (idx >= 5) Layout.Alignment.ALIGN_OPPOSITE else Layout.Alignment.ALIGN_NORMAL
-                val paint = if (idx >= 5) rightBodyPaint else bodyTextPaint
+                val align = if (idx >= 4) Layout.Alignment.ALIGN_OPPOSITE else Layout.Alignment.ALIGN_NORMAL
+                val paint = if (idx >= 4) rightBodyPaint else bodyTextPaint
                 val avail = (colWidths[idx] - 6f).toInt().coerceAtLeast(18)
                 val maxLinesForCol = when (idx) {
-                    3 -> 4
-                    4 -> 10
+                    2 -> 4
+                    3 -> 10
                     else -> 2
                 }
                 StaticLayout.Builder.obtain(txt, 0, txt.length, paint, avail)
@@ -300,11 +285,6 @@ object DoctorStatementPdfGenerator {
             buildSectionedItems(summary.dateGroups).map { sectionItem ->
                 when (sectionItem) {
                     is PdfSectionItem.PatientRow -> measureRow(sectionItem.row, sectionItem.zebra)
-                    is PdfSectionItem.DateSubtotal -> MeasuredItem.DateSubtotal(
-                        label = "Date Subtotal (${sectionItem.patientCount} patients)",
-                        billedText = MoneyUtils.formatPaise(sectionItem.totalBilledPaise),
-                        commissionText = MoneyUtils.formatPaise(sectionItem.totalCommissionPaise)
-                    )
                     is PdfSectionItem.GrandTotal -> MeasuredItem.GrandTotal(
                         label = "GRAND TOTAL (${sectionItem.totalPatients} patients, ${sectionItem.totalTests} tests)",
                         billedText = MoneyUtils.formatPaise(sectionItem.totalBilledPaise),
@@ -320,7 +300,8 @@ object DoctorStatementPdfGenerator {
 
         val pages = paginateByHeight(
             items = measuredItems,
-            heightOf = { it.height }
+            heightOf = { it.height },
+            isTrailingSummary = { it is MeasuredItem.GrandTotal }
         )
 
         val pdfDocument = PdfDocument()
@@ -354,7 +335,6 @@ object DoctorStatementPdfGenerator {
                         pageObj.rows.forEach { item ->
                             when (item) {
                                 is MeasuredItem.PatientRow -> drawMeasuredRow(canvas, item, y)
-                                is MeasuredItem.DateSubtotal -> drawDateSubtotalRow(canvas, item, y)
                                 is MeasuredItem.GrandTotal -> drawGrandTotalRow(canvas, item, y)
                             }
                             y += item.height
@@ -499,7 +479,7 @@ object DoctorStatementPdfGenerator {
 
         var x = MARGIN
         colTitles.forEachIndexed { idx, title ->
-            if (idx >= 5) {
+            if (idx >= 4) {
                 textPaint.textAlign = Paint.Align.RIGHT
                 canvas.drawText(title, x + colWidths[idx] - 3f, y + 15f, textPaint)
             } else {
@@ -531,31 +511,6 @@ object DoctorStatementPdfGenerator {
         }
     }
 
-    private fun drawDateSubtotalRow(canvas: Canvas, item: MeasuredItem.DateSubtotal, y: Float) {
-        val bgPaint = Paint().apply { color = Color.parseColor("#F1F5F9") }
-        val linePaint = Paint().apply {
-            color = Color.parseColor("#94A3B8")
-            strokeWidth = 0.8f
-        }
-        val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#0F172A")
-            textSize = 8.4f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        }
-        val rightPaint = Paint(labelPaint).apply {
-            textAlign = Paint.Align.RIGHT
-        }
-        canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + item.height, bgPaint)
-        canvas.drawLine(MARGIN, y + item.height, PAGE_WIDTH - MARGIN, y + item.height, linePaint)
-        canvas.drawText(item.label, MARGIN + 6f, y + 15.5f, labelPaint)
-
-        val priceRightX = PAGE_WIDTH - MARGIN - colWidths[6] - 3f
-        val commRightX = PAGE_WIDTH - MARGIN - 3f
-        canvas.drawText(item.billedText, priceRightX, y + 15.5f, rightPaint)
-        rightPaint.color = Color.parseColor("#0B4F6C")
-        canvas.drawText(item.commissionText, commRightX, y + 15.5f, rightPaint)
-    }
-
     private fun drawGrandTotalRow(canvas: Canvas, item: MeasuredItem.GrandTotal, y: Float) {
         val bgPaint = Paint().apply { color = Color.parseColor("#E0F2FE") }
         val linePaint = Paint().apply {
@@ -572,9 +527,10 @@ object DoctorStatementPdfGenerator {
         }
         canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + item.height, bgPaint)
         canvas.drawLine(MARGIN, y + item.height, PAGE_WIDTH - MARGIN, y + item.height, linePaint)
-        canvas.drawText(item.label, MARGIN + 6f, y + 16.5f, labelPaint)
+        val labelX = MARGIN + colWidths[0] + colWidths[1] + 3f
+        canvas.drawText(item.label, labelX, y + 16.5f, labelPaint)
 
-        val priceRightX = PAGE_WIDTH - MARGIN - colWidths[6] - 3f
+        val priceRightX = PAGE_WIDTH - MARGIN - colWidths[5] - 3f
         val commRightX = PAGE_WIDTH - MARGIN - 3f
         canvas.drawText(item.billedText, priceRightX, y + 16.5f, rightPaint)
         rightPaint.color = Color.parseColor("#0B4F6C")

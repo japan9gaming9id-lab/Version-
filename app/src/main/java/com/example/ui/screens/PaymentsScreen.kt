@@ -55,7 +55,7 @@ import com.example.data.repository.DoctorBalanceSummary
 import com.example.domain.DateUtils
 import com.example.domain.MoneyUtils
 import com.example.ui.LabViewModel
-import com.example.ui.components.DatePickerField
+import com.example.ui.components.DateInputField
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.SearchableDoctorPickerDialog
 import com.example.ui.theme.JetBrainsMono
@@ -71,8 +71,10 @@ fun PaymentsScreen(
     val balances by viewModel.doctorBalances.collectAsStateWithLifecycle()
     val payments by viewModel.payments.collectAsStateWithLifecycle()
     val doctors by viewModel.doctors.collectAsStateWithLifecycle()
+    val lockedMonths by viewModel.lockedMonths.collectAsStateWithLifecycle()
 
     val doctorById = remember(doctors) { doctors.associateBy { it.id } }
+    val lockedMonthSet = remember(lockedMonths) { lockedMonths.map { it.monthKey }.toSet() }
     val reversedIds = remember(payments) { payments.mapNotNull { it.reversedPaymentId }.toHashSet() }
     val pendingDoctors = remember(balances) {
         balances.filter { it.pendingPaise > 0L }.sortedByDescending { it.pendingPaise }
@@ -232,6 +234,7 @@ fun PaymentsScreen(
         RecordPaymentDialog(
             balances = balances,
             initialDoctorId = preselectedDoctorId,
+            lockedMonthKeys = lockedMonthSet,
             onSave = { docId, date, amountPaise, method, ref, notes, onError ->
                 viewModel.recordPayment(
                     doctorId = docId,
@@ -286,6 +289,7 @@ fun PaymentsScreen(
 private fun RecordPaymentDialog(
     balances: List<DoctorBalanceSummary>,
     initialDoctorId: String?,
+    lockedMonthKeys: Set<String>,
     onSave: (
         doctorId: String,
         date: String,
@@ -306,6 +310,7 @@ private fun RecordPaymentDialog(
     }
 
     var paymentDate by remember { mutableStateOf(DateUtils.todayIso()) }
+    var isDateValid by remember { mutableStateOf(true) }
     var amountText by remember(selectedDoctorId) {
         mutableStateOf(if (pendingPaise > 0L) MoneyUtils.paiseToEditableRupees(pendingPaise) else "")
     }
@@ -349,10 +354,15 @@ private fun RecordPaymentDialog(
                     color = MedicoAmberTertiary
                 )
 
-                DatePickerField(
+                DateInputField(
                     label = "Payment Date",
                     dateIso = paymentDate,
-                    onDateSelected = { paymentDate = it }
+                    onDateSelected = { paymentDate = it },
+                    allowFutureDates = false,
+                    lockedMonthKeys = lockedMonthKeys,
+                    showTodayButton = true,
+                    onValidityChange = { isDateValid = it },
+                    testTagPrefix = "payment_date"
                 )
 
                 Row(
@@ -411,24 +421,31 @@ private fun RecordPaymentDialog(
             }
         },
         confirmButton = {
-            Button(onClick = {
-                if (selectedDoctorId.isBlank()) {
-                    errorMsg = "Select a doctor"
-                    return@Button
+            Button(
+                enabled = isDateValid,
+                onClick = {
+                    if (!isDateValid) {
+                        errorMsg = "Enter a valid date"
+                        return@Button
+                    }
+                    if (selectedDoctorId.isBlank()) {
+                        errorMsg = "Select a doctor"
+                        return@Button
+                    }
+                    val paise = MoneyUtils.parseRupeesToPaise(amountText) ?: 0L
+                    if (paise <= 0L) {
+                        errorMsg = "Enter a valid amount > 0"
+                        return@Button
+                    }
+                    if (paise > pendingPaise) {
+                        errorMsg = "Overpayment blocked: pending is ${MoneyUtils.formatPaise(pendingPaise)}"
+                        return@Button
+                    }
+                    onSave(selectedDoctorId, paymentDate, paise, method, reference, notes) { err ->
+                        errorMsg = err
+                    }
                 }
-                val paise = MoneyUtils.parseRupeesToPaise(amountText) ?: 0L
-                if (paise <= 0L) {
-                    errorMsg = "Enter a valid amount > 0"
-                    return@Button
-                }
-                if (paise > pendingPaise) {
-                    errorMsg = "Overpayment blocked: pending is ${MoneyUtils.formatPaise(pendingPaise)}"
-                    return@Button
-                }
-                onSave(selectedDoctorId, paymentDate, paise, method, reference, notes) { err ->
-                    errorMsg = err
-                }
-            }) { Text(str(R.string.save_payment)) }
+            ) { Text(str(R.string.save_payment)) }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(str(R.string.cancel)) }

@@ -237,6 +237,12 @@
     <string name="replace_all">सभी बदलें (Replace All)</string>
     <string name="merge_skip">मर्ज करें (डुप्लीकेट छोड़ें)</string>
 
+    <!-- Date Input Validation -->
+    <string name="date_error_incomplete">पूरा दिनांक दर्ज करें (DD/MM/YYYY)</string>
+    <string name="date_error_invalid">अमान्य दिनांक। दिन और महीना जांचें।</string>
+    <string name="date_error_future">भविष्य की तारीख की अनुमति नहीं है</string>
+    <string name="date_error_month_locked">यह महीना लॉक है</string>
+
     <!-- General -->
     <string name="ok">ठीक है</string>
     <string name="confirm">पुष्टि करें</string>

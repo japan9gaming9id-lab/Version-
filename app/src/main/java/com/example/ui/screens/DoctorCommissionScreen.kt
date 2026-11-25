@@ -69,7 +69,7 @@ import com.example.domain.DoctorCommissionCalculator
 import com.example.domain.DoctorCommissionDateGroup
 import com.example.domain.MoneyUtils
 import com.example.ui.LabViewModel
-import com.example.ui.components.DatePickerField
+import com.example.ui.components.DateInputField
 import com.example.ui.components.DepartmentBadge
 import com.example.ui.components.DepartmentSplitCard
 import com.example.ui.components.EmptyStateCard
@@ -261,23 +261,27 @@ fun DoctorCommissionScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        DatePickerField(
+                        DateInputField(
                             label = str(R.string.from_date),
                             dateIso = fromDate,
                             onDateSelected = {
                                 fromDate = it
                                 activePreset = DateRangePreset.CUSTOM
                             },
-                            modifier = Modifier.weight(1f)
+                            allowFutureDates = true,
+                            modifier = Modifier.weight(1f),
+                            testTagPrefix = "doctor_comm_from_date"
                         )
-                        DatePickerField(
+                        DateInputField(
                             label = str(R.string.to_date),
                             dateIso = toDate,
                             onDateSelected = {
                                 toDate = it
                                 activePreset = DateRangePreset.CUSTOM
                             },
-                            modifier = Modifier.weight(1f)
+                            allowFutureDates = true,
+                            modifier = Modifier.weight(1f),
+                            testTagPrefix = "doctor_comm_to_date"
                         )
                     }
 

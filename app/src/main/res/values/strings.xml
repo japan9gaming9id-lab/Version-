@@ -237,6 +237,12 @@
     <string name="replace_all">Replace All</string>
     <string name="merge_skip">Merge (Skip Duplicates)</string>
 
+    <!-- Date Input Validation -->
+    <string name="date_error_incomplete">Enter complete date (DD/MM/YYYY)</string>
+    <string name="date_error_invalid">Invalid date. Check day and month.</string>
+    <string name="date_error_future">Future dates are not allowed</string>
+    <string name="date_error_month_locked">This month is locked</string>
+
     <!-- General -->
     <string name="ok">OK</string>
     <string name="confirm">Confirm</string>

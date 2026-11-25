@@ -79,8 +79,22 @@ object MoneyUtils {
     }
 }
 
+enum class DateInputError {
+    INCOMPLETE,
+    INVALID_DATE,
+    FUTURE_DATE,
+    MONTH_LOCKED
+}
+
+sealed class DateValidationResult {
+    data class Valid(val localDate: LocalDate, val isoDate: String) : DateValidationResult()
+    data class Invalid(val error: DateInputError) : DateValidationResult()
+}
+
 object DateUtils {
     private val isoDateFormatter = DateTimeFormatter.ISO_LOCAL_DATE
+    private val ddMmYyyyDigitsFormatter = DateTimeFormatter.ofPattern("ddMMyyyy", Locale.ENGLISH)
+    private val ddMmYyyySlashFormatter = DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.ENGLISH)
     private val displayFormatter = DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLISH)
     private val monthFormatter = DateTimeFormatter.ofPattern("MMM yyyy", Locale.ENGLISH)
 
@@ -90,6 +104,65 @@ object DateUtils {
 
     fun monthKeyOf(dateIso: String): String =
         if (dateIso.length >= 7) dateIso.substring(0, 7) else currentMonthKey()
+
+    fun filterDateDigits(input: String): String = input.filter(Char::isDigit).take(8)
+
+    fun formatDateDigitsForDisplay(digitsInput: String): String {
+        val digits = filterDateDigits(digitsInput)
+        return buildString {
+            digits.forEachIndexed { index, ch ->
+                append(ch)
+                if (index == 1 && digits.length > 2) append('/')
+                if (index == 3 && digits.length > 4) append('/')
+            }
+        }
+    }
+
+    fun isoToDdMmYyyyDigits(dateIso: String): String = try {
+        LocalDate.parse(dateIso, isoDateFormatter).format(ddMmYyyyDigitsFormatter)
+    } catch (_: Exception) {
+        ""
+    }
+
+    fun isoToDdMmYyyyDisplay(dateIso: String): String = try {
+        LocalDate.parse(dateIso, isoDateFormatter).format(ddMmYyyySlashFormatter)
+    } catch (_: Exception) {
+        dateIso
+    }
+
+    fun validateDateDigits(
+        digitsInput: String,
+        today: LocalDate = LocalDate.now(),
+        allowFutureDates: Boolean = false,
+        lockedMonthKeys: Set<String> = emptySet()
+    ): DateValidationResult {
+        val digits = filterDateDigits(digitsInput)
+        if (digits.length < 8) {
+            return DateValidationResult.Invalid(DateInputError.INCOMPLETE)
+        }
+        val day = digits.substring(0, 2).toIntOrNull()
+            ?: return DateValidationResult.Invalid(DateInputError.INVALID_DATE)
+        val month = digits.substring(2, 4).toIntOrNull()
+            ?: return DateValidationResult.Invalid(DateInputError.INVALID_DATE)
+        val year = digits.substring(4, 8).toIntOrNull()
+            ?: return DateValidationResult.Invalid(DateInputError.INVALID_DATE)
+        if (year < 1900 || year > 2100) {
+            return DateValidationResult.Invalid(DateInputError.INVALID_DATE)
+        }
+        val parsed = try {
+            LocalDate.of(year, month, day)
+        } catch (_: Exception) {
+            return DateValidationResult.Invalid(DateInputError.INVALID_DATE)
+        }
+        if (!allowFutureDates && parsed.isAfter(today)) {
+            return DateValidationResult.Invalid(DateInputError.FUTURE_DATE)
+        }
+        val iso = parsed.format(isoDateFormatter)
+        if (lockedMonthKeys.contains(monthKeyOf(iso))) {
+            return DateValidationResult.Invalid(DateInputError.MONTH_LOCKED)
+        }
+        return DateValidationResult.Valid(parsed, iso)
+    }
 
     fun formatDisplayDate(dateIso: String): String = try {
         LocalDate.parse(dateIso, isoDateFormatter).format(displayFormatter)

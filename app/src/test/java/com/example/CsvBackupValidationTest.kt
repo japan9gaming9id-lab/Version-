@@ -4,6 +4,7 @@ import com.example.backup.CsvBackupManager
 import com.example.backup.CsvValidationException
 import com.example.domain.MoneyUtils
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -128,7 +129,7 @@ class CsvBackupValidationTest {
     }
 
     @Test
-    fun `exportDoctorCommissionCsv outputs 7 columns running serial summary and date subtotals`() {
+    fun `exportDoctorCommissionCsv outputs 6 columns without Day Sr or Date Subtotal and ends with GRAND TOTAL`() {
         val doc = com.example.data.local.entity.DoctorEntity(id = "d1", name = "Dr. Sharma", clinic = "Care")
         val row1 = com.example.domain.DoctorCommissionPatientRow(
             entryId = "e1",
@@ -197,13 +198,28 @@ class CsvBackupValidationTest {
             dateGroupsChronological = listOf(g1, g2)
         )
         val csv = CsvBackupManager.exportDoctorCommissionCsv(report)
+        assertFalse(csv.contains("Day Sr."))
+        assertFalse(csv.contains("#1"))
+        assertFalse(csv.contains("#2"))
+        assertFalse(csv.contains("Date Subtotal"))
+        assertFalse(csv.contains("SUBTOTAL"))
         val lines = csv.lines()
-        val headerIdx = lines.indexOfFirst { it.startsWith("Sr. No.,Date,Day Sr.,") }
+        val headerIdx = lines.indexOfFirst { it.startsWith("Sr. No.,Date,") }
         assertTrue(headerIdx >= 0)
-        assertTrue(lines[headerIdx + 1].startsWith("1,2026-11-23,#2,Ramesh,CBC"))
-        assertTrue(csv.contains("2,2026-11-24,#1,Sita,HEAD AP"))
-        assertTrue(csv.contains(",SUBTOTAL,"))
-        assertTrue(csv.contains(",GRAND TOTAL,"))
+        val headerCols = CsvBackupManager.parseCsvRecords(lines[headerIdx])[0]
+        assertEquals(
+            listOf("Sr. No.", "Date", "Patient Name", "Tests Performed", "Total Price", "Total Commission"),
+            headerCols
+        )
+        val row1Cols = CsvBackupManager.parseCsvRecords(lines[headerIdx + 1])[0]
+        assertEquals(6, row1Cols.size)
+        assertEquals(listOf("1", "2026-11-23", "Ramesh", "CBC", "400", "120"), row1Cols)
+        val row2Cols = CsvBackupManager.parseCsvRecords(lines[headerIdx + 2])[0]
+        assertEquals(6, row2Cols.size)
+        assertEquals(listOf("2", "2026-11-24", "Sita", "HEAD AP", "400", "120"), row2Cols)
+        val grandCols = CsvBackupManager.parseCsvRecords(lines[headerIdx + 3])[0]
+        assertEquals(6, grandCols.size)
+        assertEquals(listOf("", "", "GRAND TOTAL", "2 patients, 2 tests", "800", "240"), grandCols)
         assertTrue(csv.contains("X-Ray Tests"))
     }
 

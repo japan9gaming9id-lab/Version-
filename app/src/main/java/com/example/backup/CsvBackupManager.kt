@@ -108,7 +108,6 @@ class CsvBackupManager(
                     listOf(
                         "Sr. No.",
                         "Date",
-                        "Day Sr.",
                         "Patient Name",
                         "Tests Performed",
                         "Total Price",
@@ -117,44 +116,35 @@ class CsvBackupManager(
                 )
             )
 
-            var fallbackSr = 0
-            report.dateGroupsChronological.forEach { group ->
-                group.rows.forEach { row ->
-                    fallbackSr++
-                    val sr = if (row.runningSerialNo > 0) row.runningSerialNo else fallbackSr
-                    sb.appendLine(
-                        encodeRow(
-                            listOf(
-                                sr.toString(),
-                                row.entryDate,
-                                "#${row.serialNo}",
-                                row.patientName,
-                                row.testsSummary,
-                                MoneyUtils.paiseToEditableRupees(row.billedPaise),
-                                MoneyUtils.paiseToEditableRupees(row.commissionPaise)
+            var runningSr = 0
+            report.dateGroupsChronological
+                .sortedBy { it.dateIso }
+                .forEach { group ->
+                    group.rows
+                        .sortedWith(
+                            compareBy<com.example.domain.DoctorCommissionPatientRow> { it.serialNo }
+                                .thenBy { it.runningSerialNo }
+                        )
+                        .forEach { row ->
+                            runningSr++
+                            sb.appendLine(
+                                encodeRow(
+                                    listOf(
+                                        runningSr.toString(),
+                                        row.entryDate,
+                                        row.patientName,
+                                        row.testsSummary,
+                                        MoneyUtils.paiseToEditableRupees(row.billedPaise),
+                                        MoneyUtils.paiseToEditableRupees(row.commissionPaise)
+                                    )
+                                )
                             )
-                        )
-                    )
+                        }
                 }
-                sb.appendLine(
-                    encodeRow(
-                        listOf(
-                            "",
-                            group.dateIso,
-                            "",
-                            "SUBTOTAL",
-                            "Date Subtotal (${group.patientCount} patients, ${group.testCount} tests)",
-                            MoneyUtils.paiseToEditableRupees(group.totalBilledPaise),
-                            MoneyUtils.paiseToEditableRupees(group.totalCommissionPaise)
-                        )
-                    )
-                )
-            }
             if (report.totalPatients > 0) {
                 sb.appendLine(
                     encodeRow(
                         listOf(
-                            "",
                             "",
                             "",
                             "GRAND TOTAL",

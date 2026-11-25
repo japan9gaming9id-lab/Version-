@@ -71,7 +71,7 @@ import com.example.domain.DateUtils
 import com.example.domain.DoctorCommissionCalculator
 import com.example.domain.MoneyUtils
 import com.example.ui.LabViewModel
-import com.example.ui.components.DatePickerField
+import com.example.ui.components.DateInputField
 import com.example.ui.components.DepartmentBadge
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.SearchableDoctorPickerDialog
@@ -121,6 +121,11 @@ fun PatientEntryScreen(
     var suppressSuggestions by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var serialPreview by remember { mutableStateOf(1) }
+    var isDateValid by remember { mutableStateOf(true) }
+
+    val lockedMonthSet = remember(lockedMonths) {
+        lockedMonths.map { it.monthKey }.toSet()
+    }
 
     LaunchedEffect(existingEntry) {
         if (!initialized && existingEntry != null) {
@@ -159,7 +164,8 @@ fun PatientEntryScreen(
         }
     }
 
-    LaunchedEffect(entryDate, entries) {
+    LaunchedEffect(entryDate, isDateValid, entries) {
+        if (!isDateValid) return@LaunchedEffect
         if (existingEntry != null && existingEntry.entry.entryDate == entryDate) {
             serialPreview = existingEntry.entry.serialNo
         } else {
@@ -167,9 +173,8 @@ fun PatientEntryScreen(
         }
     }
 
-    val isMonthLocked = remember(entryDate, lockedMonths) {
-        val mk = DateUtils.monthKeyOf(entryDate)
-        lockedMonths.any { it.monthKey == mk }
+    val isMonthLocked = remember(entryDate, lockedMonthSet) {
+        lockedMonthSet.contains(DateUtils.monthKeyOf(entryDate))
     }
 
     val selectedDoctor: DoctorEntity? = remember(selectedDoctorId, allDoctors) {
@@ -309,13 +314,19 @@ fun PatientEntryScreen(
             }
 
             item {
-                DatePickerField(
+                DateInputField(
                     label = str(R.string.entry_date),
                     dateIso = entryDate,
                     onDateSelected = {
                         entryDate = it
                         isDirty = true
-                    }
+                    },
+                    allowFutureDates = false,
+                    lockedMonthKeys = lockedMonthSet,
+                    showTodayButton = true,
+                    onValidityChange = { isDateValid = it },
+                    onUserModified = { isDirty = true },
+                    testTagPrefix = "patient_entry_date"
                 )
             }
 
@@ -680,9 +691,10 @@ fun PatientEntryScreen(
                 Button(
                     onClick = {
                         when {
+                            isMonthLocked -> errorMessage = "This month is locked."
+                            !isDateValid -> errorMessage = "Please enter a valid date (DD/MM/YYYY)."
                             patientName.isBlank() -> errorMessage = "Please enter patient name."
                             selectedTests.isEmpty() -> errorMessage = "Please add at least one test."
-                            isMonthLocked -> errorMessage = "Month is locked."
                             else -> {
                                 errorMessage = null
                                 viewModel.savePatientEntry(
@@ -710,7 +722,7 @@ fun PatientEntryScreen(
                             }
                         }
                     },
-                    enabled = !isMonthLocked,
+                    enabled = isDateValid && !isMonthLocked,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(52.dp)

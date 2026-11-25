@@ -63,7 +63,7 @@ import com.example.data.model.CommissionRateType
 import com.example.domain.DateUtils
 import com.example.domain.MoneyUtils
 import com.example.ui.LabViewModel
-import com.example.ui.components.DatePickerField
+import com.example.ui.components.DateInputField
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.PdfPreviewDialog
 import com.example.ui.theme.JetBrainsMono
@@ -516,17 +516,21 @@ fun DoctorDetailScreen(
                     }
                     if (!showAllDates) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            DatePickerField(
+                            DateInputField(
                                 label = "From",
                                 dateIso = filterFromDate,
                                 onDateSelected = { filterFromDate = it },
-                                modifier = Modifier.weight(1f)
+                                allowFutureDates = true,
+                                modifier = Modifier.weight(1f),
+                                testTagPrefix = "doctor_detail_from_date"
                             )
-                            DatePickerField(
+                            DateInputField(
                                 label = "To",
                                 dateIso = filterToDate,
                                 onDateSelected = { filterToDate = it },
-                                modifier = Modifier.weight(1f)
+                                allowFutureDates = true,
+                                modifier = Modifier.weight(1f),
+                                testTagPrefix = "doctor_detail_to_date"
                             )
                         }
                     }
@@ -594,8 +598,20 @@ fun DoctorDetailScreen(
             title = { Text(str(R.string.generate_statement_pdf)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    DatePickerField(label = "From Date", dateIso = fromDate, onDateSelected = { fromDate = it })
-                    DatePickerField(label = "To Date", dateIso = toDate, onDateSelected = { toDate = it })
+                    DateInputField(
+                        label = "From Date",
+                        dateIso = fromDate,
+                        onDateSelected = { fromDate = it },
+                        allowFutureDates = true,
+                        testTagPrefix = "doctor_pdf_from_date"
+                    )
+                    DateInputField(
+                        label = "To Date",
+                        dateIso = toDate,
+                        onDateSelected = { toDate = it },
+                        allowFutureDates = true,
+                        testTagPrefix = "doctor_pdf_to_date"
+                    )
                     OutlinedButton(
                         onClick = {
                             fromDate = "2000-01-01"

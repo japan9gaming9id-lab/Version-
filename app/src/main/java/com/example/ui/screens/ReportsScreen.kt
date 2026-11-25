@@ -49,7 +49,7 @@ import com.example.domain.DoctorCommissionCalculator
 import com.example.domain.MoneyUtils
 import com.example.pdf.ReportPdfGenerator
 import com.example.ui.LabViewModel
-import com.example.ui.components.DatePickerField
+import com.example.ui.components.DateInputField
 import com.example.ui.components.DepartmentSplitCard
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.PdfPreviewDialog
@@ -409,7 +409,14 @@ fun ReportsScreen(
                 ) {
                     when (reportType) {
                         ReportType.DAILY -> {
-                            DatePickerField(label = "Date", dateIso = selectedDate, onDateSelected = { selectedDate = it })
+                            DateInputField(
+                                label = "Date",
+                                dateIso = selectedDate,
+                                onDateSelected = { selectedDate = it },
+                                allowFutureDates = false,
+                                showTodayButton = true,
+                                testTagPrefix = "report_daily_date"
+                            )
                         }
                         ReportType.MONTHLY -> {
                             val months = viewModel.recentMonthKeys()
@@ -428,8 +435,22 @@ fun ReportsScreen(
                         }
                         ReportType.CUSTOM, ReportType.DOCTOR_WISE, ReportType.TEST_WISE, ReportType.PAYMENTS -> {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                DatePickerField("From", fromDate, { fromDate = it }, Modifier.weight(1f))
-                                DatePickerField("To", toDate, { toDate = it }, Modifier.weight(1f))
+                                DateInputField(
+                                    label = "From",
+                                    dateIso = fromDate,
+                                    onDateSelected = { fromDate = it },
+                                    allowFutureDates = true,
+                                    modifier = Modifier.weight(1f),
+                                    testTagPrefix = "report_from_date"
+                                )
+                                DateInputField(
+                                    label = "To",
+                                    dateIso = toDate,
+                                    onDateSelected = { toDate = it },
+                                    allowFutureDates = true,
+                                    modifier = Modifier.weight(1f),
+                                    testTagPrefix = "report_to_date"
+                                )
                             }
                         }
                         ReportType.PENDING -> Unit
