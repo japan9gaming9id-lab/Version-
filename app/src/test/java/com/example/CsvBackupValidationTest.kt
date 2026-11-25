@@ -29,6 +29,7 @@ class CsvBackupValidationTest {
             ## SECTION:DOCTORS
             id,name,phone,clinic,defaultCommissionType,defaultCommissionValue,openingBalancePaise,isActive,createdAt,updatedAt
             d1,Dr. Gupta,9876543210,City Clinic,NONE,0,0,true,1700000000000,1700000000000
+            d2,Saddam Seikh,,,PERCENT,5000,0,true,1700000000000,1700000000000
             ## SECTION:TESTS
             id,name,category,defaultPricePaise,level,isActive,createdAt,updatedAt
             t1,USG Abdomen,Abdomen,90000,NORMAL,true,1700000000000,1700000000000
@@ -50,7 +51,10 @@ class CsvBackupValidationTest {
         """.trimIndent()
 
         val (counts, payload) = CsvBackupManager.parseAndValidate(validCsv)
-        assertEquals(1, counts.doctorsCount)
+        assertEquals(2, counts.doctorsCount)
+        assertEquals("", payload.doctors[1].clinic)
+        assertEquals(com.example.data.model.CommissionRateType.PERCENT, payload.doctors[1].defaultCommissionType)
+        assertEquals(5000L, payload.doctors[1].defaultCommissionValue)
         assertEquals(1, counts.testsCount)
         assertEquals(1, counts.lockedMonthsCount)
         assertEquals("2026-10", payload.lockedMonths[0].monthKey)

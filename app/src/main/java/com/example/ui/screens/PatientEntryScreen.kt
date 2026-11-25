@@ -463,12 +463,15 @@ fun PatientEntryScreen(
 
             // Searchable Referring Doctor Picker (Active only + Self / No Doctor pinned at top)
             item {
-                val displayDoc = selectedDoctor?.name ?: str(R.string.self_no_doctor)
+                val displayDoc = selectedDoctor?.let { doc ->
+                    if (doc.clinic.isNotBlank()) "${doc.name} • ${doc.clinic}" else doc.name
+                } ?: str(R.string.self_no_doctor)
                 Box(modifier = Modifier.fillMaxWidth()) {
                     OutlinedTextField(
                         value = displayDoc,
                         onValueChange = {},
                         readOnly = true,
+                        singleLine = true,
                         label = { Text(str(R.string.referring_doctor)) },
                         trailingIcon = {
                             Icon(Icons.Outlined.Search, contentDescription = str(R.string.select_doctor))

@@ -135,6 +135,9 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
     private val _isBackupRunning = MutableStateFlow(false)
     val isBackupRunning: StateFlow<Boolean> = _isBackupRunning.asStateFlow()
 
+    private val _isLoadingStandardDoctors = MutableStateFlow(false)
+    val isLoadingStandardDoctors: StateFlow<Boolean> = _isLoadingStandardDoctors.asStateFlow()
+
     @Volatile
     private var ignoreNextLock: Boolean = false
 
@@ -425,6 +428,23 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
                 emitMessage("Loaded $count standard tests")
             } catch (e: Exception) {
                 emitMessage("Failed to load tests: ${e.message ?: "Unknown error"}")
+            }
+        }
+    }
+
+    fun loadStandardDoctors() {
+        if (_isLoadingStandardDoctors.value) return
+        viewModelScope.launch {
+            _isLoadingStandardDoctors.value = true
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    repository.loadStandardDoctors()
+                }
+                emitMessage("${result.addedCount} added, ${result.skippedCount} skipped")
+            } catch (e: Exception) {
+                emitMessage("Failed to load doctors: ${e.message ?: "Unknown error"}")
+            } finally {
+                _isLoadingStandardDoctors.value = false
             }
         }
     }

@@ -135,6 +135,13 @@ fun PaymentsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(bal.doctor.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                if (bal.doctor.clinic.isNotBlank()) {
+                                    Text(
+                                        text = bal.doctor.clinic,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                                 Text(
                                     text = "Pending: ${MoneyUtils.formatPaise(bal.pendingPaise)}",
                                     style = MaterialTheme.typography.bodySmall,
@@ -327,11 +334,15 @@ private fun RecordPaymentDialog(
                 if (!errorMsg.isNullOrBlank()) {
                     Text(errorMsg!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
+                val selectedDocDisplay = selectedBalance?.doctor?.let { doc ->
+                    if (doc.clinic.isNotBlank()) "${doc.name} • ${doc.clinic}" else doc.name
+                } ?: str(R.string.select_doctor)
                 Box(modifier = Modifier.fillMaxWidth()) {
                     OutlinedTextField(
-                        value = selectedBalance?.doctor?.name ?: str(R.string.select_doctor),
+                        value = selectedDocDisplay,
                         onValueChange = {},
                         readOnly = true,
+                        singleLine = true,
                         label = { Text(str(R.string.select_doctor)) },
                         trailingIcon = {
                             Icon(Icons.Outlined.Search, contentDescription = str(R.string.select_doctor))

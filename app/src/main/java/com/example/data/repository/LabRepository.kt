@@ -1,6 +1,8 @@
 package com.example.data.repository
 
 import androidx.room.withTransaction
+import com.example.data.catalog.BulkDoctorLoadResult
+import com.example.data.catalog.StandardDoctors
 import com.example.data.catalog.StandardTests
 import com.example.data.local.AppDatabase
 import com.example.data.local.entity.AuditLogEntity
@@ -427,6 +429,18 @@ class LabRepository(private val db: AppDatabase) {
             testDao.upsertAll(items)
         }
         return items.size
+    }
+
+    suspend fun loadStandardDoctors(): BulkDoctorLoadResult {
+        val now = System.currentTimeMillis()
+        return db.withTransaction {
+            val existing = doctorDao.getAll()
+            val plan = StandardDoctors.prepareMergeInsert(existing, now)
+            if (plan.insertedDoctors.isNotEmpty()) {
+                doctorDao.upsertAll(plan.insertedDoctors)
+            }
+            plan
+        }
     }
 
     suspend fun seedStandardTestsOnFreshInstallIfEmpty(

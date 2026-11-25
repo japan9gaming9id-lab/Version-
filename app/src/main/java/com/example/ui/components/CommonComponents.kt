@@ -319,6 +319,7 @@ fun SearchableDoctorPickerDialog(
     doctors: List<DoctorEntity>,
     allowSelf: Boolean,
     pendingByDoctorId: Map<String, Long> = emptyMap(),
+    neutralOptionLabel: String? = null,
     onSelectDoctor: (DoctorEntity?) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -333,13 +334,18 @@ fun SearchableDoctorPickerDialog(
     }
 
     val filtered = remember(doctors, query) {
-        doctors.filter { DoctorCommissionCalculator.matchesDoctorQuery(it, query) }
+        doctors
+            .filter { DoctorCommissionCalculator.matchesDoctorQuery(it, query) }
+            .sortedWith(
+                compareBy<DoctorEntity> { it.name.trim().lowercase() }
+                    .thenBy { it.clinic.trim().lowercase() }
+            )
     }
-    val selfLabel = str(R.string.self_no_doctor)
-    val showSelfRow = allowSelf && (
+    val topLabel = neutralOptionLabel ?: if (allowSelf) str(R.string.self_no_doctor) else null
+    val showTopOption = topLabel != null && (
         query.isBlank() ||
-            selfLabel.contains(query.trim(), ignoreCase = true) ||
-            "self".contains(query.trim(), ignoreCase = true)
+            topLabel.contains(query.trim(), ignoreCase = true) ||
+            (allowSelf && "self".contains(query.trim(), ignoreCase = true))
         )
 
     Dialog(
@@ -396,7 +402,7 @@ fun SearchableDoctorPickerDialog(
                         .testTag("doctor_picker_search_input")
                 )
 
-                if (allowSelf && query.isBlank()) {
+                if (topLabel != null && query.isBlank()) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
@@ -410,9 +416,9 @@ fun SearchableDoctorPickerDialog(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(Icons.Outlined.PersonOutline, contentDescription = selfLabel)
+                            Icon(Icons.Outlined.PersonOutline, contentDescription = topLabel)
                             Text(
-                                text = selfLabel,
+                                text = topLabel,
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Bold
                             )
@@ -420,7 +426,7 @@ fun SearchableDoctorPickerDialog(
                     }
                 }
 
-                val hasAny = filtered.isNotEmpty() || (allowSelf && query.isNotBlank() && showSelfRow)
+                val hasAny = filtered.isNotEmpty() || (topLabel != null && query.isNotBlank() && showTopOption)
                 if (!hasAny) {
                     Box(
                         modifier = Modifier
@@ -440,7 +446,7 @@ fun SearchableDoctorPickerDialog(
                             .weight(1f),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (allowSelf && query.isNotBlank() && showSelfRow) {
+                        if (topLabel != null && query.isNotBlank() && showTopOption) {
                             item(key = "self_match") {
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
@@ -453,8 +459,8 @@ fun SearchableDoctorPickerDialog(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
-                                        Icon(Icons.Outlined.PersonOutline, contentDescription = selfLabel)
-                                        Text(selfLabel, fontWeight = FontWeight.Bold)
+                                        Icon(Icons.Outlined.PersonOutline, contentDescription = topLabel)
+                                        Text(topLabel, fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }

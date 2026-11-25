@@ -22,10 +22,10 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface DoctorDao {
-    @Query("SELECT * FROM doctors ORDER BY isActive DESC, name ASC")
+    @Query("SELECT * FROM doctors ORDER BY isActive DESC, name COLLATE NOCASE ASC, clinic COLLATE NOCASE ASC")
     fun observeAll(): Flow<List<DoctorEntity>>
 
-    @Query("SELECT * FROM doctors WHERE isActive = 1 ORDER BY name ASC")
+    @Query("SELECT * FROM doctors WHERE isActive = 1 ORDER BY name COLLATE NOCASE ASC, clinic COLLATE NOCASE ASC")
     fun observeActive(): Flow<List<DoctorEntity>>
 
     @Query("SELECT * FROM doctors")

@@ -88,7 +88,7 @@
     <string name="edit_doctor">डॉक्टर संपादित करें</string>
     <string name="doctor_name">डॉक्टर का नाम *</string>
     <string name="doctor_phone">फ़ोन</string>
-    <string name="doctor_clinic">क्लिनिक / अस्पताल</string>
+    <string name="doctor_clinic">क्लिनिक / पता</string>
     <string name="opening_balance_rs">प्रारंभिक शेष (₹)</string>
     <string name="default_commission">डिफ़ॉल्ट कमीशन</string>
     <string name="commission_none">कैटलॉग / ग्लोबल नियम</string>
@@ -102,7 +102,12 @@
     <string name="special_rates">विशेष जांच दरें</string>
     <string name="generate_statement_pdf">कमीशन स्टेटमेंट PDF</string>
     <string name="no_doctors_yet">अभी तक कोई डॉक्टर नहीं जोड़ा गया</string>
-    <string name="search_doctors_hint">डॉक्टर, क्लिनिक या फ़ोन खोजें…</string>
+    <string name="search_doctors_hint">डॉक्टर, पता या फ़ोन खोजें…</string>
+    <string name="load_doctors_list">डॉक्टर सूची लोड करें</string>
+    <string name="load_doctors_confirm_title">डॉक्टर सूची लोड करें?</string>
+    <string name="load_doctors_confirm_msg">अपनी सूची में %1$d डॉक्टर (50%% डिफ़ॉल्ट कमीशन के साथ) जोड़ें? मौजूदा डॉक्टर, प्रविष्टियाँ, भुगतान और खाते नहीं बदले या हटाए जाएंगे। समान नाम + पता वाले डॉक्टर अपने आप छोड़ दिए जाएंगे।</string>
+    <string name="load_doctors_action">%1$d डॉक्टर लोड करें</string>
+    <string name="loading_doctors">डॉक्टर लोड हो रहे हैं…</string>
 
     <!-- Doctor Commission Screen -->
     <string name="doctor_commission_title">डॉक्टर कमीशन</string>

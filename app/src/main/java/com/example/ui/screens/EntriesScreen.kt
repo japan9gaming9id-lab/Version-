@@ -60,6 +60,7 @@ import com.example.domain.MoneyUtils
 import com.example.ui.LabViewModel
 import com.example.ui.components.DepartmentBadge
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.SearchableDoctorPickerDialog
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.str
 
@@ -142,23 +143,12 @@ fun EntriesScreen(
                     selected = selectedDoctorId != null,
                     onClick = { showDoctorMenu = true },
                     label = {
-                        val docName = doctors.firstOrNull { it.id == selectedDoctorId }?.name
-                            ?: str(R.string.filter_all_doctors)
+                        val docName = doctors.firstOrNull { it.id == selectedDoctorId }?.let { d ->
+                            if (d.clinic.isNotBlank()) "${d.name} (${d.clinic})" else d.name
+                        } ?: str(R.string.filter_all_doctors)
                         Text(docName, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 )
-                DropdownMenu(expanded = showDoctorMenu, onDismissRequest = { showDoctorMenu = false }) {
-                    DropdownMenuItem(
-                        text = { Text(str(R.string.filter_all_doctors)) },
-                        onClick = { selectedDoctorId = null; showDoctorMenu = false }
-                    )
-                    doctors.forEach { doc ->
-                        DropdownMenuItem(
-                            text = { Text(doc.name) },
-                            onClick = { selectedDoctorId = doc.id; showDoctorMenu = false }
-                        )
-                    }
-                }
 
                 FilterChip(
                     selected = selectedDateFilter != null,
@@ -337,6 +327,19 @@ fun EntriesScreen(
             dismissButton = {
                 TextButton(onClick = { confirmDeleteEntry = null }) { Text(str(R.string.cancel)) }
             }
+        )
+    }
+
+    if (showDoctorMenu) {
+        SearchableDoctorPickerDialog(
+            doctors = doctors,
+            allowSelf = false,
+            neutralOptionLabel = str(R.string.filter_all_doctors),
+            onSelectDoctor = { doc ->
+                selectedDoctorId = doc?.id
+                showDoctorMenu = false
+            },
+            onDismiss = { showDoctorMenu = false }
         )
     }
 }

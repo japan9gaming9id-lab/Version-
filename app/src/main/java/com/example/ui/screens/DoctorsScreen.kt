@@ -17,12 +17,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.outlined.DownloadForOffline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.PictureAsPdf
@@ -58,9 +61,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.catalog.StandardDoctors
 import com.example.data.local.entity.DoctorEntity
 import com.example.data.model.CommissionRateType
 import com.example.domain.DateUtils
+import com.example.domain.DoctorCommissionCalculator
 import com.example.domain.MoneyUtils
 import com.example.ui.LabViewModel
 import com.example.ui.components.DateInputField
@@ -81,21 +86,26 @@ fun DoctorsScreen(
     modifier: Modifier = Modifier
 ) {
     val balances by viewModel.doctorBalances.collectAsStateWithLifecycle()
+    val isLoadingStandardDoctors by viewModel.isLoadingStandardDoctors.collectAsStateWithLifecycle()
     var query by remember { mutableStateOf("") }
     var showInactive by remember { mutableStateOf(true) }
     var editingDoctor by remember { mutableStateOf<DoctorEntity?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
+    var showLoadDoctorsConfirm by remember { mutableStateOf(false) }
 
     val filtered = remember(balances, query, showInactive) {
-        balances.filter { item ->
-            val matchActive = showInactive || item.doctor.isActive
-            val q = query.trim()
-            val matchQ = q.isEmpty() ||
-                item.doctor.name.contains(q, ignoreCase = true) ||
-                item.doctor.clinic.contains(q, ignoreCase = true) ||
-                item.doctor.phone.contains(q)
-            matchActive && matchQ
-        }
+        balances
+            .filter { item ->
+                val matchActive = showInactive || item.doctor.isActive
+                matchActive && DoctorCommissionCalculator.matchesDoctorQuery(item.doctor, query)
+            }
+            .sortedWith(
+                compareBy<com.example.data.repository.DoctorBalanceSummary> {
+                    it.doctor.name.trim().lowercase()
+                }.thenBy {
+                    it.doctor.clinic.trim().lowercase()
+                }
+            )
     }
 
     Scaffold(
@@ -131,6 +141,37 @@ fun DoctorsScreen(
                     Icon(Icons.AutoMirrored.Outlined.ReceiptLong, contentDescription = str(R.string.doctor_commission_title))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(str(R.string.doctor_commission_title), fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = { showLoadDoctorsConfirm = true },
+                    enabled = !isLoadingStandardDoctors,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("load_doctors_list_btn")
+                ) {
+                    if (isLoadingStandardDoctors) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(str(R.string.loading_doctors), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    } else {
+                        Icon(
+                            Icons.Outlined.DownloadForOffline,
+                            contentDescription = str(R.string.load_doctors_list),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "${str(R.string.load_doctors_list)} (${StandardDoctors.doctors.size})",
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
                 OutlinedTextField(
                     value = query,
@@ -222,7 +263,9 @@ fun DoctorsScreen(
                                         Text(
                                             text = listOf(doc.clinic, doc.phone).filter { it.isNotBlank() }.joinToString(" • "),
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                     Text(
@@ -249,6 +292,30 @@ fun DoctorsScreen(
                 }
             }
         }
+    }
+
+    if (showLoadDoctorsConfirm) {
+        AlertDialog(
+            onDismissRequest = { showLoadDoctorsConfirm = false },
+            title = { Text(str(R.string.load_doctors_confirm_title)) },
+            text = { Text(str(R.string.load_doctors_confirm_msg, StandardDoctors.doctors.size)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showLoadDoctorsConfirm = false
+                        viewModel.loadStandardDoctors()
+                    },
+                    modifier = Modifier.testTag("confirm_load_doctors_btn")
+                ) {
+                    Text(str(R.string.load_doctors_action, StandardDoctors.doctors.size))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLoadDoctorsConfirm = false }) {
+                    Text(str(R.string.cancel))
+                }
+            }
+        )
     }
 
     if (showAddDialog || editingDoctor != null) {
@@ -380,8 +447,13 @@ fun DoctorDetailScreen(
                             StatPill(str(R.string.pending_label), MoneyUtils.formatPaise(summary.pendingPaise), Modifier.weight(1f))
                         }
 
+                        val defaultCommLabel = when (doc.defaultCommissionType) {
+                            CommissionRateType.PERCENT -> MoneyUtils.bpsToPercentString(doc.defaultCommissionValue)
+                            CommissionRateType.FIXED -> MoneyUtils.formatPaise(doc.defaultCommissionValue)
+                            CommissionRateType.NONE -> str(R.string.commission_none)
+                        }
                         Text(
-                            text = "${str(R.string.opening_balance_rs)}: ${MoneyUtils.formatPaise(doc.openingBalancePaise)} • ${str(R.string.total_billed)}: ${MoneyUtils.formatPaise(summary.totalBilledPaise)}",
+                            text = "${str(R.string.default_commission)}: $defaultCommLabel • ${str(R.string.opening_balance_rs)}: ${MoneyUtils.formatPaise(doc.openingBalancePaise)} • ${str(R.string.total_billed)}: ${MoneyUtils.formatPaise(summary.totalBilledPaise)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -685,7 +757,10 @@ fun DoctorEditorDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (initial == null) str(R.string.add_doctor) else str(R.string.edit_doctor)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 if (!error.isNullOrBlank()) {
                     Text(error!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
@@ -740,6 +815,9 @@ fun DoctorEditorDialog(
                         label = {
                             Text(if (commType == CommissionRateType.PERCENT) "Default %" else "Fixed (₹)")
                         },
+                        suffix = if (commType == CommissionRateType.PERCENT) {
+                            { Text("%") }
+                        } else null,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()

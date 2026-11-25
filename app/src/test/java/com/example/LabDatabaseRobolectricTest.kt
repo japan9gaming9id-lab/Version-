@@ -221,4 +221,66 @@ class LabDatabaseRobolectricTest {
         assertTrue(PinHasher.verifySecret("123456", hash.saltBase64, hash.hashBase64))
         assertFalse(PinHasher.verifySecret("654321", hash.saltBase64, hash.hashBase64))
     }
+
+    @Test
+    fun `loadStandardDoctors merges 128 doctors idempotently with 50 percent default commission`() = runTest {
+        val existingDoc = DoctorEntity(
+            id = "existing-pk-bawna",
+            name = "P.K Sarkar",
+            phone = "9876543210",
+            clinic = "Bawna",
+            defaultCommissionType = CommissionRateType.NONE,
+            defaultCommissionValue = 0L,
+            openingBalancePaise = 150_00L,
+            isActive = true
+        )
+        repo.saveDoctor(existingDoc)
+
+        val first = repo.loadStandardDoctors()
+        assertEquals(127, first.addedCount)
+        assertEquals(1, first.skippedCount)
+
+        val allDocs = db.doctorDao().getAll()
+        assertEquals(128, allDocs.size)
+        // Existing doctor kept intact without overwriting
+        val kept = allDocs.first { it.id == "existing-pk-bawna" }
+        assertEquals(CommissionRateType.NONE, kept.defaultCommissionType)
+        assertEquals(150_00L, kept.openingBalancePaise)
+
+        // Same name with different address inserted with 50% default
+        val batrauliDoc = allDocs.first { it.name == "P.K Sarkar" && it.clinic == "Batrauli" }
+        assertEquals(CommissionRateType.PERCENT, batrauliDoc.defaultCommissionType)
+        assertEquals(5000L, batrauliDoc.defaultCommissionValue)
+
+        // Second run inserts 0 and skips 128
+        val second = repo.loadStandardDoctors()
+        assertEquals(0, second.addedCount)
+        assertEquals(128, second.skippedCount)
+
+        // USG Level 2 entry for bulk-loaded doctor gives 50% commission (1100 on 2200)
+        val entry = repo.savePatientEntry(
+            EntrySaveRequest(
+                entryDate = "2026-11-24",
+                patientName = "Meena",
+                patientAge = 29,
+                patientGender = Gender.FEMALE,
+                patientMobile = "",
+                doctorId = batrauliDoc.id,
+                tests = listOf(
+                    EntryTestDraft(
+                        testId = null,
+                        testName = "USG - LEVEL 2",
+                        category = "Pregnancy",
+                        level = TestLevel.LEVEL_2,
+                        catalogPricePaise = 2200_00L,
+                        entryPricePaise = 2200_00L
+                    )
+                ),
+                discountPaise = 0L,
+                manualOverrideType = CommissionRateType.NONE,
+                manualOverrideValue = 0L
+            )
+        )
+        assertEquals(1100_00L, entry.entry.totalCommissionPaise)
+    }
 }

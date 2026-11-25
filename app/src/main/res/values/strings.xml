@@ -88,7 +88,7 @@
     <string name="edit_doctor">Edit Doctor</string>
     <string name="doctor_name">Doctor Name *</string>
     <string name="doctor_phone">Phone</string>
-    <string name="doctor_clinic">Clinic / Hospital</string>
+    <string name="doctor_clinic">Clinic / Address</string>
     <string name="opening_balance_rs">Opening Balance (₹)</string>
     <string name="default_commission">Default Commission</string>
     <string name="commission_none">Use Catalog / Global</string>
@@ -102,7 +102,12 @@
     <string name="special_rates">Special Test Rates</string>
     <string name="generate_statement_pdf">Commission Statement PDF</string>
     <string name="no_doctors_yet">No doctors added yet</string>
-    <string name="search_doctors_hint">Search doctor, clinic, or phone…</string>
+    <string name="search_doctors_hint">Search doctor, address, or phone…</string>
+    <string name="load_doctors_list">Load Doctors List</string>
+    <string name="load_doctors_confirm_title">Load Doctors List?</string>
+    <string name="load_doctors_confirm_msg">Add %1$d doctors (with 50%% default commission) to your list? Existing doctors, entries, payments, and ledgers will NOT be modified or deleted. Doctors with matching Name + Address are skipped automatically.</string>
+    <string name="load_doctors_action">Load %1$d Doctors</string>
+    <string name="loading_doctors">Loading doctors…</string>
 
     <!-- Doctor Commission Screen -->
     <string name="doctor_commission_title">Doctor Commission</string>
