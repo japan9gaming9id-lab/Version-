@@ -21,6 +21,7 @@ import com.example.data.model.AuditAction
 import com.example.data.model.CommissionRateType
 import com.example.data.model.Gender
 import com.example.data.model.PaymentMethod
+import com.example.data.model.PaymentSource
 import com.example.data.model.TestDepartment
 import com.example.data.model.TestLevel
 import com.example.domain.CommissionEngine
@@ -63,7 +64,15 @@ data class EntrySaveRequest(
     val discountPaise: Long,
     val manualOverrideType: CommissionRateType,
     val manualOverrideValue: Long,
-    val notes: String = ""
+    val notes: String = "",
+    val payCommissionNow: Boolean? = null,
+    val autoPayMethod: PaymentMethod? = null
+)
+
+data class EntrySaveResult(
+    val details: PatientEntryWithDetails,
+    val autoPaidPaise: Long = 0L,
+    val autoPayment: PaymentEntity? = null
 )
 
 data class EntryTestDraft(
@@ -151,6 +160,8 @@ class LabRepository(private val db: AppDatabase) {
             globalPercentBps = globalPercentBps.coerceIn(0, 10000),
             pathologyPercentBps = pathologyPercentBps.coerceIn(0, 10000),
             xrayPercentBps = xrayPercentBps.coerceIn(0, 10000),
+            autoPayOnEntrySave = current.autoPayOnEntrySave,
+            autoPayMethod = current.autoPayMethod,
             updatedAt = System.currentTimeMillis()
         )
         db.withTransaction {
@@ -180,6 +191,16 @@ class LabRepository(private val db: AppDatabase) {
         }
     }
 
+    suspend fun updateAutoPaySettings(enabled: Boolean, method: PaymentMethod) {
+        val current = getSettings()
+        val updated = current.copy(
+            autoPayOnEntrySave = enabled,
+            autoPayMethod = method,
+            updatedAt = System.currentTimeMillis()
+        )
+        settingsDao.upsert(updated)
+    }
+
     suspend fun previewNextSerial(entryDate: String): Int {
         val used = entryDao.getSerialsForDate(entryDate)
         return SerialManager.nextAvailableSerial(used)
@@ -190,6 +211,10 @@ class LabRepository(private val db: AppDatabase) {
     }
 
     suspend fun savePatientEntry(request: EntrySaveRequest): PatientEntryWithDetails {
+        return savePatientEntryWithResult(request).details
+    }
+
+    suspend fun savePatientEntryWithResult(request: EntrySaveRequest): EntrySaveResult {
         require(request.patientName.isNotBlank()) { "Patient name is required" }
         require(request.tests.isNotEmpty()) { "At least one test is required" }
 
@@ -327,10 +352,117 @@ class LabRepository(private val db: AppDatabase) {
                 )
             )
 
-            PatientEntryWithDetails(
-                entry = entryEntity,
-                tests = entryTestEntities,
-                commissions = commissionEntities
+            val payMethod = request.autoPayMethod ?: settings.autoPayMethod
+            val reversedIds = paymentDao.getAllReversedPaymentIds().toHashSet()
+            val existingActiveAuto = if (existing != null) {
+                paymentDao.getByEntryId(entryId).filter {
+                    it.source == PaymentSource.AUTO &&
+                        !it.isReversal &&
+                        it.amountPaise > 0L &&
+                        !reversedIds.contains(it.id)
+                }
+            } else {
+                emptyList()
+            }
+
+            var insertedAutoPayment: PaymentEntity? = null
+            if (existing != null) {
+                val hasExistingActiveAuto = existingActiveAuto.isNotEmpty()
+                val wantAutoPayNow = settings.autoPayOnEntrySave &&
+                    (request.payCommissionNow ?: hasExistingActiveAuto)
+                val doctorChanged = doctor?.id != existing.entry.doctorId
+                val commissionChanged = engineResult.totalCommissionPaise != existing.entry.totalCommissionPaise
+                val dateChanged = entryEntity.entryDate != existing.entry.entryDate
+
+                if (hasExistingActiveAuto) {
+                    if (doctorChanged || commissionChanged || dateChanged || !wantAutoPayNow) {
+                        existingActiveAuto.forEach { orig ->
+                            val reversal = PaymentEntity(
+                                doctorId = orig.doctorId,
+                                paymentDate = orig.paymentDate,
+                                amountPaise = -orig.amountPaise,
+                                method = orig.method,
+                                reference = "AUTO REVERSAL #${existing.entry.serialNo}",
+                                notes = "Auto-payment reversed on entry edit (#${existing.entry.serialNo} ${entryEntity.patientName})",
+                                isReversal = true,
+                                reversedPaymentId = orig.id,
+                                entryId = entryId,
+                                source = PaymentSource.AUTO,
+                                createdAt = now,
+                                updatedAt = now
+                            )
+                            paymentDao.insert(reversal)
+                        }
+                        if (wantAutoPayNow && doctor != null && engineResult.totalCommissionPaise > 0L) {
+                            val newAuto = PaymentEntity(
+                                doctorId = doctor.id,
+                                paymentDate = entryEntity.entryDate,
+                                amountPaise = engineResult.totalCommissionPaise,
+                                method = payMethod,
+                                reference = "AUTO #${entryEntity.serialNo} ${entryEntity.patientName}",
+                                notes = "Auto-paid on entry save (#${entryEntity.serialNo})",
+                                isReversal = false,
+                                reversedPaymentId = null,
+                                entryId = entryId,
+                                source = PaymentSource.AUTO,
+                                createdAt = now,
+                                updatedAt = now
+                            )
+                            paymentDao.insert(newAuto)
+                            insertedAutoPayment = newAuto
+                        }
+                    }
+                } else if (wantAutoPayNow && doctor != null && engineResult.totalCommissionPaise > 0L) {
+                    val newAuto = PaymentEntity(
+                        doctorId = doctor.id,
+                        paymentDate = entryEntity.entryDate,
+                        amountPaise = engineResult.totalCommissionPaise,
+                        method = payMethod,
+                        reference = "AUTO #${entryEntity.serialNo} ${entryEntity.patientName}",
+                        notes = "Auto-paid on entry save (#${entryEntity.serialNo})",
+                        isReversal = false,
+                        reversedPaymentId = null,
+                        entryId = entryId,
+                        source = PaymentSource.AUTO,
+                        createdAt = now,
+                        updatedAt = now
+                    )
+                    paymentDao.insert(newAuto)
+                    insertedAutoPayment = newAuto
+                }
+            } else {
+                val shouldAutoPay = doctor != null &&
+                    engineResult.totalCommissionPaise > 0L &&
+                    settings.autoPayOnEntrySave &&
+                    (request.payCommissionNow ?: true)
+                if (shouldAutoPay) {
+                    val newAuto = PaymentEntity(
+                        doctorId = doctor!!.id,
+                        paymentDate = entryEntity.entryDate,
+                        amountPaise = engineResult.totalCommissionPaise,
+                        method = payMethod,
+                        reference = "AUTO #${entryEntity.serialNo} ${entryEntity.patientName}",
+                        notes = "Auto-paid on entry save (#${entryEntity.serialNo})",
+                        isReversal = false,
+                        reversedPaymentId = null,
+                        entryId = entryId,
+                        source = PaymentSource.AUTO,
+                        createdAt = now,
+                        updatedAt = now
+                    )
+                    paymentDao.insert(newAuto)
+                    insertedAutoPayment = newAuto
+                }
+            }
+
+            EntrySaveResult(
+                details = PatientEntryWithDetails(
+                    entry = entryEntity,
+                    tests = entryTestEntities,
+                    commissions = commissionEntities
+                ),
+                autoPaidPaise = insertedAutoPayment?.amountPaise ?: 0L,
+                autoPayment = insertedAutoPayment
             )
         }
     }
@@ -342,13 +474,40 @@ class LabRepository(private val db: AppDatabase) {
             if (lockedMonthDao.getByMonthKey(monthKey) != null) {
                 throw MonthLockedException(monthKey)
             }
-            val snapshotJson = buildEntrySnapshotJson(existing)
+            val now = System.currentTimeMillis()
+            val reversedIds = paymentDao.getAllReversedPaymentIds().toHashSet()
+            val activeAutoPayments = paymentDao.getByEntryId(entryId).filter {
+                it.source == PaymentSource.AUTO &&
+                    !it.isReversal &&
+                    it.amountPaise > 0L &&
+                    !reversedIds.contains(it.id)
+            }
+            val createdReversals = activeAutoPayments.map { orig ->
+                val reversal = PaymentEntity(
+                    doctorId = orig.doctorId,
+                    paymentDate = orig.paymentDate,
+                    amountPaise = -orig.amountPaise,
+                    method = orig.method,
+                    reference = "AUTO REVERSAL #${existing.entry.serialNo}",
+                    notes = "Auto-payment reversed on entry delete (#${existing.entry.serialNo} ${existing.entry.patientName})",
+                    isReversal = true,
+                    reversedPaymentId = orig.id,
+                    entryId = existing.entry.id,
+                    source = PaymentSource.AUTO,
+                    createdAt = now,
+                    updatedAt = now
+                )
+                paymentDao.insert(reversal)
+                reversal
+            }
+            val snapshotJson = buildEntrySnapshotJson(existing, createdReversals)
+            val revSuffix = if (createdReversals.isNotEmpty()) " + Auto-Pay Reversed" else ""
             auditDao.insert(
                 AuditLogEntity(
                     action = AuditAction.ENTRY_DELETE,
                     entityType = "PATIENT_ENTRY",
                     entityId = existing.entry.id,
-                    summary = "Deleted Serial #${existing.entry.serialNo} (${existing.entry.entryDate}) - ${existing.entry.patientName} (${MoneyUtils.formatPaise(existing.entry.finalCollectedPaise)})",
+                    summary = "Deleted Serial #${existing.entry.serialNo} (${existing.entry.entryDate}) - ${existing.entry.patientName} (${MoneyUtils.formatPaise(existing.entry.finalCollectedPaise)})$revSuffix",
                     snapshotJson = snapshotJson
                 )
             )
@@ -628,6 +787,8 @@ class LabRepository(private val db: AppDatabase) {
                 notes = reason.ifBlank { "Reversal of payment on ${original.paymentDate}" },
                 isReversal = true,
                 reversedPaymentId = original.id,
+                entryId = original.entryId,
+                source = PaymentSource.MANUAL,
                 createdAt = now,
                 updatedAt = now
             )
@@ -723,7 +884,10 @@ class LabRepository(private val db: AppDatabase) {
         }
     }
 
-    private fun buildEntrySnapshotJson(details: PatientEntryWithDetails): String {
+    private fun buildEntrySnapshotJson(
+        details: PatientEntryWithDetails,
+        autoPaymentReversals: List<PaymentEntity> = emptyList()
+    ): String {
         val root = JSONObject()
         val e = details.entry
         root.put("id", e.id)
@@ -767,6 +931,23 @@ class LabRepository(private val db: AppDatabase) {
             })
         }
         root.put("commissions", commArr)
+        if (autoPaymentReversals.isNotEmpty()) {
+            val revArr = JSONArray()
+            autoPaymentReversals.forEach { rev ->
+                revArr.put(JSONObject().apply {
+                    put("reversalPaymentId", rev.id)
+                    put("originalPaymentId", rev.reversedPaymentId ?: JSONObject.NULL)
+                    put("entryId", rev.entryId ?: JSONObject.NULL)
+                    put("doctorId", rev.doctorId)
+                    put("paymentDate", rev.paymentDate)
+                    put("amountPaise", rev.amountPaise)
+                    put("method", rev.method.name)
+                    put("reference", rev.reference)
+                    put("source", rev.source.name)
+                })
+            }
+            root.put("autoPaymentReversals", revArr)
+        }
         return root.toString()
     }
 }

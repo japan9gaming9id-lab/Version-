@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.model.PaymentMethod
 import com.example.ui.theme.AppLanguage
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
@@ -31,7 +32,9 @@ data class AppPreferences(
     val lastBackupEpochMs: Long = 0L,
     val lastBackupStatus: String = "",
     val standardCatalogSeeded: Boolean = false,
-    val standardDoctorsSeeded: Boolean = false
+    val standardDoctorsSeeded: Boolean = false,
+    val autoPayOnEntrySave: Boolean = true,
+    val autoPayMethod: PaymentMethod = PaymentMethod.CASH
 ) {
     val hasPinConfigured: Boolean
         get() = pinSaltBase64.isNotBlank() && pinHashBase64.isNotBlank()
@@ -55,6 +58,8 @@ class SettingsDataStore(private val context: Context) {
         val LAST_BACKUP_STATUS = stringPreferencesKey("last_backup_status")
         val STANDARD_CATALOG_SEEDED = booleanPreferencesKey("standard_catalog_seeded")
         val STANDARD_DOCTORS_SEEDED = booleanPreferencesKey("standard_doctors_seeded")
+        val AUTO_PAY_ON_ENTRY_SAVE = booleanPreferencesKey("auto_pay_on_entry_save")
+        val AUTO_PAY_METHOD = stringPreferencesKey("auto_pay_method")
     }
 
     val preferencesFlow: Flow<AppPreferences> = context.settingsDataStore.data.map { prefs ->
@@ -73,7 +78,11 @@ class SettingsDataStore(private val context: Context) {
             lastBackupEpochMs = prefs[Keys.LAST_BACKUP_MS] ?: 0L,
             lastBackupStatus = prefs[Keys.LAST_BACKUP_STATUS] ?: "",
             standardCatalogSeeded = prefs[Keys.STANDARD_CATALOG_SEEDED] ?: false,
-            standardDoctorsSeeded = prefs[Keys.STANDARD_DOCTORS_SEEDED] ?: false
+            standardDoctorsSeeded = prefs[Keys.STANDARD_DOCTORS_SEEDED] ?: false,
+            autoPayOnEntrySave = prefs[Keys.AUTO_PAY_ON_ENTRY_SAVE] ?: true,
+            autoPayMethod = prefs[Keys.AUTO_PAY_METHOD]?.let { raw ->
+                runCatching { PaymentMethod.valueOf(raw) }.getOrDefault(PaymentMethod.CASH)
+            } ?: PaymentMethod.CASH
         )
     }
 
@@ -143,6 +152,13 @@ class SettingsDataStore(private val context: Context) {
     suspend fun markStandardDoctorsSeeded() {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.STANDARD_DOCTORS_SEEDED] = true
+        }
+    }
+
+    suspend fun setAutoPaySettings(enabled: Boolean, method: PaymentMethod) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.AUTO_PAY_ON_ENTRY_SAVE] = enabled
+            prefs[Keys.AUTO_PAY_METHOD] = method.name
         }
     }
 }

@@ -11,6 +11,7 @@ import com.example.data.local.entity.TestCatalogEntity
 import com.example.data.model.CommissionRateType
 import com.example.data.model.Gender
 import com.example.data.model.PaymentMethod
+import com.example.data.model.PaymentSource
 import com.example.data.model.TestLevel
 import com.example.data.repository.EntrySaveRequest
 import com.example.data.repository.EntryTestDraft
@@ -18,6 +19,7 @@ import com.example.data.repository.LabRepository
 import com.example.data.repository.MonthLockedException
 import com.example.data.repository.OverpaymentException
 import com.example.security.PinHasher
+import org.json.JSONObject
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -149,7 +151,8 @@ class LabDatabaseRobolectricTest {
                 tests = listOf(EntryTestDraft(testId = null, testName = "USG Pelvis", category = "Pelvis", level = TestLevel.NORMAL, catalogPricePaise = 800_00L, entryPricePaise = 800_00L)),
                 discountPaise = 0L,
                 manualOverrideType = CommissionRateType.NONE,
-                manualOverrideValue = 0L
+                manualOverrideValue = 0L,
+                payCommissionNow = false
             )
         )
         // Pending = 100 opening + 400 (50% of 800) = 500.00
@@ -302,5 +305,282 @@ class LabDatabaseRobolectricTest {
             assertTrue(doc.name != doc.clinic)
             assertTrue(doc.isActive)
         }
+    }
+
+    @Test
+    fun `auto pay records payment on save leaves old pending untouched and rolls back on failure`() = runTest {
+        // Doctor has existing opening balance of 250.00 that must stay pending
+        val doc = DoctorEntity(id = "d_auto", name = "Dr. Sharma", openingBalancePaise = 250_00L)
+        repo.saveDoctor(doc)
+        repo.updateAutoPaySettings(enabled = true, method = PaymentMethod.UPI)
+
+        val saved = repo.savePatientEntryWithResult(
+            EntrySaveRequest(
+                entryDate = "2026-11-25",
+                patientName = "Ramesh",
+                patientAge = 35,
+                patientGender = Gender.MALE,
+                patientMobile = "",
+                doctorId = doc.id,
+                tests = listOf(
+                    EntryTestDraft(
+                        testId = null,
+                        testName = "USG Abdomen",
+                        category = "Ultrasound",
+                        level = TestLevel.NORMAL,
+                        catalogPricePaise = 1000_00L,
+                        entryPricePaise = 1000_00L
+                    )
+                ),
+                discountPaise = 0L,
+                manualOverrideType = CommissionRateType.NONE,
+                manualOverrideValue = 0L
+            )
+        )
+
+        assertEquals(500_00L, saved.details.entry.totalCommissionPaise)
+        assertEquals(500_00L, saved.autoPaidPaise)
+        val payments = db.paymentDao().getByEntryId(saved.details.entry.id)
+        assertEquals(1, payments.size)
+        val p = payments[0]
+        assertEquals(500_00L, p.amountPaise)
+        assertEquals(PaymentMethod.UPI, p.method)
+        assertEquals(PaymentSource.AUTO, p.source)
+        assertEquals(saved.details.entry.id, p.entryId)
+        assertEquals("AUTO #1 Ramesh", p.reference)
+        assertFalse(p.isReversal)
+        // Old pending (250) stays untouched
+        assertEquals(250_00L, repo.getDoctorPendingPaise(doc.id))
+
+        // Self / No Doctor creates no payment
+        repo.savePatientEntryWithResult(
+            EntrySaveRequest(
+                entryDate = "2026-11-25",
+                patientName = "Self Patient",
+                patientAge = 20,
+                patientGender = Gender.FEMALE,
+                patientMobile = "",
+                doctorId = null,
+                tests = listOf(
+                    EntryTestDraft(
+                        testId = null,
+                        testName = "USG Pelvis",
+                        category = "Ultrasound",
+                        level = TestLevel.NORMAL,
+                        catalogPricePaise = 800_00L,
+                        entryPricePaise = 800_00L
+                    )
+                ),
+                discountPaise = 0L,
+                manualOverrideType = CommissionRateType.NONE,
+                manualOverrideValue = 0L
+            )
+        )
+        assertEquals(1, db.paymentDao().getAll().size)
+
+        // Zero commission creates no payment
+        repo.savePatientEntryWithResult(
+            EntrySaveRequest(
+                entryDate = "2026-11-25",
+                patientName = "Zero Comm",
+                patientAge = 25,
+                patientGender = Gender.MALE,
+                patientMobile = "",
+                doctorId = doc.id,
+                tests = listOf(
+                    EntryTestDraft(
+                        testId = null,
+                        testName = "Free Review",
+                        category = "Ultrasound",
+                        level = TestLevel.NORMAL,
+                        catalogPricePaise = 0L,
+                        entryPricePaise = 0L
+                    )
+                ),
+                discountPaise = 0L,
+                manualOverrideType = CommissionRateType.NONE,
+                manualOverrideValue = 0L
+            )
+        )
+        assertEquals(1, db.paymentDao().getAll().size)
+
+        // Checkbox off creates no payment and adds to pending
+        val uncheckedResult = repo.savePatientEntryWithResult(
+            EntrySaveRequest(
+                entryDate = "2026-11-25",
+                patientName = "Unchecked Patient",
+                patientAge = 40,
+                patientGender = Gender.MALE,
+                patientMobile = "",
+                doctorId = doc.id,
+                tests = listOf(
+                    EntryTestDraft(
+                        testId = null,
+                        testName = "USG KUB",
+                        category = "Ultrasound",
+                        level = TestLevel.NORMAL,
+                        catalogPricePaise = 600_00L,
+                        entryPricePaise = 600_00L
+                    )
+                ),
+                discountPaise = 0L,
+                manualOverrideType = CommissionRateType.NONE,
+                manualOverrideValue = 0L,
+                payCommissionNow = false
+            )
+        )
+        assertEquals(0L, uncheckedResult.autoPaidPaise)
+        assertEquals(1, db.paymentDao().getAll().size)
+        assertEquals(550_00L, repo.getDoctorPendingPaise(doc.id))
+
+        // Settings auto-pay off creates no payment
+        repo.updateAutoPaySettings(enabled = false, method = PaymentMethod.CASH)
+        val settingsOffResult = repo.savePatientEntryWithResult(
+            EntrySaveRequest(
+                entryDate = "2026-11-25",
+                patientName = "Settings Off",
+                patientAge = 32,
+                patientGender = Gender.FEMALE,
+                patientMobile = "",
+                doctorId = doc.id,
+                tests = listOf(
+                    EntryTestDraft(
+                        testId = null,
+                        testName = "USG Neck",
+                        category = "Ultrasound",
+                        level = TestLevel.NORMAL,
+                        catalogPricePaise = 400_00L,
+                        entryPricePaise = 400_00L
+                    )
+                ),
+                discountPaise = 0L,
+                manualOverrideType = CommissionRateType.NONE,
+                manualOverrideValue = 0L,
+                payCommissionNow = true
+            )
+        )
+        assertEquals(0L, settingsOffResult.autoPaidPaise)
+        assertEquals(1, db.paymentDao().getAll().size)
+
+        // Locked month rolls back both entry and auto-payment
+        repo.updateAutoPaySettings(enabled = true, method = PaymentMethod.CASH)
+        repo.lockMonth("2026-09")
+        val entriesBeforeRollback = db.patientEntryDao().getAllEntries().size
+        val paymentsBeforeRollback = db.paymentDao().getAll().size
+        var lockedFailed = false
+        try {
+            repo.savePatientEntryWithResult(
+                EntrySaveRequest(
+                    entryDate = "2026-09-10",
+                    patientName = "Locked Rollback",
+                    patientAge = 28,
+                    patientGender = Gender.MALE,
+                    patientMobile = "",
+                    doctorId = doc.id,
+                    tests = listOf(
+                        EntryTestDraft(
+                            testId = null,
+                            testName = "USG Pelvis",
+                            category = "Ultrasound",
+                            level = TestLevel.NORMAL,
+                            catalogPricePaise = 800_00L,
+                            entryPricePaise = 800_00L
+                        )
+                    ),
+                    discountPaise = 0L,
+                    manualOverrideType = CommissionRateType.NONE,
+                    manualOverrideValue = 0L
+                )
+            )
+        } catch (_: MonthLockedException) {
+            lockedFailed = true
+        }
+        assertTrue(lockedFailed)
+        assertEquals(entriesBeforeRollback, db.patientEntryDao().getAllEntries().size)
+        assertEquals(paymentsBeforeRollback, db.paymentDao().getAll().size)
+    }
+
+    @Test
+    fun `edit commission change and delete entry create add-only auto reversals and audit snapshot`() = runTest {
+        val doc = DoctorEntity(id = "d_rev", name = "Dr. Patel", openingBalancePaise = 100_00L)
+        repo.saveDoctor(doc)
+        repo.updateAutoPaySettings(enabled = true, method = PaymentMethod.CASH)
+
+        val created = repo.savePatientEntryWithResult(
+            EntrySaveRequest(
+                entryDate = "2026-11-25",
+                patientName = "Mohan",
+                patientAge = 44,
+                patientGender = Gender.MALE,
+                patientMobile = "",
+                doctorId = doc.id,
+                tests = listOf(
+                    EntryTestDraft(
+                        testId = null,
+                        testName = "USG W/A",
+                        category = "Ultrasound",
+                        level = TestLevel.NORMAL,
+                        catalogPricePaise = 1000_00L,
+                        entryPricePaise = 1000_00L
+                    )
+                ),
+                discountPaise = 0L,
+                manualOverrideType = CommissionRateType.NONE,
+                manualOverrideValue = 0L
+            )
+        )
+        val entryId = created.details.entry.id
+        assertEquals(500_00L, db.paymentDao().getNetPaidForDoctor(doc.id))
+        assertEquals(100_00L, repo.getDoctorPendingPaise(doc.id))
+
+        // Edit commission from 500 to 700 -> reverses 500 and adds new AUTO 700
+        repo.savePatientEntryWithResult(
+            EntrySaveRequest(
+                existingEntryId = entryId,
+                entryDate = "2026-11-25",
+                patientName = "Mohan",
+                patientAge = 44,
+                patientGender = Gender.MALE,
+                patientMobile = "",
+                doctorId = doc.id,
+                tests = listOf(
+                    EntryTestDraft(
+                        testId = null,
+                        testName = "USG W/A",
+                        category = "Ultrasound",
+                        level = TestLevel.NORMAL,
+                        catalogPricePaise = 1400_00L,
+                        entryPricePaise = 1400_00L
+                    )
+                ),
+                discountPaise = 0L,
+                manualOverrideType = CommissionRateType.NONE,
+                manualOverrideValue = 0L
+            )
+        )
+        val afterEditPayments = db.paymentDao().getByEntryId(entryId)
+        assertEquals(3, afterEditPayments.size) // +500, -500, +700
+        assertEquals(700_00L, db.paymentDao().getNetPaidForDoctor(doc.id))
+        assertEquals(100_00L, repo.getDoctorPendingPaise(doc.id))
+
+        // Delete entry -> payments stay add-only and reversal for 700 is inserted, net paid returns to 0
+        repo.deletePatientEntry(entryId)
+        val afterDeletePayments = db.paymentDao().getByEntryId(entryId)
+        assertEquals(4, afterDeletePayments.size)
+        val deleteReversal = afterDeletePayments.last()
+        assertTrue(deleteReversal.isReversal)
+        assertEquals(-700_00L, deleteReversal.amountPaise)
+        assertEquals(PaymentSource.AUTO, deleteReversal.source)
+        assertEquals("AUTO REVERSAL #1", deleteReversal.reference)
+        assertEquals(entryId, deleteReversal.entryId)
+        assertEquals(0L, db.paymentDao().getNetPaidForDoctor(doc.id))
+        assertEquals(100_00L, repo.getDoctorPendingPaise(doc.id))
+
+        // Audit log contains entry snapshot and autoPaymentReversals info
+        val deleteLog = db.auditLogDao().getAll().first { it.entityId == entryId && it.action.name == "ENTRY_DELETE" }
+        val json = JSONObject(deleteLog.snapshotJson)
+        assertEquals("Mohan", json.getString("patientName"))
+        assertTrue(json.has("autoPaymentReversals"))
+        assertEquals(-700_00L, json.getJSONArray("autoPaymentReversals").getJSONObject(0).getLong("amountPaise"))
     }
 }

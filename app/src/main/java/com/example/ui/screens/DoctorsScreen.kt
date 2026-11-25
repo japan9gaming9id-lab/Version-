@@ -64,6 +64,7 @@ import com.example.R
 import com.example.data.catalog.StandardDoctors
 import com.example.data.local.entity.DoctorEntity
 import com.example.data.model.CommissionRateType
+import com.example.data.model.PaymentSource
 import com.example.domain.DateUtils
 import com.example.domain.DoctorCommissionCalculator
 import com.example.domain.MoneyUtils
@@ -374,6 +375,14 @@ fun DoctorDetailScreen(
         else allDoctorEntries.filter { it.entry.entryDate in filterFromDate..filterToDate }
     }
     val doctorPayments = remember(payments, doctorId) { payments.filter { it.doctorId == doctorId } }
+    var paymentSourceFilter by remember { mutableStateOf<PaymentSource?>(null) }
+    val filteredDoctorPayments = remember(doctorPayments, paymentSourceFilter) {
+        when (paymentSourceFilter) {
+            null -> doctorPayments
+            PaymentSource.MANUAL -> doctorPayments.filter { it.source == PaymentSource.MANUAL }
+            PaymentSource.AUTO -> doctorPayments.filter { it.source == PaymentSource.AUTO }
+        }
+    }
     val doctorRates = remember(rates, doctorId) { rates.filter { it.doctorId == doctorId } }
     val testById = remember(tests) { tests.associateBy { it.id } }
 
@@ -533,14 +542,37 @@ fun DoctorDetailScreen(
 
             // Recent Payments for Doctor
             item {
-                Text(str(R.string.payments_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "${str(R.string.payments_title)} (${filteredDoctorPayments.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = paymentSourceFilter == null,
+                            onClick = { paymentSourceFilter = null },
+                            label = { Text(str(R.string.payment_source_all)) }
+                        )
+                        FilterChip(
+                            selected = paymentSourceFilter == PaymentSource.MANUAL,
+                            onClick = { paymentSourceFilter = PaymentSource.MANUAL },
+                            label = { Text(str(R.string.payment_source_manual)) }
+                        )
+                        FilterChip(
+                            selected = paymentSourceFilter == PaymentSource.AUTO,
+                            onClick = { paymentSourceFilter = PaymentSource.AUTO },
+                            label = { Text(str(R.string.payment_source_auto)) }
+                        )
+                    }
+                }
             }
-            if (doctorPayments.isEmpty()) {
+            if (filteredDoctorPayments.isEmpty()) {
                 item {
                     Text(str(R.string.no_payments_yet), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             } else {
-                items(doctorPayments, key = { it.id }) { pay ->
+                items(filteredDoctorPayments, key = { it.id }) { pay ->
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surface,
@@ -552,8 +584,41 @@ fun DoctorDetailScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column {
-                                Text("${pay.paymentDate} • ${pay.method.name}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text("${pay.paymentDate} • ${pay.method.name}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                    if (pay.source == PaymentSource.AUTO) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = MaterialTheme.colorScheme.primaryContainer
+                                        ) {
+                                            Text(
+                                                text = str(R.string.badge_auto),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    if (pay.isReversal) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = MaterialTheme.colorScheme.errorContainer
+                                        ) {
+                                            Text(
+                                                text = str(R.string.badge_reversal),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
                                 if (pay.reference.isNotBlank()) {
                                     Text(pay.reference, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }

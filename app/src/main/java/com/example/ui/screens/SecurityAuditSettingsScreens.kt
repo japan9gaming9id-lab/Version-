@@ -62,6 +62,7 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.model.PaymentMethod
 import com.example.domain.DateUtils
 import com.example.domain.MoneyUtils
 import com.example.ui.LabViewModel
@@ -174,6 +175,59 @@ fun SettingsScreen(
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) { Text(str(R.string.save)) }
+                    }
+                }
+            }
+
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 1.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(str(R.string.auto_pay_settings_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = str(R.string.auto_pay_on_entry_save),
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f).padding(end = 12.dp)
+                            )
+                            Switch(
+                                checked = commSettings.autoPayOnEntrySave,
+                                onCheckedChange = { enabled ->
+                                    viewModel.updateAutoPaySettings(enabled, commSettings.autoPayMethod)
+                                },
+                                modifier = Modifier.testTag("settings_auto_pay_switch")
+                            )
+                        }
+                        Text(
+                            text = str(R.string.auto_pay_method),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(
+                                PaymentMethod.CASH to str(R.string.method_cash),
+                                PaymentMethod.UPI to str(R.string.method_upi),
+                                PaymentMethod.BANK to str(R.string.method_bank),
+                                PaymentMethod.CHEQUE to str(R.string.method_cheque)
+                            ).forEach { (method, label) ->
+                                FilterChip(
+                                    selected = commSettings.autoPayMethod == method,
+                                    onClick = {
+                                        viewModel.updateAutoPaySettings(commSettings.autoPayOnEntrySave, method)
+                                    },
+                                    label = { Text(label) },
+                                    modifier = Modifier.testTag("settings_auto_pay_method_${method.name}")
+                                )
+                            }
+                        }
                     }
                 }
             }

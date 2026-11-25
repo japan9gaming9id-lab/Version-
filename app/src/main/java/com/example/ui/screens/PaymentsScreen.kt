@@ -51,6 +51,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.local.entity.PaymentEntity
 import com.example.data.model.PaymentMethod
+import com.example.data.model.PaymentSource
 import com.example.data.repository.DoctorBalanceSummary
 import com.example.domain.DateUtils
 import com.example.domain.MoneyUtils
@@ -83,6 +84,15 @@ fun PaymentsScreen(
     var preselectedDoctorId by remember { mutableStateOf<String?>(null) }
     var showPayDialog by remember { mutableStateOf(false) }
     var confirmReversalPayment by remember { mutableStateOf<PaymentEntity?>(null) }
+    var sourceFilter by remember { mutableStateOf<PaymentSource?>(null) }
+
+    val filteredPayments = remember(payments, sourceFilter) {
+        when (sourceFilter) {
+            null -> payments
+            PaymentSource.MANUAL -> payments.filter { it.source == PaymentSource.MANUAL }
+            PaymentSource.AUTO -> payments.filter { it.source == PaymentSource.AUTO }
+        }
+    }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -165,14 +175,36 @@ fun PaymentsScreen(
 
             item {
                 Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "Add-Only Payment Ledger (${payments.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Add-Only Payment Ledger (${filteredPayments.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = sourceFilter == null,
+                            onClick = { sourceFilter = null },
+                            label = { Text(str(R.string.payment_source_all)) },
+                            modifier = Modifier.testTag("ledger_filter_all")
+                        )
+                        FilterChip(
+                            selected = sourceFilter == PaymentSource.MANUAL,
+                            onClick = { sourceFilter = PaymentSource.MANUAL },
+                            label = { Text(str(R.string.payment_source_manual)) },
+                            modifier = Modifier.testTag("ledger_filter_manual")
+                        )
+                        FilterChip(
+                            selected = sourceFilter == PaymentSource.AUTO,
+                            onClick = { sourceFilter = PaymentSource.AUTO },
+                            label = { Text(str(R.string.payment_source_auto)) },
+                            modifier = Modifier.testTag("ledger_filter_auto")
+                        )
+                    }
+                }
             }
 
-            if (payments.isEmpty()) {
+            if (filteredPayments.isEmpty()) {
                 item {
                     EmptyStateCard(
                         icon = Icons.Outlined.AccountBalanceWallet,
@@ -185,7 +217,7 @@ fun PaymentsScreen(
                     )
                 }
             } else {
-                items(payments, key = { it.id }) { pay ->
+                items(filteredPayments, key = { it.id }) { pay ->
                     val docName = doctorById[pay.doctorId]?.name ?: "Doctor"
                     val isAlreadyReversed = reversedIds.contains(pay.id)
                     Surface(
@@ -198,11 +230,48 @@ fun PaymentsScreen(
                             modifier = Modifier.padding(14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(docName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = docName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    if (pay.source == PaymentSource.AUTO) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = MaterialTheme.colorScheme.primaryContainer
+                                        ) {
+                                            Text(
+                                                text = str(R.string.badge_auto),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    if (pay.isReversal) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = MaterialTheme.colorScheme.errorContainer
+                                        ) {
+                                            Text(
+                                                text = str(R.string.badge_reversal),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
                                 Text(
-                                    text = "${pay.paymentDate} • ${pay.method.name}" +
-                                        if (pay.isReversal) " • REVERSAL" else "",
+                                    text = "${pay.paymentDate} • ${pay.method.name}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

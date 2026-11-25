@@ -37,6 +37,11 @@ enum class PaymentMethod {
     CHEQUE
 }
 
+enum class PaymentSource {
+    MANUAL,
+    AUTO
+}
+
 enum class CommissionRuleSource {
     SELF_ZERO,
     MANUAL_OVERRIDE,

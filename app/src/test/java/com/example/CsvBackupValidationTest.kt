@@ -59,6 +59,8 @@ class CsvBackupValidationTest {
         assertEquals(1, counts.lockedMonthsCount)
         assertEquals("2026-10", payload.lockedMonths[0].monthKey)
         assertEquals(5000, payload.settings?.pathologyPercentBps)
+        assertEquals(true, payload.settings?.autoPayOnEntrySave)
+        assertEquals(com.example.data.model.PaymentMethod.CASH, payload.settings?.autoPayMethod)
         assertEquals(com.example.data.model.TestDepartment.USG, payload.tests[0].department)
 
         val pathologyCsv = """
@@ -121,7 +123,45 @@ class CsvBackupValidationTest {
         """.trimIndent()
         val (_, xrayPayload) = CsvBackupManager.parseAndValidate(xrayCsv)
         assertEquals(2500, xrayPayload.settings?.xrayPercentBps)
+        assertEquals(true, xrayPayload.settings?.autoPayOnEntrySave)
+        assertEquals(com.example.data.model.PaymentMethod.CASH, xrayPayload.settings?.autoPayMethod)
         assertEquals(com.example.data.model.TestDepartment.XRAY, xrayPayload.tests[0].department)
+
+        val autoPayCsv = """
+            ${CsvBackupManager.HEADER_VERSION}
+            ## SECTION:SETTINGS
+            id,normalPercentBps,level2PercentBps,globalPercentBps,pathologyPercentBps,xrayPercentBps,autoPayOnEntrySave,autoPayMethod,updatedAt
+            default,5000,3000,4000,3000,3000,false,UPI,1700000000000
+            ## SECTION:DOCTORS
+            id,name,phone,clinic,defaultCommissionType,defaultCommissionValue,openingBalancePaise,isActive,createdAt,updatedAt
+            d1,Dr. Gupta,9876543210,City Clinic,NONE,0,0,true,1700000000000,1700000000000
+            ## SECTION:TESTS
+            id,name,category,defaultPricePaise,level,department,isActive,createdAt,updatedAt
+            ## SECTION:DOCTOR_TEST_RATES
+            id,doctorId,testId,commissionType,commissionValue,updatedAt
+            ## SECTION:ENTRIES
+            id,entryDate,serialNo,patientName,patientAge,patientGender,patientMobile,doctorId,doctorNameSnapshot,totalOriginalPricePaise,discountPaise,finalCollectedPaise,totalCommissionPaise,manualOverrideType,manualOverrideValue,notes,createdAt,updatedAt
+            ## SECTION:ENTRY_TESTS
+            id,entryId,testId,testNameSnapshot,categorySnapshot,levelSnapshot,departmentSnapshot,catalogPricePaise,entryPricePaise,updatedAt
+            ## SECTION:ENTRY_COMMISSIONS
+            id,entryId,entryTestId,doctorId,sourceRule,rateType,rateValue,basePricePaise,commissionPaise,updatedAt
+            ## SECTION:PAYMENTS
+            id,doctorId,paymentDate,amountPaise,method,reference,notes,isReversal,reversedPaymentId,entryId,source,createdAt,updatedAt
+            p1,d1,2026-11-25,40000,UPI,AUTO #1 Ramesh,,false,,entry-1,AUTO,1700000000000,1700000000000
+            p2,d1,2026-11-24,20000,CASH,Manual pay,,false,,,MANUAL,1700000000000,1700000000000
+            ## SECTION:LOCKED_MONTHS
+            id,monthKey,lockedAt,updatedAt
+            ## SECTION:SERIAL_COUNTERS
+            id,entryDate,highestSerial,updatedAt
+        """.trimIndent()
+        val (_, autoPayload) = CsvBackupManager.parseAndValidate(autoPayCsv)
+        assertEquals(false, autoPayload.settings?.autoPayOnEntrySave)
+        assertEquals(com.example.data.model.PaymentMethod.UPI, autoPayload.settings?.autoPayMethod)
+        assertEquals(2, autoPayload.payments.size)
+        assertEquals("entry-1", autoPayload.payments[0].entryId)
+        assertEquals(com.example.data.model.PaymentSource.AUTO, autoPayload.payments[0].source)
+        assertEquals(null, autoPayload.payments[1].entryId)
+        assertEquals(com.example.data.model.PaymentSource.MANUAL, autoPayload.payments[1].source)
 
         var rejected = false
         try {

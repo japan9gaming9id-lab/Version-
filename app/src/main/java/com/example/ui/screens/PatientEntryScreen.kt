@@ -32,6 +32,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -63,6 +64,7 @@ import com.example.R
 import com.example.data.local.entity.DoctorEntity
 import com.example.data.model.CommissionRateType
 import com.example.data.model.Gender
+import com.example.data.model.PaymentSource
 import com.example.data.model.TestDepartment
 import com.example.data.repository.EntrySaveRequest
 import com.example.data.repository.EntryTestDraft
@@ -94,10 +96,24 @@ fun PatientEntryScreen(
     val rates by viewModel.doctorTestRates.collectAsStateWithLifecycle()
     val settings by viewModel.commissionSettings.collectAsStateWithLifecycle()
     val entries by viewModel.entries.collectAsStateWithLifecycle()
+    val payments by viewModel.payments.collectAsStateWithLifecycle()
     val lockedMonths by viewModel.lockedMonths.collectAsStateWithLifecycle()
 
     val existingEntry = remember(editingEntryId, entries) {
         editingEntryId?.let { id -> entries.firstOrNull { it.entry.id == id } }
+    }
+    val existingHasActiveAutoPayment = remember(editingEntryId, payments) {
+        if (editingEntryId == null) false
+        else {
+            val reversedIds = payments.mapNotNull { it.reversedPaymentId }.toHashSet()
+            payments.any {
+                it.entryId == editingEntryId &&
+                    it.source == PaymentSource.AUTO &&
+                    !it.isReversal &&
+                    it.amountPaise > 0L &&
+                    !reversedIds.contains(it.id)
+            }
+        }
     }
 
     var initialized by remember { mutableStateOf(false) }
@@ -112,6 +128,8 @@ fun PatientEntryScreen(
     var overrideType by remember { mutableStateOf(CommissionRateType.NONE) }
     var overrideValueText by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
+    var payCommissionNow by remember { mutableStateOf(settings.autoPayOnEntrySave) }
+    var payCheckboxTouched by remember { mutableStateOf(false) }
     var isDirty by remember { mutableStateOf(false) }
 
     var showTestPicker by remember { mutableStateOf(false) }
@@ -122,6 +140,16 @@ fun PatientEntryScreen(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var serialPreview by remember { mutableStateOf(1) }
     var isDateValid by remember { mutableStateOf(true) }
+
+    LaunchedEffect(settings.autoPayOnEntrySave, editingEntryId, existingHasActiveAutoPayment) {
+        if (!payCheckboxTouched) {
+            payCommissionNow = if (editingEntryId == null) {
+                settings.autoPayOnEntrySave
+            } else {
+                settings.autoPayOnEntrySave && existingHasActiveAutoPayment
+            }
+        }
+    }
 
     val lockedMonthSet = remember(lockedMonths) {
         lockedMonths.map { it.monthKey }.toSet()
@@ -691,6 +719,58 @@ fun PatientEntryScreen(
             }
 
             item {
+                val canAutoPay = settings.autoPayOnEntrySave
+                val checked = canAutoPay && payCommissionNow
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 1.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = canAutoPay) {
+                            payCommissionNow = !payCommissionNow
+                            payCheckboxTouched = true
+                            isDirty = true
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = checked,
+                            enabled = canAutoPay,
+                            onCheckedChange = { isChecked ->
+                                payCommissionNow = isChecked
+                                payCheckboxTouched = true
+                                isDirty = true
+                            },
+                            modifier = Modifier.testTag("pay_commission_now_checkbox")
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = str(R.string.pay_commission_now),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = if (canAutoPay) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = if (canAutoPay) {
+                                    "${str(R.string.auto_pay_method)}: ${settings.autoPayMethod.name}"
+                                } else {
+                                    str(R.string.auto_pay_off_in_settings)
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
                 Button(
                     onClick = {
                         when {
@@ -713,11 +793,19 @@ fun PatientEntryScreen(
                                         discountPaise = discountPaise,
                                         manualOverrideType = overrideType,
                                         manualOverrideValue = overrideValue,
-                                        notes = notes
+                                        notes = notes,
+                                        payCommissionNow = settings.autoPayOnEntrySave && payCommissionNow,
+                                        autoPayMethod = settings.autoPayMethod
                                     ),
-                                    onSuccess = { saved ->
+                                    onSuccess = { result ->
                                         isDirty = false
-                                        viewModel.emitMessage("Saved Serial #${saved.entry.serialNo}")
+                                        if (result.autoPaidPaise > 0L) {
+                                            viewModel.emitMessage(
+                                                "Entry saved. Commission ${MoneyUtils.formatPaise(result.autoPaidPaise)} paid to ${result.details.entry.doctorNameSnapshot}"
+                                            )
+                                        } else {
+                                            viewModel.emitMessage("Saved Serial #${result.details.entry.serialNo}")
+                                        }
                                         onSaved()
                                     },
                                     onError = { err -> errorMessage = err }

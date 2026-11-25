@@ -67,6 +67,9 @@
     <string name="month_locked_banner">यह महीना लॉक है। जोड़ने, बदलने या हटाने के लिए माह लॉक से अनलॉक करें।</string>
     <string name="serial_preview">सीरियल #</string>
     <string name="previous_patients_hint">पिछले मरीज़ (भरने के लिए टैप करें)</string>
+    <string name="pay_commission_now">कमीशन अभी भुगतान करें</string>
+    <string name="auto_pay_off_in_settings">सेटिंग्स में ऑटो-भुगतान बंद है</string>
+    <string name="entry_saved_commission_paid">प्रविष्टि सहेजी गई। %2$s को %1$s कमीशन भुगतान किया गया</string>
 
     <!-- Entries -->
     <string name="entries_title">मरीज़ प्रविष्टियाँ</string>
@@ -168,6 +171,11 @@
     <string name="reversal_confirm">इस भुगतान के लिए रिवर्सल प्रविष्टि जोड़ें? लेजर इतिहास सुरक्षित रहेगा।</string>
     <string name="overpayment_error">राशि डॉक्टर के बकाया से अधिक नहीं हो सकती</string>
     <string name="no_payments_yet">अभी तक कोई भुगतान दर्ज नहीं है</string>
+    <string name="payment_source_all">सभी</string>
+    <string name="payment_source_manual">मैनुअल</string>
+    <string name="payment_source_auto">ऑटो</string>
+    <string name="badge_auto">AUTO</string>
+    <string name="badge_reversal">Reversal</string>
 
     <!-- More & Sub-screens -->
     <string name="more_title">लैब प्रबंधन</string>
@@ -224,6 +232,9 @@
     <string name="language_label">भाषा / Language</string>
     <string name="lang_english">English</string>
     <string name="lang_hindi">हिन्दी (Hindi)</string>
+    <string name="auto_pay_settings_title">ऑटो-भुगतान सेटिंग्स</string>
+    <string name="auto_pay_on_entry_save">प्रविष्टि सहेजते समय कमीशन स्वतः भुगतान</string>
+    <string name="auto_pay_method">ऑटो-भुगतान माध्यम</string>
 
     <!-- App Lock -->
     <string name="enter_pin_title">मेडिको अल्ट्रासाउंड लॉक है</string>

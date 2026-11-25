@@ -190,6 +190,12 @@ interface PaymentDao {
     @Query("SELECT * FROM payments WHERE id = :id")
     suspend fun getById(id: String): PaymentEntity?
 
+    @Query("SELECT * FROM payments WHERE entryId = :entryId ORDER BY createdAt ASC")
+    suspend fun getByEntryId(entryId: String): List<PaymentEntity>
+
+    @Query("SELECT reversedPaymentId FROM payments WHERE reversedPaymentId IS NOT NULL")
+    suspend fun getAllReversedPaymentIds(): List<String>
+
     @Query("SELECT COALESCE(SUM(amountPaise), 0) FROM payments WHERE doctorId = :doctorId")
     suspend fun getNetPaidForDoctor(doctorId: String): Long
 

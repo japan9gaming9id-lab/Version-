@@ -18,6 +18,7 @@ import com.example.data.model.CommissionRateType
 import com.example.data.model.CommissionRuleSource
 import com.example.data.model.Gender
 import com.example.data.model.PaymentMethod
+import com.example.data.model.PaymentSource
 import com.example.data.model.TestDepartment
 import com.example.data.model.TestLevel
 import com.example.data.repository.LabRepository
@@ -293,7 +294,7 @@ class CsvBackupManager(
                 else -> throw CsvValidationException("Invalid boolean '$s' for $field")
             }
 
-            val (settingsHeader, settingsRows) = rowsWithAllowedCols("SETTINGS", 5, 6, 7)
+            val (settingsHeader, settingsRows) = rowsWithAllowedCols("SETTINGS", 5, 6, 7, 9)
             val settings = settingsRows.firstOrNull()?.let { r ->
                 when (settingsHeader.size) {
                     5 -> CommissionSettingsEntity(
@@ -303,6 +304,8 @@ class CsvBackupManager(
                         globalPercentBps = parseInt(r[3], "globalPercentBps"),
                         pathologyPercentBps = 5000,
                         xrayPercentBps = 3000,
+                        autoPayOnEntrySave = true,
+                        autoPayMethod = PaymentMethod.CASH,
                         updatedAt = parseLong(r[4], "settings.updatedAt")
                     )
                     6 -> CommissionSettingsEntity(
@@ -312,7 +315,20 @@ class CsvBackupManager(
                         globalPercentBps = parseInt(r[3], "globalPercentBps"),
                         pathologyPercentBps = parseInt(r[4], "pathologyPercentBps"),
                         xrayPercentBps = 3000,
+                        autoPayOnEntrySave = true,
+                        autoPayMethod = PaymentMethod.CASH,
                         updatedAt = parseLong(r[5], "settings.updatedAt")
+                    )
+                    7 -> CommissionSettingsEntity(
+                        id = r[0].ifBlank { "default" },
+                        normalPercentBps = parseInt(r[1], "normalPercentBps"),
+                        level2PercentBps = parseInt(r[2], "level2PercentBps"),
+                        globalPercentBps = parseInt(r[3], "globalPercentBps"),
+                        pathologyPercentBps = parseInt(r[4], "pathologyPercentBps"),
+                        xrayPercentBps = parseInt(r[5], "xrayPercentBps"),
+                        autoPayOnEntrySave = true,
+                        autoPayMethod = PaymentMethod.CASH,
+                        updatedAt = parseLong(r[6], "settings.updatedAt")
                     )
                     else -> CommissionSettingsEntity(
                         id = r[0].ifBlank { "default" },
@@ -321,7 +337,9 @@ class CsvBackupManager(
                         globalPercentBps = parseInt(r[3], "globalPercentBps"),
                         pathologyPercentBps = parseInt(r[4], "pathologyPercentBps"),
                         xrayPercentBps = parseInt(r[5], "xrayPercentBps"),
-                        updatedAt = parseLong(r[6], "settings.updatedAt")
+                        autoPayOnEntrySave = parseBool(r[6], "autoPayOnEntrySave"),
+                        autoPayMethod = parseEnum<PaymentMethod>(r[7], "autoPayMethod"),
+                        updatedAt = parseLong(r[8], "settings.updatedAt")
                     )
                 }
             }
@@ -450,20 +468,41 @@ class CsvBackupManager(
                 )
             }
 
-            val payments = rowsFor("PAYMENTS", 11).map { r ->
-                PaymentEntity(
-                    id = r[0].ifBlank { throw CsvValidationException("Payment id cannot be blank") },
-                    doctorId = r[1],
-                    paymentDate = r[2],
-                    amountPaise = parseLong(r[3], "payment.amountPaise"),
-                    method = parseEnum<PaymentMethod>(r[4], "payment.method"),
-                    reference = r[5],
-                    notes = r[6],
-                    isReversal = parseBool(r[7], "payment.isReversal"),
-                    reversedPaymentId = r[8].takeIf { it.isNotBlank() },
-                    createdAt = parseLong(r[9], "payment.createdAt"),
-                    updatedAt = parseLong(r[10], "payment.updatedAt")
-                )
+            val (paymentsHeader, paymentRows) = rowsWithAllowedCols("PAYMENTS", 11, 13)
+            val payments = paymentRows.map { r ->
+                if (paymentsHeader.size == 11) {
+                    PaymentEntity(
+                        id = r[0].ifBlank { throw CsvValidationException("Payment id cannot be blank") },
+                        doctorId = r[1],
+                        paymentDate = r[2],
+                        amountPaise = parseLong(r[3], "payment.amountPaise"),
+                        method = parseEnum<PaymentMethod>(r[4], "payment.method"),
+                        reference = r[5],
+                        notes = r[6],
+                        isReversal = parseBool(r[7], "payment.isReversal"),
+                        reversedPaymentId = r[8].takeIf { it.isNotBlank() },
+                        entryId = null,
+                        source = PaymentSource.MANUAL,
+                        createdAt = parseLong(r[9], "payment.createdAt"),
+                        updatedAt = parseLong(r[10], "payment.updatedAt")
+                    )
+                } else {
+                    PaymentEntity(
+                        id = r[0].ifBlank { throw CsvValidationException("Payment id cannot be blank") },
+                        doctorId = r[1],
+                        paymentDate = r[2],
+                        amountPaise = parseLong(r[3], "payment.amountPaise"),
+                        method = parseEnum<PaymentMethod>(r[4], "payment.method"),
+                        reference = r[5],
+                        notes = r[6],
+                        isReversal = parseBool(r[7], "payment.isReversal"),
+                        reversedPaymentId = r[8].takeIf { it.isNotBlank() },
+                        entryId = r[9].takeIf { it.isNotBlank() },
+                        source = parseEnum<PaymentSource>(r[10], "payment.source"),
+                        createdAt = parseLong(r[11], "payment.createdAt"),
+                        updatedAt = parseLong(r[12], "payment.updatedAt")
+                    )
+                }
             }
 
             val lockedMonths = rowsFor("LOCKED_MONTHS", 4).map { r ->
@@ -551,7 +590,10 @@ class CsvBackupManager(
 
         writeSection(
             name = "SETTINGS",
-            header = listOf("id", "normalPercentBps", "level2PercentBps", "globalPercentBps", "pathologyPercentBps", "xrayPercentBps", "updatedAt"),
+            header = listOf(
+                "id", "normalPercentBps", "level2PercentBps", "globalPercentBps",
+                "pathologyPercentBps", "xrayPercentBps", "autoPayOnEntrySave", "autoPayMethod", "updatedAt"
+            ),
             rows = listOf(
                 listOf(
                     settings.id,
@@ -560,6 +602,8 @@ class CsvBackupManager(
                     settings.globalPercentBps.toString(),
                     settings.pathologyPercentBps.toString(),
                     settings.xrayPercentBps.toString(),
+                    settings.autoPayOnEntrySave.toString(),
+                    settings.autoPayMethod.name,
                     settings.updatedAt.toString()
                 )
             )
@@ -659,13 +703,15 @@ class CsvBackupManager(
             name = "PAYMENTS",
             header = listOf(
                 "id", "doctorId", "paymentDate", "amountPaise", "method",
-                "reference", "notes", "isReversal", "reversedPaymentId", "createdAt", "updatedAt"
+                "reference", "notes", "isReversal", "reversedPaymentId",
+                "entryId", "source", "createdAt", "updatedAt"
             ),
             rows = payments.map {
                 listOf(
                     it.id, it.doctorId, it.paymentDate, it.amountPaise.toString(), it.method.name,
                     it.reference, it.notes, it.isReversal.toString(),
-                    it.reversedPaymentId ?: "", it.createdAt.toString(), it.updatedAt.toString()
+                    it.reversedPaymentId ?: "", it.entryId ?: "", it.source.name,
+                    it.createdAt.toString(), it.updatedAt.toString()
                 )
             }
         )

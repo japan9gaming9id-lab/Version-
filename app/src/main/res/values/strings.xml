@@ -67,6 +67,9 @@
     <string name="month_locked_banner">This month is locked. Unlock it in Month Lock to add, edit, or delete.</string>
     <string name="serial_preview">Serial #</string>
     <string name="previous_patients_hint">Matching previous patients (tap to autofill)</string>
+    <string name="pay_commission_now">Pay commission now</string>
+    <string name="auto_pay_off_in_settings">Auto-pay is disabled in Settings</string>
+    <string name="entry_saved_commission_paid">Entry saved. Commission %1$s paid to %2$s</string>
 
     <!-- Entries -->
     <string name="entries_title">Patient Entries</string>
@@ -168,6 +171,11 @@
     <string name="reversal_confirm">Create an add-only reversal row for this payment? Ledger history is preserved.</string>
     <string name="overpayment_error">Amount cannot exceed doctor\'s pending balance</string>
     <string name="no_payments_yet">No payments recorded yet</string>
+    <string name="payment_source_all">All</string>
+    <string name="payment_source_manual">Manual</string>
+    <string name="payment_source_auto">Auto</string>
+    <string name="badge_auto">AUTO</string>
+    <string name="badge_reversal">Reversal</string>
 
     <!-- More & Sub-screens -->
     <string name="more_title">Lab Management</string>
@@ -224,6 +232,9 @@
     <string name="language_label">Language / भाषा</string>
     <string name="lang_english">English</string>
     <string name="lang_hindi">हिन्दी (Hindi)</string>
+    <string name="auto_pay_settings_title">Auto-Pay Settings</string>
+    <string name="auto_pay_on_entry_save">Auto-pay commission on entry save</string>
+    <string name="auto_pay_method">Auto-pay method</string>
 
     <!-- App Lock -->
     <string name="enter_pin_title">Medico Ultrasound Locked</string>

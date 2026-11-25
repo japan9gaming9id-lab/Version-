@@ -11,6 +11,7 @@ import com.example.data.model.CommissionRateType
 import com.example.data.model.CommissionRuleSource
 import com.example.data.model.Gender
 import com.example.data.model.PaymentMethod
+import com.example.data.model.PaymentSource
 import com.example.data.model.TestDepartment
 import com.example.data.model.TestLevel
 import java.util.UUID
@@ -171,7 +172,11 @@ data class EntryCommissionEntity(
             onDelete = ForeignKey.RESTRICT
         )
     ],
-    indices = [Index(value = ["doctorId"]), Index(value = ["paymentDate"])]
+    indices = [
+        Index(value = ["doctorId"]),
+        Index(value = ["paymentDate"]),
+        Index(value = ["entryId"])
+    ]
 )
 data class PaymentEntity(
     @PrimaryKey val id: String = UUID.randomUUID().toString(),
@@ -183,6 +188,8 @@ data class PaymentEntity(
     val notes: String = "",
     val isReversal: Boolean = false,
     val reversedPaymentId: String? = null,
+    val entryId: String? = null,
+    val source: PaymentSource = PaymentSource.MANUAL,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 )
@@ -229,6 +236,8 @@ data class CommissionSettingsEntity(
     val globalPercentBps: Int = 4000, // 40.00%
     val pathologyPercentBps: Int = 3000, // 30.00%
     val xrayPercentBps: Int = 3000, // 30.00%
+    val autoPayOnEntrySave: Boolean = true,
+    val autoPayMethod: PaymentMethod = PaymentMethod.CASH,
     val updatedAt: Long = System.currentTimeMillis()
 )
 

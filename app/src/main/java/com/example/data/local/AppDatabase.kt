@@ -33,6 +33,7 @@ import com.example.data.model.CommissionRateType
 import com.example.data.model.CommissionRuleSource
 import com.example.data.model.Gender
 import com.example.data.model.PaymentMethod
+import com.example.data.model.PaymentSource
 import com.example.data.model.TestDepartment
 import com.example.data.model.TestLevel
 
@@ -52,6 +53,10 @@ class RoomEnumConverters {
 
     @TypeConverter fun fromPaymentMethod(value: PaymentMethod): String = value.name
     @TypeConverter fun toPaymentMethod(value: String): PaymentMethod = PaymentMethod.valueOf(value)
+
+    @TypeConverter fun fromPaymentSource(value: PaymentSource): String = value.name
+    @TypeConverter fun toPaymentSource(value: String): PaymentSource =
+        runCatching { PaymentSource.valueOf(value) }.getOrDefault(PaymentSource.MANUAL)
 
     @TypeConverter fun fromRuleSource(value: CommissionRuleSource): String = value.name
     @TypeConverter fun toRuleSource(value: String): CommissionRuleSource = CommissionRuleSource.valueOf(value)
@@ -74,7 +79,7 @@ class RoomEnumConverters {
         AuditLogEntity::class,
         CommissionSettingsEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 @TypeConverters(RoomEnumConverters::class)
@@ -107,6 +112,19 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val now = System.currentTimeMillis()
+                db.execSQL("ALTER TABLE payments ADD COLUMN entryId TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE payments ADD COLUMN source TEXT NOT NULL DEFAULT 'MANUAL'")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_payments_entryId ON payments(entryId)")
+                db.execSQL("UPDATE payments SET source = 'MANUAL', updatedAt = $now")
+                db.execSQL("ALTER TABLE commission_settings ADD COLUMN autoPayOnEntrySave INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE commission_settings ADD COLUMN autoPayMethod TEXT NOT NULL DEFAULT 'CASH'")
+                db.execSQL("UPDATE commission_settings SET updatedAt = $now")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -114,7 +132,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "medico_lab_commission.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

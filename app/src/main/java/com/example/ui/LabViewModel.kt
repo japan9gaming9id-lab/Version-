@@ -31,6 +31,7 @@ import com.example.data.model.PaymentMethod
 import com.example.data.repository.DoctorBalanceSummary
 import com.example.data.repository.DoctorDebugSnapshot
 import com.example.data.repository.EntrySaveRequest
+import com.example.data.repository.EntrySaveResult
 import com.example.data.repository.MonthLockedException
 import com.example.data.repository.OverpaymentException
 import com.example.domain.DateUtils
@@ -264,7 +265,8 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val initialPrefs = settingsStore.preferencesFlow.first()
             _isAppLocked.value = initialPrefs.appLockEnabled && initialPrefs.hasPinConfigured
-            repository.getSettings()
+            val roomSettings = repository.getSettings()
+            settingsStore.setAutoPaySettings(roomSettings.autoPayOnEntrySave, roomSettings.autoPayMethod)
             repository.seedStandardTestsOnFreshInstallIfEmpty(initialPrefs.standardCatalogSeeded) {
                 settingsStore.markStandardCatalogSeeded()
             }
@@ -385,18 +387,26 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateAutoPaySettings(enabled: Boolean, method: PaymentMethod) {
+        viewModelScope.launch {
+            repository.updateAutoPaySettings(enabled, method)
+            settingsStore.setAutoPaySettings(enabled, method)
+            emitMessage("Auto-pay settings updated")
+        }
+    }
+
     suspend fun previewNextSerial(entryDate: String): Int = repository.previewNextSerial(entryDate)
 
     suspend fun isMonthLocked(monthKey: String): Boolean = repository.isMonthLocked(monthKey)
 
     fun savePatientEntry(
         request: EntrySaveRequest,
-        onSuccess: (PatientEntryWithDetails) -> Unit,
+        onSuccess: (EntrySaveResult) -> Unit,
         onError: (String) -> Unit
     ) {
         viewModelScope.launch {
             try {
-                val saved = repository.savePatientEntry(request)
+                val saved = repository.savePatientEntryWithResult(request)
                 onSuccess(saved)
             } catch (e: MonthLockedException) {
                 onError("Month ${e.monthKey} is locked. Unlock it first.")
@@ -685,6 +695,11 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
                     csvManager.restoreBackup(payload, mode) { safetyCsv ->
                         AutoBackupWorker.writeSafetyBackupFile(app, safetyCsv)
                     }
+                    val restoredSettings = repository.getSettings()
+                    settingsStore.setAutoPaySettings(
+                        restoredSettings.autoPayOnEntrySave,
+                        restoredSettings.autoPayMethod
+                    )
                 }
                 emitMessage("Backup restored (${mode.name}). Safety backup saved.")
                 onDone()
