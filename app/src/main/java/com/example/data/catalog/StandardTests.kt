@@ -3,6 +3,7 @@ package com.example.data.catalog
 import com.example.data.local.entity.TestCatalogEntity
 import com.example.data.model.TestDepartment
 import com.example.data.model.TestLevel
+import java.util.Locale
 import java.util.UUID
 
 data class StandardTestSpec(
@@ -107,10 +108,19 @@ object StandardTests {
 
     val allSpecs: List<StandardTestSpec> = pathologyTests + xrayTests + usgTests
 
+    fun testKey(department: TestDepartment, name: String): String {
+        return "${department.name}|${name.trim().lowercase(Locale.ROOT)}"
+    }
+
+    fun deterministicId(department: TestDepartment, name: String): String {
+        val raw = "test|${department.name}|${name.trim().lowercase(Locale.ROOT)}"
+        return UUID.nameUUIDFromBytes(raw.toByteArray(Charsets.UTF_8)).toString()
+    }
+
     fun buildCatalogEntities(now: Long = System.currentTimeMillis()): List<TestCatalogEntity> {
         return allSpecs.map { spec ->
             TestCatalogEntity(
-                id = UUID.randomUUID().toString(),
+                id = deterministicId(spec.department, spec.name),
                 name = spec.name,
                 category = spec.category,
                 defaultPricePaise = spec.pricePaise,

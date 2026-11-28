@@ -50,8 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
-import com.example.backup.BackupPreviewCounts
-import com.example.backup.ParsedBackupPayload
+import com.example.backup.RestoreMergePreview
 import com.example.backup.RestoreMode
 import com.example.ui.LabViewModel
 import com.example.ui.components.shareFileViaProvider
@@ -72,7 +71,7 @@ fun BackupRestoreScreen(
     val isParsingCsv by viewModel.isParsingCsv.collectAsStateWithLifecycle()
     val isBackupRunning by viewModel.isBackupRunning.collectAsStateWithLifecycle()
 
-    var pendingRestorePreview by remember { mutableStateOf<Pair<BackupPreviewCounts, ParsedBackupPayload>?>(null) }
+    var pendingRestorePreview by remember { mutableStateOf<RestoreMergePreview?>(null) }
     var restoreError by remember { mutableStateOf<String?>(null) }
 
     val exportLauncher = rememberLauncherForActivityResult(
@@ -93,9 +92,9 @@ fun BackupRestoreScreen(
         uri?.let {
             viewModel.inspectCsvUri(
                 uri = it,
-                onParsed = { counts, payload ->
+                onParsed = { preview ->
                     restoreError = null
-                    pendingRestorePreview = counts to payload
+                    pendingRestorePreview = preview
                 },
                 onError = { err -> restoreError = err }
             )
@@ -306,7 +305,9 @@ fun BackupRestoreScreen(
         }
     }
 
-    pendingRestorePreview?.let { (counts, payload) ->
+    pendingRestorePreview?.let { preview ->
+        val counts = preview.counts
+        val payload = preview.payload
         AlertDialog(
             onDismissRequest = { pendingRestorePreview = null },
             title = { Text("Backup Preview") },
@@ -314,8 +315,8 @@ fun BackupRestoreScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("Validated CSV backup contents:", fontWeight = FontWeight.SemiBold)
                     Spacer(modifier = Modifier.height(4.dp))
-                    Text("• Doctors: ${counts.doctorsCount}")
-                    Text("• Tests: ${counts.testsCount}")
+                    Text("• Doctors: ${preview.doctorsNew} new, ${preview.doctorsSkipped} skipped (already exist)")
+                    Text("• Tests: ${preview.testsNew} new, ${preview.testsSkipped} skipped (already exist)")
                     Text("• Special Rates: ${counts.ratesCount}")
                     Text("• Patient Entries: ${counts.entriesCount}")
                     Text("• Payments: ${counts.paymentsCount}")

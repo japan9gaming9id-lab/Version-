@@ -71,6 +71,14 @@ class StandardDoctorsTest {
         assertEquals(0, secondRun.addedCount)
         assertEquals(128, secondRun.skippedCount)
         assertTrue(secondRun.insertedDoctors.isEmpty())
+
+        // Deterministic IDs are stable across runs and whitespace/casing variations
+        val freshAgain = StandardDoctors.prepareMergeInsert(existingDoctors = emptyList(), now = 1700000009000L)
+        assertEquals(firstRun.insertedDoctors.map { it.id }, freshAgain.insertedDoctors.map { it.id })
+        assertEquals(
+            StandardDoctors.deterministicId("P.K Sarkar", "Bawna"),
+            StandardDoctors.deterministicId("  p.k sarkar ", " bawna ")
+        )
     }
 
     @Test

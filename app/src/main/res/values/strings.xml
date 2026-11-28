@@ -195,6 +195,8 @@
     <string name="audit_log_sub">Entry snapshots, locks &amp; rate changes</string>
     <string name="settings_title">Settings</string>
     <string name="settings_sub">Default %, theme &amp; live language</string>
+    <string name="remove_duplicates_title">Remove Duplicates</string>
+    <string name="remove_duplicates_sub">Merge duplicate doctors &amp; tests safely</string>
     <string name="doctor_debug_title">Doctor Debug</string>
     <string name="doctor_debug_sub">Inspect raw Room doctors count &amp; rows</string>
 

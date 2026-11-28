@@ -13,9 +13,9 @@ import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.MedicoApp
-import com.example.backup.BackupPreviewCounts
 import com.example.backup.CsvBackupManager
 import com.example.backup.ParsedBackupPayload
+import com.example.backup.RestoreMergePreview
 import com.example.backup.RestoreMode
 import com.example.data.datastore.AppPreferences
 import com.example.data.local.entity.AuditLogEntity
@@ -30,6 +30,8 @@ import com.example.data.model.CommissionRateType
 import com.example.data.model.PaymentMethod
 import com.example.data.repository.DoctorBalanceSummary
 import com.example.data.repository.DoctorDebugSnapshot
+import com.example.data.repository.DuplicateCleanupResult
+import com.example.data.repository.DuplicateScanPreview
 import com.example.data.repository.EntrySaveRequest
 import com.example.data.repository.EntrySaveResult
 import com.example.data.repository.MonthLockedException
@@ -145,6 +147,12 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isLoadingStandardDoctors = MutableStateFlow(false)
     val isLoadingStandardDoctors: StateFlow<Boolean> = _isLoadingStandardDoctors.asStateFlow()
+
+    private val _duplicateScanPreview = MutableStateFlow<DuplicateScanPreview?>(null)
+    val duplicateScanPreview: StateFlow<DuplicateScanPreview?> = _duplicateScanPreview.asStateFlow()
+
+    private val _isCleaningDuplicates = MutableStateFlow(false)
+    val isCleaningDuplicates: StateFlow<Boolean> = _isCleaningDuplicates.asStateFlow()
 
     @Volatile
     private var ignoreNextLock: Boolean = false
@@ -660,7 +668,7 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
 
     fun inspectCsvUri(
         uri: Uri,
-        onParsed: (BackupPreviewCounts, ParsedBackupPayload) -> Unit,
+        onParsed: (RestoreMergePreview) -> Unit,
         onError: (String) -> Unit
     ) {
         viewModelScope.launch {
@@ -673,7 +681,10 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
                 val (counts, payload) = withContext(Dispatchers.Default) {
                     csvManager.parseAndValidate(text)
                 }
-                onParsed(counts, payload)
+                val preview = withContext(Dispatchers.IO) {
+                    csvManager.computeRestoreMergePreview(counts, payload)
+                }
+                onParsed(preview)
             } catch (e: Exception) {
                 onError(e.message ?: "Invalid backup CSV")
             } finally {
@@ -695,6 +706,8 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
                     csvManager.restoreBackup(payload, mode) { safetyCsv ->
                         AutoBackupWorker.writeSafetyBackupFile(app, safetyCsv)
                     }
+                    settingsStore.markStandardCatalogSeeded()
+                    settingsStore.markStandardDoctorsSeeded()
                     val restoredSettings = repository.getSettings()
                     settingsStore.setAutoPaySettings(
                         restoredSettings.autoPayOnEntrySave,
@@ -707,6 +720,40 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
                 onError("Restore failed (rolled back safely): ${e.message}")
             } finally {
                 _isBackupRunning.value = false
+            }
+        }
+    }
+
+    fun scanDuplicates() {
+        viewModelScope.launch {
+            try {
+                _duplicateScanPreview.value = repository.scanDuplicates()
+            } catch (e: Exception) {
+                emitMessage("Duplicate scan error: ${e.message ?: e::class.java.simpleName}")
+            }
+        }
+    }
+
+    fun removeDuplicates(
+        onDone: (DuplicateCleanupResult) -> Unit = {},
+        onError: (String) -> Unit = { emitMessage(it) }
+    ) {
+        if (_isCleaningDuplicates.value) return
+        viewModelScope.launch {
+            _isCleaningDuplicates.value = true
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val safetyCsv = csvManager.exportToCsv()
+                    AutoBackupWorker.writeSafetyBackupFile(app, safetyCsv)
+                    repository.mergeAndRemoveDuplicates()
+                }
+                _duplicateScanPreview.value = repository.scanDuplicates()
+                emitMessage("${result.mergedDoctorsCount} doctors, ${result.mergedTestsCount} tests merged")
+                onDone(result)
+            } catch (e: Exception) {
+                onError("Remove duplicates failed: ${e.message ?: e::class.java.simpleName}")
+            } finally {
+                _isCleaningDuplicates.value = false
             }
         }
     }

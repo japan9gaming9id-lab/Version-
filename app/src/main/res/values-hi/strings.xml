@@ -195,6 +195,8 @@
     <string name="audit_log_sub">हटाई गई प्रविष्टियाँ, लॉक और दर बदलाव</string>
     <string name="settings_title">सेटिंग्स</string>
     <string name="settings_sub">डिफ़ॉल्ट %, थीम और लाइव भाषा</string>
+    <string name="remove_duplicates_title">डुप्लीकेट हटाएँ</string>
+    <string name="remove_duplicates_sub">डुप्लीकेट डॉक्टर और जांचें सुरक्षित मर्ज करें</string>
     <string name="doctor_debug_title">डॉक्टर डीबग (Doctor Debug)</string>
     <string name="doctor_debug_sub">Room डेटाबेस में डॉक्टर गिनती और पंक्तियाँ देखें</string>
 

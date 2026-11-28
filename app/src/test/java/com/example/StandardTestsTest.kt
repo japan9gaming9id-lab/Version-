@@ -45,10 +45,16 @@ class StandardTestsTest {
     }
 
     @Test
-    fun `buildCatalogEntities creates 78 active tests with unique ids`() {
+    fun `buildCatalogEntities creates 78 active tests with deterministic unique ids`() {
         val entities = StandardTests.buildCatalogEntities(now = 1700000000000L)
+        val entitiesSecondRun = StandardTests.buildCatalogEntities(now = 1700000009000L)
         assertEquals(78, entities.size)
         assertEquals(78, entities.map { it.id }.toSet().size)
+        assertEquals(entities.map { it.id }, entitiesSecondRun.map { it.id })
+        assertEquals(
+            StandardTests.deterministicId(TestDepartment.PATHOLOGY, "CBC"),
+            StandardTests.deterministicId(TestDepartment.PATHOLOGY, "  cbc ")
+        )
         assertEquals(78, entities.map { "${it.department}_${it.name}" }.toSet().size)
         assertTrue(entities.all { it.isActive })
     }

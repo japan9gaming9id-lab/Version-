@@ -68,6 +68,7 @@ import com.example.ui.screens.MoreMenuScreen
 import com.example.ui.screens.MoreRoutes
 import com.example.ui.screens.PatientEntryScreen
 import com.example.ui.screens.PaymentsScreen
+import com.example.ui.screens.RemoveDuplicatesScreen
 import com.example.ui.screens.ReportsScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SpecialRatesScreen
@@ -331,6 +332,9 @@ fun MedicoRootApp(viewModel: LabViewModel) {
                                     }
                                     composable(MoreRoutes.SETTINGS) {
                                         SettingsScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                                    }
+                                    composable(MoreRoutes.REMOVE_DUPLICATES) {
+                                        RemoveDuplicatesScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
                                     }
                                     composable(MoreRoutes.DOCTOR_DEBUG) {
                                         DoctorDebugScreen(viewModel = viewModel, onBack = { navController.popBackStack() })

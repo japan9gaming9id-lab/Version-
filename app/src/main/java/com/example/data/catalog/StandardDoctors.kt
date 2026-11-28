@@ -2,6 +2,7 @@ package com.example.data.catalog
 
 import com.example.data.local.entity.DoctorEntity
 import com.example.data.model.CommissionRateType
+import java.util.Locale
 import java.util.UUID
 
 data class BulkDoctorLoadResult(
@@ -147,13 +148,19 @@ object StandardDoctors {
     )
 
     fun doctorKey(name: String, address: String): String {
-        return "${name.trim().lowercase()}|${address.trim().lowercase()}"
+        return "${name.trim().lowercase(Locale.ROOT)}|${address.trim().lowercase(Locale.ROOT)}"
+    }
+
+    fun deterministicId(name: String, address: String): String {
+        val raw = "doctor|${name.trim().lowercase(Locale.ROOT)}|${address.trim().lowercase(Locale.ROOT)}"
+        return UUID.nameUUIDFromBytes(raw.toByteArray(Charsets.UTF_8)).toString()
     }
 
     fun prepareMergeInsert(
         existingDoctors: List<DoctorEntity>,
         now: Long = System.currentTimeMillis()
     ): BulkDoctorLoadResult {
+        val seenIds = existingDoctors.mapTo(HashSet()) { it.id }
         val seenKeys = existingDoctors
             .mapTo(HashSet()) { doctorKey(it.name, it.clinic) }
 
@@ -164,10 +171,13 @@ object StandardDoctors {
             val trimmedName = rawName.trim()
             val trimmedAddress = rawAddress.trim()
             val key = doctorKey(trimmedName, trimmedAddress)
-            if (seenKeys.add(key)) {
+            val detId = deterministicId(trimmedName, trimmedAddress)
+            if (!seenIds.contains(detId) && !seenKeys.contains(key)) {
+                seenIds.add(detId)
+                seenKeys.add(key)
                 toInsert.add(
                     DoctorEntity(
-                        id = UUID.randomUUID().toString(),
+                        id = detId,
                         name = trimmedName,
                         phone = "",
                         clinic = trimmedAddress,

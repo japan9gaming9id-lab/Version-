@@ -1,6 +1,8 @@
 package com.example.backup
 
 import androidx.room.withTransaction
+import com.example.data.catalog.StandardDoctors
+import com.example.data.catalog.StandardTests
 import com.example.data.local.AppDatabase
 import com.example.data.local.entity.AuditLogEntity
 import com.example.data.local.entity.CommissionSettingsEntity
@@ -24,6 +26,7 @@ import com.example.data.model.TestLevel
 import com.example.data.repository.LabRepository
 import com.example.domain.DoctorCommissionReport
 import com.example.domain.MoneyUtils
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 
 class CsvValidationException(message: String) : IllegalArgumentException(message)
@@ -55,6 +58,15 @@ data class BackupPreviewCounts(
     val paymentsCount: Int,
     val lockedMonthsCount: Int,
     val auditLogsCount: Int
+)
+
+data class RestoreMergePreview(
+    val counts: BackupPreviewCounts,
+    val payload: ParsedBackupPayload,
+    val doctorsNew: Int,
+    val doctorsSkipped: Int,
+    val testsNew: Int,
+    val testsSkipped: Int
 )
 
 class CsvBackupManager(
@@ -566,18 +578,142 @@ class CsvBackupManager(
         }
     }
 
+    suspend fun computeRestoreMergePreview(
+        counts: BackupPreviewCounts,
+        payload: ParsedBackupPayload
+    ): RestoreMergePreview {
+        val existingDoctors = db.doctorDao().getAll()
+        val existingTests = db.testCatalogDao().getAll()
+
+        val seenDocIds = existingDoctors.mapTo(HashSet()) { it.id }
+        val seenDocKeys = existingDoctors.mapTo(HashSet()) {
+            StandardDoctors.doctorKey(it.name, it.clinic)
+        }
+        var doctorsNew = 0
+        var doctorsSkipped = 0
+        payload.doctors.forEach { doc ->
+            val key = StandardDoctors.doctorKey(doc.name, doc.clinic)
+            if (!seenDocIds.contains(doc.id) && !seenDocKeys.contains(key)) {
+                seenDocIds.add(doc.id)
+                seenDocKeys.add(key)
+                doctorsNew++
+            } else {
+                doctorsSkipped++
+            }
+        }
+
+        val seenTestIds = existingTests.mapTo(HashSet()) { it.id }
+        val seenTestKeys = existingTests.mapTo(HashSet()) {
+            StandardTests.testKey(it.department, it.name)
+        }
+        var testsNew = 0
+        var testsSkipped = 0
+        payload.tests.forEach { test ->
+            val key = StandardTests.testKey(test.department, test.name)
+            if (!seenTestIds.contains(test.id) && !seenTestKeys.contains(key)) {
+                seenTestIds.add(test.id)
+                seenTestKeys.add(key)
+                testsNew++
+            } else {
+                testsSkipped++
+            }
+        }
+
+        return RestoreMergePreview(
+            counts = counts,
+            payload = payload,
+            doctorsNew = doctorsNew,
+            doctorsSkipped = doctorsSkipped,
+            testsNew = testsNew,
+            testsSkipped = testsSkipped
+        )
+    }
+
     suspend fun exportToCsv(): String {
         val settings = repository.getSettings()
-        val doctors = db.doctorDao().getAll()
-        val tests = db.testCatalogDao().getAll()
-        val rates = db.doctorTestRateDao().getAll()
-        val entries = db.patientEntryDao().getAllEntries()
-        val entryTests = db.patientEntryDao().getAllEntryTests()
-        val entryCommissions = db.patientEntryDao().getAllEntryCommissions()
-        val payments = db.paymentDao().getAll()
+        val rawDoctors = db.doctorDao().getAll()
+        val rawTests = db.testCatalogDao().getAll()
+        val rawRates = db.doctorTestRateDao().getAll()
+        val rawEntries = db.patientEntryDao().getAllEntries()
+        val rawEntryTests = db.patientEntryDao().getAllEntryTests()
+        val rawEntryCommissions = db.patientEntryDao().getAllEntryCommissions()
+        val rawPayments = db.paymentDao().getAll()
         val lockedMonths = db.lockedMonthDao().getAll()
         val serialCounters = db.serialCounterDao().getAll()
         val auditLogs = db.auditLogDao().getAll()
+
+        val entryCountByDoc = rawEntries.mapNotNull { it.doctorId }.groupingBy { it }.eachCount()
+        val paymentCountByDoc = rawPayments.groupingBy { it.doctorId }.eachCount()
+        val rateCountByDoc = rawRates.groupingBy { it.doctorId }.eachCount()
+
+        val docIdMap = HashMap<String, String>(rawDoctors.size)
+        val doctors = rawDoctors
+            .groupBy { StandardDoctors.doctorKey(it.name, it.clinic) }
+            .values
+            .map { group ->
+                val refCount: (DoctorEntity) -> Int = { d ->
+                    (entryCountByDoc[d.id] ?: 0) + (paymentCountByDoc[d.id] ?: 0) + (rateCountByDoc[d.id] ?: 0)
+                }
+                val sorted = group.sortedWith(
+                    compareByDescending<DoctorEntity> { refCount(it) > 0 }
+                        .thenByDescending { refCount(it) }
+                        .thenBy { it.createdAt }
+                        .thenBy { it.id }
+                )
+                val kept = sorted.first()
+                sorted.forEach { d -> docIdMap[d.id] = kept.id }
+                val totalOpening = group.sumOf { it.openingBalancePaise }
+                if (totalOpening != kept.openingBalancePaise) {
+                    kept.copy(openingBalancePaise = totalOpening)
+                } else {
+                    kept
+                }
+            }
+
+        val entryTestCountByTest = rawEntryTests.mapNotNull { it.testId }.groupingBy { it }.eachCount()
+        val rateCountByTest = rawRates.groupingBy { it.testId }.eachCount()
+        val testIdMap = HashMap<String, String>(rawTests.size)
+        val tests = rawTests
+            .groupBy { StandardTests.testKey(it.department, it.name) }
+            .values
+            .map { group ->
+                val refCount: (TestCatalogEntity) -> Int = { t ->
+                    (entryTestCountByTest[t.id] ?: 0) + (rateCountByTest[t.id] ?: 0)
+                }
+                val sorted = group.sortedWith(
+                    compareByDescending<TestCatalogEntity> { refCount(it) > 0 }
+                        .thenByDescending { refCount(it) }
+                        .thenBy { it.createdAt }
+                        .thenBy { it.id }
+                )
+                val kept = sorted.first()
+                sorted.forEach { t -> testIdMap[t.id] = kept.id }
+                kept
+            }
+
+        val seenRatePairs = HashSet<String>()
+        val rates = rawRates
+            .map { r ->
+                r.copy(
+                    doctorId = docIdMap[r.doctorId] ?: r.doctorId,
+                    testId = testIdMap[r.testId] ?: r.testId
+                )
+            }
+            .sortedByDescending { it.updatedAt }
+            .filter { seenRatePairs.add("${it.doctorId}|${it.testId}") }
+
+        val entries = rawEntries.map { e ->
+            e.copy(doctorId = e.doctorId?.let { id -> docIdMap[id] ?: id })
+        }
+        val entryTests = rawEntryTests.map { et ->
+            et.copy(testId = et.testId?.let { id -> testIdMap[id] ?: id })
+        }
+        val entryCommissions = rawEntryCommissions.map { ec ->
+            ec.copy(doctorId = ec.doctorId?.let { id -> docIdMap[id] ?: id })
+        }
+        val payments = rawPayments.map { p ->
+            p.copy(doctorId = docIdMap[p.doctorId] ?: p.doctorId)
+        }
 
         val sb = StringBuilder()
         sb.appendLine(HEADER_VERSION)
@@ -754,132 +890,324 @@ class CsvBackupManager(
         mode: RestoreMode,
         writeSafetyBackup: suspend (String) -> Unit
     ) {
-        val currentCsv = exportToCsv()
-        writeSafetyBackup(currentCsv)
+        repository.beginRestore()
+        var succeeded = false
+        try {
+            repository.restoreAndSeedMutex.withLock {
+                val currentCsv = exportToCsv()
+                writeSafetyBackup(currentCsv)
 
-        db.withTransaction {
-            when (mode) {
-                RestoreMode.REPLACE_ALL -> {
-                    db.patientEntryDao().deleteAllEntryCommissions()
-                    db.patientEntryDao().deleteAllEntryTests()
-                    db.patientEntryDao().deleteAllEntries()
-                    db.paymentDao().deleteAll()
-                    db.doctorTestRateDao().deleteAll()
-                    db.testCatalogDao().deleteAll()
-                    db.doctorDao().deleteAll()
-                    db.lockedMonthDao().deleteAll()
-                    db.serialCounterDao().deleteAll()
-                    db.auditLogDao().deleteAll()
-                    db.commissionSettingsDao().deleteAll()
+                db.withTransaction {
+                    when (mode) {
+                        RestoreMode.REPLACE_ALL -> {
+                            db.patientEntryDao().deleteAllEntryCommissions()
+                            db.patientEntryDao().deleteAllEntryTests()
+                            db.patientEntryDao().deleteAllEntries()
+                            db.paymentDao().deleteAll()
+                            db.doctorTestRateDao().deleteAll()
+                            db.testCatalogDao().deleteAll()
+                            db.doctorDao().deleteAll()
+                            db.lockedMonthDao().deleteAll()
+                            db.serialCounterDao().deleteAll()
+                            db.auditLogDao().deleteAll()
+                            db.commissionSettingsDao().deleteAll()
 
-                    payload.settings?.let { db.commissionSettingsDao().upsert(it) }
-                    if (payload.doctors.isNotEmpty()) db.doctorDao().upsertAll(payload.doctors)
-                    if (payload.tests.isNotEmpty()) db.testCatalogDao().upsertAll(payload.tests)
-                    if (payload.doctorTestRates.isNotEmpty()) db.doctorTestRateDao().upsertAll(payload.doctorTestRates)
-                    if (payload.entries.isNotEmpty()) db.patientEntryDao().insertEntries(payload.entries)
-                    if (payload.entryTests.isNotEmpty()) db.patientEntryDao().insertEntryTests(payload.entryTests)
-                    if (payload.entryCommissions.isNotEmpty()) db.patientEntryDao().insertEntryCommissions(payload.entryCommissions)
-                    if (payload.payments.isNotEmpty()) db.paymentDao().upsertAll(payload.payments)
-                    if (payload.lockedMonths.isNotEmpty()) db.lockedMonthDao().insertAll(payload.lockedMonths)
-                    if (payload.serialCounters.isNotEmpty()) db.serialCounterDao().upsertAll(payload.serialCounters)
-                    if (payload.auditLogs.isNotEmpty()) db.auditLogDao().insertAll(payload.auditLogs)
-                }
+                            payload.settings?.let { db.commissionSettingsDao().upsert(it) }
 
-                RestoreMode.MERGE_SKIP_DUPLICATES -> {
-                    val existingDoctorIds = db.doctorDao().getAll().map { it.id }.toHashSet()
-                    val existingTestIds = db.testCatalogDao().getAll().map { it.id }.toHashSet()
-                    val existingRateKeys = db.doctorTestRateDao().getAll().map { "${it.doctorId}|${it.testId}" }.toHashSet()
-                    val existingRateIds = db.doctorTestRateDao().getAll().map { it.id }.toHashSet()
-                    val existingEntries = db.patientEntryDao().getAllEntries()
-                    val existingEntryIds = existingEntries.map { it.id }.toHashSet()
-                    val existingEntryTestsIds = db.patientEntryDao().getAllEntryTests().map { it.id }.toHashSet()
-                    val existingEntryCommIds = db.patientEntryDao().getAllEntryCommissions().map { it.id }.toHashSet()
-                    val existingPaymentIds = db.paymentDao().getAll().map { it.id }.toHashSet()
-                    val existingMonthKeys = db.lockedMonthDao().getAll().map { it.monthKey }.toHashSet()
-                    val existingMonthIds = db.lockedMonthDao().getAll().map { it.id }.toHashSet()
-                    val existingCounterDates = db.serialCounterDao().getAll().map { it.entryDate }.toHashSet()
-                    val existingAuditIds = db.auditLogDao().getAll().map { it.id }.toHashSet()
-
-                    if (db.commissionSettingsDao().getDefault() == null && payload.settings != null) {
-                        db.commissionSettingsDao().upsert(payload.settings)
-                    }
-
-                    val newDoctors = payload.doctors.filter { !existingDoctorIds.contains(it.id) }
-                    if (newDoctors.isNotEmpty()) db.doctorDao().upsertAll(newDoctors)
-
-                    val newTests = payload.tests.filter { !existingTestIds.contains(it.id) }
-                    if (newTests.isNotEmpty()) db.testCatalogDao().upsertAll(newTests)
-
-                    val newRates = payload.doctorTestRates.filter {
-                        !existingRateIds.contains(it.id) && !existingRateKeys.contains("${it.doctorId}|${it.testId}")
-                    }
-                    if (newRates.isNotEmpty()) db.doctorTestRateDao().upsertAll(newRates)
-
-                    val usedSerialsByDate = existingEntries
-                        .groupBy { it.entryDate }
-                        .mapValues { (_, list) -> list.map { it.serialNo }.toMutableSet() }
-                        .toMutableMap()
-
-                    val newEntries = mutableListOf<PatientEntryEntity>()
-                    val acceptedEntryIds = HashSet<String>()
-                    payload.entries.forEach { entry ->
-                        if (!existingEntryIds.contains(entry.id)) {
-                            val usedForDate = usedSerialsByDate.getOrPut(entry.entryDate) { mutableSetOf() }
-                            val resolvedSerial = if (entry.serialNo > 0 && !usedForDate.contains(entry.serialNo)) {
-                                entry.serialNo
-                            } else {
-                                com.example.domain.SerialManager.nextAvailableSerial(usedForDate)
+                            // Deduplicate doctors by id OR natural key (name + clinic) and build docIdMap
+                            val docIdMap = HashMap<String, String>(payload.doctors.size)
+                            val keptDoctors = mutableListOf<DoctorEntity>()
+                            val docIdxById = HashMap<String, Int>()
+                            val docIdxByKey = HashMap<String, Int>()
+                            payload.doctors.forEach { doc ->
+                                val key = StandardDoctors.doctorKey(doc.name, doc.clinic)
+                                val existingIdx = docIdxById[doc.id] ?: docIdxByKey[key]
+                                if (existingIdx != null) {
+                                    val kept = keptDoctors[existingIdx]
+                                    docIdMap[doc.id] = kept.id
+                                    if (doc.id != kept.id && doc.openingBalancePaise != 0L) {
+                                        keptDoctors[existingIdx] = kept.copy(
+                                            openingBalancePaise = kept.openingBalancePaise + doc.openingBalancePaise
+                                        )
+                                    }
+                                } else {
+                                    val idx = keptDoctors.size
+                                    keptDoctors.add(doc)
+                                    docIdxById[doc.id] = idx
+                                    docIdxByKey[key] = idx
+                                    docIdMap[doc.id] = doc.id
+                                }
                             }
-                            usedForDate.add(resolvedSerial)
-                            newEntries.add(entry.copy(serialNo = resolvedSerial))
-                            acceptedEntryIds.add(entry.id)
+                            if (keptDoctors.isNotEmpty()) db.doctorDao().upsertAll(keptDoctors)
+                            val keptDoctorIdSet = keptDoctors.mapTo(HashSet()) { it.id }
+
+                            // Deduplicate tests by id OR natural key (department + name) and build testIdMap
+                            val testIdMap = HashMap<String, String>(payload.tests.size)
+                            val keptTests = mutableListOf<TestCatalogEntity>()
+                            val testIdSeen = HashSet<String>()
+                            val testIdByKey = HashMap<String, String>()
+                            payload.tests.forEach { test ->
+                                val key = StandardTests.testKey(test.department, test.name)
+                                val existingId = if (testIdSeen.contains(test.id)) test.id else testIdByKey[key]
+                                if (existingId != null) {
+                                    testIdMap[test.id] = existingId
+                                } else {
+                                    keptTests.add(test)
+                                    testIdSeen.add(test.id)
+                                    testIdByKey[key] = test.id
+                                    testIdMap[test.id] = test.id
+                                }
+                            }
+                            if (keptTests.isNotEmpty()) db.testCatalogDao().upsertAll(keptTests)
+                            val keptTestIdSet = keptTests.mapTo(HashSet()) { it.id }
+
+                            // Deduplicate and repoint doctor_test_rates
+                            val seenRateIds = HashSet<String>()
+                            val seenRatePairs = HashSet<String>()
+                            val keptRates = payload.doctorTestRates.mapNotNull { r ->
+                                val targetDocId = docIdMap[r.doctorId] ?: r.doctorId
+                                val targetTestId = testIdMap[r.testId] ?: r.testId
+                                if (!keptDoctorIdSet.contains(targetDocId) || !keptTestIdSet.contains(targetTestId)) {
+                                    null
+                                } else if (!seenRateIds.add(r.id) || !seenRatePairs.add("$targetDocId|$targetTestId")) {
+                                    null
+                                } else {
+                                    r.copy(doctorId = targetDocId, testId = targetTestId)
+                                }
+                            }
+                            if (keptRates.isNotEmpty()) db.doctorTestRateDao().upsertAll(keptRates)
+
+                            // Deduplicate and repoint entries
+                            val seenEntryIds = HashSet<String>()
+                            val keptEntries = payload.entries.mapNotNull { entry ->
+                                if (!seenEntryIds.add(entry.id)) {
+                                    null
+                                } else {
+                                    entry.copy(doctorId = entry.doctorId?.let { docIdMap[it] ?: it })
+                                }
+                            }
+                            if (keptEntries.isNotEmpty()) db.patientEntryDao().insertEntries(keptEntries)
+
+                            // Repoint entry_tests
+                            val seenEntryTestIds = HashSet<String>()
+                            val keptEntryTests = payload.entryTests.mapNotNull { et ->
+                                if (!seenEntryIds.contains(et.entryId) || !seenEntryTestIds.add(et.id)) {
+                                    null
+                                } else {
+                                    et.copy(testId = et.testId?.let { testIdMap[it] ?: it })
+                                }
+                            }
+                            if (keptEntryTests.isNotEmpty()) db.patientEntryDao().insertEntryTests(keptEntryTests)
+
+                            // Repoint entry_commissions
+                            val seenEntryCommIds = HashSet<String>()
+                            val keptEntryComms = payload.entryCommissions.mapNotNull { ec ->
+                                if (!seenEntryIds.contains(ec.entryId) || !seenEntryCommIds.add(ec.id)) {
+                                    null
+                                } else {
+                                    ec.copy(doctorId = ec.doctorId?.let { docIdMap[it] ?: it })
+                                }
+                            }
+                            if (keptEntryComms.isNotEmpty()) db.patientEntryDao().insertEntryCommissions(keptEntryComms)
+
+                            // Deduplicate and repoint payments
+                            val seenPaymentIds = HashSet<String>()
+                            val keptPayments = payload.payments.mapNotNull { p ->
+                                val targetDocId = docIdMap[p.doctorId] ?: p.doctorId
+                                if (!keptDoctorIdSet.contains(targetDocId) || !seenPaymentIds.add(p.id)) {
+                                    null
+                                } else {
+                                    p.copy(doctorId = targetDocId)
+                                }
+                            }
+                            if (keptPayments.isNotEmpty()) db.paymentDao().upsertAll(keptPayments)
+
+                            val seenMonthIds = HashSet<String>()
+                            val seenMonthKeys = HashSet<String>()
+                            val keptMonths = payload.lockedMonths.filter {
+                                seenMonthIds.add(it.id) && seenMonthKeys.add(it.monthKey)
+                            }
+                            if (keptMonths.isNotEmpty()) db.lockedMonthDao().insertAll(keptMonths)
+
+                            val seenCounterDates = HashSet<String>()
+                            val keptCounters = payload.serialCounters.filter { seenCounterDates.add(it.entryDate) }
+                            if (keptCounters.isNotEmpty()) db.serialCounterDao().upsertAll(keptCounters)
+
+                            val seenAuditIds = HashSet<String>()
+                            val keptAudits = payload.auditLogs.filter { seenAuditIds.add(it.id) }
+                            if (keptAudits.isNotEmpty()) db.auditLogDao().insertAll(keptAudits)
+                        }
+
+                        RestoreMode.MERGE_SKIP_DUPLICATES -> {
+                            val existingDoctors = db.doctorDao().getAll()
+                            val existingDocById = existingDoctors.associateBy { it.id }.toMutableMap()
+                            val existingDocByKey = existingDoctors.associateBy {
+                                StandardDoctors.doctorKey(it.name, it.clinic)
+                            }.toMutableMap()
+
+                            val existingTests = db.testCatalogDao().getAll()
+                            val existingTestById = existingTests.associateBy { it.id }.toMutableMap()
+                            val existingTestByKey = existingTests.associateBy {
+                                StandardTests.testKey(it.department, it.name)
+                            }.toMutableMap()
+
+                            val existingRates = db.doctorTestRateDao().getAll()
+                            val existingRateKeys = existingRates.map { "${it.doctorId}|${it.testId}" }.toHashSet()
+                            val existingRateIds = existingRates.map { it.id }.toHashSet()
+                            val existingEntries = db.patientEntryDao().getAllEntries()
+                            val existingEntryIds = existingEntries.map { it.id }.toHashSet()
+                            val existingEntryTestsIds = db.patientEntryDao().getAllEntryTests().map { it.id }.toHashSet()
+                            val existingEntryCommIds = db.patientEntryDao().getAllEntryCommissions().map { it.id }.toHashSet()
+                            val existingPaymentIds = db.paymentDao().getAll().map { it.id }.toHashSet()
+                            val existingMonths = db.lockedMonthDao().getAll()
+                            val existingMonthKeys = existingMonths.map { it.monthKey }.toHashSet()
+                            val existingMonthIds = existingMonths.map { it.id }.toHashSet()
+                            val existingCounterDates = db.serialCounterDao().getAll().map { it.entryDate }.toHashSet()
+                            val existingAuditIds = db.auditLogDao().getAll().map { it.id }.toHashSet()
+
+                            if (db.commissionSettingsDao().getDefault() == null && payload.settings != null) {
+                                db.commissionSettingsDao().upsert(payload.settings)
+                            }
+
+                            // Match doctors by id OR (name + clinic) and map backupId -> existingOrKeptId
+                            val docIdMap = HashMap<String, String>(payload.doctors.size)
+                            val newDoctors = mutableListOf<DoctorEntity>()
+                            payload.doctors.forEach { doc ->
+                                val key = StandardDoctors.doctorKey(doc.name, doc.clinic)
+                                val match = existingDocById[doc.id] ?: existingDocByKey[key]
+                                if (match != null) {
+                                    docIdMap[doc.id] = match.id
+                                } else {
+                                    newDoctors.add(doc)
+                                    existingDocById[doc.id] = doc
+                                    existingDocByKey[key] = doc
+                                    docIdMap[doc.id] = doc.id
+                                }
+                            }
+                            if (newDoctors.isNotEmpty()) db.doctorDao().upsertAll(newDoctors)
+
+                            // Match tests by id OR (department + name) and map backupId -> existingOrKeptId
+                            val testIdMap = HashMap<String, String>(payload.tests.size)
+                            val newTests = mutableListOf<TestCatalogEntity>()
+                            payload.tests.forEach { test ->
+                                val key = StandardTests.testKey(test.department, test.name)
+                                val match = existingTestById[test.id] ?: existingTestByKey[key]
+                                if (match != null) {
+                                    testIdMap[test.id] = match.id
+                                } else {
+                                    newTests.add(test)
+                                    existingTestById[test.id] = test
+                                    existingTestByKey[key] = test
+                                    testIdMap[test.id] = test.id
+                                }
+                            }
+                            if (newTests.isNotEmpty()) db.testCatalogDao().upsertAll(newTests)
+
+                            // Repoint and deduplicate doctor_test_rates
+                            val newRates = payload.doctorTestRates.mapNotNull { rate ->
+                                val targetDocId = docIdMap[rate.doctorId] ?: rate.doctorId
+                                val targetTestId = testIdMap[rate.testId] ?: rate.testId
+                                if (!existingDocById.containsKey(targetDocId) || !existingTestById.containsKey(targetTestId)) {
+                                    null
+                                } else if (existingRateIds.contains(rate.id) || !existingRateKeys.add("$targetDocId|$targetTestId")) {
+                                    null
+                                } else {
+                                    existingRateIds.add(rate.id)
+                                    rate.copy(doctorId = targetDocId, testId = targetTestId)
+                                }
+                            }
+                            if (newRates.isNotEmpty()) db.doctorTestRateDao().upsertAll(newRates)
+
+                            val usedSerialsByDate = existingEntries
+                                .groupBy { it.entryDate }
+                                .mapValues { (_, list) -> list.map { it.serialNo }.toMutableSet() }
+                                .toMutableMap()
+
+                            val newEntries = mutableListOf<PatientEntryEntity>()
+                            val acceptedEntryIds = HashSet<String>()
+                            payload.entries.forEach { entry ->
+                                if (existingEntryIds.add(entry.id)) {
+                                    val usedForDate = usedSerialsByDate.getOrPut(entry.entryDate) { mutableSetOf() }
+                                    val resolvedSerial = if (entry.serialNo > 0 && !usedForDate.contains(entry.serialNo)) {
+                                        entry.serialNo
+                                    } else {
+                                        com.example.domain.SerialManager.nextAvailableSerial(usedForDate)
+                                    }
+                                    usedForDate.add(resolvedSerial)
+                                    newEntries.add(
+                                        entry.copy(
+                                            serialNo = resolvedSerial,
+                                            doctorId = entry.doctorId?.let { docIdMap[it] ?: it }
+                                        )
+                                    )
+                                    acceptedEntryIds.add(entry.id)
+                                }
+                            }
+                            if (newEntries.isNotEmpty()) db.patientEntryDao().insertEntries(newEntries)
+
+                            val newEntryTests = payload.entryTests.mapNotNull { et ->
+                                if (acceptedEntryIds.contains(et.entryId) && existingEntryTestsIds.add(et.id)) {
+                                    et.copy(testId = et.testId?.let { testIdMap[it] ?: it })
+                                } else {
+                                    null
+                                }
+                            }
+                            if (newEntryTests.isNotEmpty()) db.patientEntryDao().insertEntryTests(newEntryTests)
+
+                            val newEntryComms = payload.entryCommissions.mapNotNull { ec ->
+                                if (acceptedEntryIds.contains(ec.entryId) && existingEntryCommIds.add(ec.id)) {
+                                    ec.copy(doctorId = ec.doctorId?.let { docIdMap[it] ?: it })
+                                } else {
+                                    null
+                                }
+                            }
+                            if (newEntryComms.isNotEmpty()) db.patientEntryDao().insertEntryCommissions(newEntryComms)
+
+                            val newPayments = payload.payments.mapNotNull { p ->
+                                val targetDocId = docIdMap[p.doctorId] ?: p.doctorId
+                                if (existingDocById.containsKey(targetDocId) && existingPaymentIds.add(p.id)) {
+                                    p.copy(doctorId = targetDocId)
+                                } else {
+                                    null
+                                }
+                            }
+                            if (newPayments.isNotEmpty()) db.paymentDao().upsertAll(newPayments)
+
+                            val newMonths = payload.lockedMonths.filter {
+                                existingMonthIds.add(it.id) && existingMonthKeys.add(it.monthKey)
+                            }
+                            if (newMonths.isNotEmpty()) db.lockedMonthDao().insertAll(newMonths)
+
+                            val newCounters = payload.serialCounters.filter { existingCounterDates.add(it.entryDate) }
+                            if (newCounters.isNotEmpty()) db.serialCounterDao().upsertAll(newCounters)
+
+                            val newAudits = payload.auditLogs.filter { existingAuditIds.add(it.id) }
+                            if (newAudits.isNotEmpty()) db.auditLogDao().insertAll(newAudits)
                         }
                     }
-                    if (newEntries.isNotEmpty()) db.patientEntryDao().insertEntries(newEntries)
 
-                    val newEntryTests = payload.entryTests.filter {
-                        acceptedEntryIds.contains(it.entryId) && !existingEntryTestsIds.contains(it.id)
-                    }
-                    if (newEntryTests.isNotEmpty()) db.patientEntryDao().insertEntryTests(newEntryTests)
+                    repository.recheckSerialsAfterRestore()
 
-                    val newEntryComms = payload.entryCommissions.filter {
-                        acceptedEntryIds.contains(it.entryId) && !existingEntryCommIds.contains(it.id)
-                    }
-                    if (newEntryComms.isNotEmpty()) db.patientEntryDao().insertEntryCommissions(newEntryComms)
-
-                    val newPayments = payload.payments.filter { !existingPaymentIds.contains(it.id) }
-                    if (newPayments.isNotEmpty()) db.paymentDao().upsertAll(newPayments)
-
-                    val newMonths = payload.lockedMonths.filter {
-                        !existingMonthIds.contains(it.id) && !existingMonthKeys.contains(it.monthKey)
-                    }
-                    if (newMonths.isNotEmpty()) db.lockedMonthDao().insertAll(newMonths)
-
-                    val newCounters = payload.serialCounters.filter { !existingCounterDates.contains(it.entryDate) }
-                    if (newCounters.isNotEmpty()) db.serialCounterDao().upsertAll(newCounters)
-
-                    val newAudits = payload.auditLogs.filter { !existingAuditIds.contains(it.id) }
-                    if (newAudits.isNotEmpty()) db.auditLogDao().insertAll(newAudits)
+                    db.auditLogDao().insert(
+                        AuditLogEntity(
+                            action = AuditAction.BACKUP_RESTORE,
+                            entityType = "BACKUP",
+                            entityId = "restore_${System.currentTimeMillis()}",
+                            summary = "Restored CSV backup (${mode.name}): ${payload.entries.size} entries, ${payload.doctors.size} doctors, ${payload.payments.size} payments",
+                            snapshotJson = JSONObject().apply {
+                                put("mode", mode.name)
+                                put("doctors", payload.doctors.size)
+                                put("tests", payload.tests.size)
+                                put("entries", payload.entries.size)
+                                put("payments", payload.payments.size)
+                            }.toString()
+                        )
+                    )
                 }
+                succeeded = true
             }
-
-            repository.recheckSerialsAfterRestore()
-
-            db.auditLogDao().insert(
-                AuditLogEntity(
-                    action = AuditAction.BACKUP_RESTORE,
-                    entityType = "BACKUP",
-                    entityId = "restore_${System.currentTimeMillis()}",
-                    summary = "Restored CSV backup (${mode.name}): ${payload.entries.size} entries, ${payload.doctors.size} doctors, ${payload.payments.size} payments",
-                    snapshotJson = JSONObject().apply {
-                        put("mode", mode.name)
-                        put("doctors", payload.doctors.size)
-                        put("tests", payload.tests.size)
-                        put("entries", payload.entries.size)
-                        put("payments", payload.payments.size)
-                    }.toString()
-                )
-            )
+        } finally {
+            repository.endRestore(succeeded)
         }
     }
 }

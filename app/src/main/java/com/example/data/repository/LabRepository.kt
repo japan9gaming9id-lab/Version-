@@ -32,6 +32,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -41,6 +43,36 @@ data class DoctorDebugSnapshot(
     val rawCount: Int,
     val activeCount: Int,
     val first15: List<DoctorEntity>
+)
+
+data class DuplicateDoctorGroup(
+    val key: String,
+    val displayName: String,
+    val clinic: String,
+    val kept: DoctorEntity,
+    val duplicates: List<DoctorEntity>
+)
+
+data class DuplicateTestGroup(
+    val key: String,
+    val displayName: String,
+    val department: TestDepartment,
+    val kept: TestCatalogEntity,
+    val duplicates: List<TestCatalogEntity>
+)
+
+data class DuplicateScanPreview(
+    val doctorGroups: List<DuplicateDoctorGroup>,
+    val testGroups: List<DuplicateTestGroup>
+) {
+    val extraDoctorCount: Int get() = doctorGroups.sumOf { it.duplicates.size }
+    val extraTestCount: Int get() = testGroups.sumOf { it.duplicates.size }
+    val hasDuplicates: Boolean get() = extraDoctorCount > 0 || extraTestCount > 0
+}
+
+data class DuplicateCleanupResult(
+    val mergedDoctorsCount: Int,
+    val mergedTestsCount: Int
 )
 
 data class DoctorBalanceSummary(
@@ -102,6 +134,27 @@ class LabRepository(private val db: AppDatabase) {
     private val serialCounterDao = db.serialCounterDao()
     private val auditDao = db.auditLogDao()
     private val settingsDao = db.commissionSettingsDao()
+
+    val restoreAndSeedMutex = Mutex()
+
+    @Volatile
+    var isRestoreInProgress: Boolean = false
+        private set
+
+    @Volatile
+    var hasCompletedRestore: Boolean = false
+        private set
+
+    fun beginRestore() {
+        isRestoreInProgress = true
+    }
+
+    fun endRestore(succeeded: Boolean) {
+        if (succeeded) {
+            hasCompletedRestore = true
+        }
+        isRestoreInProgress = false
+    }
 
     val doctorsFlow: Flow<List<DoctorEntity>> = doctorDao.observeAll()
     val activeDoctorsFlow: Flow<List<DoctorEntity>> = doctorDao.observeActive()
@@ -614,16 +667,21 @@ class LabRepository(private val db: AppDatabase) {
         alreadySeeded: Boolean,
         markSeeded: suspend () -> Unit
     ): Boolean = withContext(Dispatchers.IO) {
-        if (alreadySeeded) return@withContext false
-        val currentCount = doctorDao.getRawCount()
-        val seeded = if (currentCount == 0) {
-            loadStandardDoctors()
-            true
-        } else {
-            false
+        if (alreadySeeded || isRestoreInProgress || hasCompletedRestore) return@withContext false
+        restoreAndSeedMutex.withLock {
+            if (isRestoreInProgress || hasCompletedRestore) return@withLock false
+            val currentCount = doctorDao.getRawCount()
+            val seeded = if (currentCount == 0) {
+                loadStandardDoctors()
+                true
+            } else {
+                false
+            }
+            if (seeded) {
+                markSeeded()
+            }
+            seeded
         }
-        markSeeded()
-        seeded
     }
 
     suspend fun getDoctorDebugSnapshot(): DoctorDebugSnapshot = withContext(Dispatchers.IO) {
@@ -645,17 +703,227 @@ class LabRepository(private val db: AppDatabase) {
     suspend fun seedStandardTestsOnFreshInstallIfEmpty(
         alreadySeeded: Boolean,
         markSeeded: suspend () -> Unit
-    ): Boolean {
-        if (alreadySeeded) return false
-        val current = testDao.getAll()
-        val seeded = if (current.isEmpty()) {
-            replaceCatalogWithStandardTests()
-            true
-        } else {
-            false
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (alreadySeeded || isRestoreInProgress || hasCompletedRestore) return@withContext false
+        restoreAndSeedMutex.withLock {
+            if (isRestoreInProgress || hasCompletedRestore) return@withLock false
+            val current = testDao.getAll()
+            val seeded = if (current.isEmpty()) {
+                replaceCatalogWithStandardTests()
+                true
+            } else {
+                false
+            }
+            if (seeded) {
+                markSeeded()
+            }
+            seeded
         }
-        markSeeded()
-        return seeded
+    }
+
+    suspend fun scanDuplicates(): DuplicateScanPreview = withContext(Dispatchers.IO) {
+        db.withTransaction {
+            scanDuplicatesInternal()
+        }
+    }
+
+    suspend fun mergeAndRemoveDuplicates(): DuplicateCleanupResult = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            val preview = scanDuplicatesInternal()
+            val mergedDocs = preview.extraDoctorCount
+            val mergedTests = preview.extraTestCount
+            if (mergedDocs == 0 && mergedTests == 0) {
+                return@withTransaction DuplicateCleanupResult(0, 0)
+            }
+
+            val docMergeMap = mutableMapOf<String, String>()
+            preview.doctorGroups.forEach { g ->
+                g.duplicates.forEach { dup -> docMergeMap[dup.id] = g.kept.id }
+            }
+            val testMergeMap = mutableMapOf<String, String>()
+            preview.testGroups.forEach { g ->
+                g.duplicates.forEach { dup -> testMergeMap[dup.id] = g.kept.id }
+            }
+
+            // Deduplicate and repoint doctor_test_rates before deleting duplicate doctors/tests
+            val allRates = rateDao.getAll()
+            val ratesByTargetPair = allRates.groupBy { rate ->
+                val targetDoc = docMergeMap[rate.doctorId] ?: rate.doctorId
+                val targetTest = testMergeMap[rate.testId] ?: rate.testId
+                targetDoc to targetTest
+            }
+            ratesByTargetPair.forEach { (targetPair, groupRates) ->
+                val (targetDoc, targetTest) = targetPair
+                val needsTouch = groupRates.size > 1 || groupRates.any {
+                    it.doctorId != targetDoc || it.testId != targetTest
+                }
+                if (needsTouch) {
+                    val sorted = groupRates.sortedWith(
+                        compareByDescending<DoctorTestRateEntity> {
+                            it.doctorId == targetDoc && it.testId == targetTest
+                        }.thenByDescending { it.updatedAt }
+                    )
+                    val winner = sorted.first()
+                    sorted.drop(1).forEach { loser -> rateDao.deleteById(loser.id) }
+                    if (winner.doctorId != targetDoc || winner.testId != targetTest) {
+                        rateDao.upsert(
+                            winner.copy(
+                                doctorId = targetDoc,
+                                testId = targetTest,
+                                updatedAt = now
+                            )
+                        )
+                    }
+                }
+            }
+
+            // Repoint entries, entry_commissions, payments, and merge doctor opening balances
+            preview.doctorGroups.forEach { group ->
+                val mergedOpening = (listOf(group.kept) + group.duplicates).sumOf { it.openingBalancePaise }
+                if (mergedOpening != group.kept.openingBalancePaise) {
+                    doctorDao.upsert(
+                        group.kept.copy(
+                            openingBalancePaise = mergedOpening,
+                            updatedAt = now
+                        )
+                    )
+                }
+                group.duplicates.forEach { dup ->
+                    entryDao.repointDoctorId(dup.id, group.kept.id)
+                    entryDao.repointCommissionDoctorId(dup.id, group.kept.id)
+                    paymentDao.repointDoctorId(dup.id, group.kept.id)
+                }
+            }
+
+            // Repoint entry_tests testId without altering snapshots, prices, or commissions
+            preview.testGroups.forEach { group ->
+                group.duplicates.forEach { dup ->
+                    entryDao.repointTestId(dup.id, group.kept.id)
+                }
+            }
+
+            val dupDoctorIds = preview.doctorGroups.flatMap { g -> g.duplicates.map { it.id } }
+            dupDoctorIds.chunked(500).forEach { chunk ->
+                doctorDao.deleteByIds(chunk)
+            }
+
+            val dupTestIds = preview.testGroups.flatMap { g -> g.duplicates.map { it.id } }
+            dupTestIds.chunked(500).forEach { chunk ->
+                testDao.deleteByIds(chunk)
+            }
+
+            val snapshot = JSONObject().apply {
+                put("mergedDoctorsCount", mergedDocs)
+                put("mergedTestsCount", mergedTests)
+                put("doctorGroups", JSONArray().apply {
+                    preview.doctorGroups.forEach { g ->
+                        put(JSONObject().apply {
+                            put("name", g.displayName)
+                            put("clinic", g.clinic)
+                            put("keptId", g.kept.id)
+                            put("removedCount", g.duplicates.size)
+                        })
+                    }
+                })
+                put("testGroups", JSONArray().apply {
+                    preview.testGroups.forEach { g ->
+                        put(JSONObject().apply {
+                            put("name", g.displayName)
+                            put("department", g.department.name)
+                            put("keptId", g.kept.id)
+                            put("removedCount", g.duplicates.size)
+                        })
+                    }
+                })
+            }.toString()
+
+            auditDao.insert(
+                AuditLogEntity(
+                    action = AuditAction.DUPLICATE_CLEANUP,
+                    entityType = "DUPLICATE_CLEANUP",
+                    entityId = "cleanup_$now",
+                    summary = "Merged $mergedDocs duplicate doctors, $mergedTests duplicate tests",
+                    snapshotJson = snapshot,
+                    createdAt = now,
+                    updatedAt = now
+                )
+            )
+
+            DuplicateCleanupResult(
+                mergedDoctorsCount = mergedDocs,
+                mergedTestsCount = mergedTests
+            )
+        }
+    }
+
+    private suspend fun scanDuplicatesInternal(): DuplicateScanPreview {
+        val doctors = doctorDao.getAll()
+        val tests = testDao.getAll()
+        val entries = entryDao.getAllEntries()
+        val entryTests = entryDao.getAllEntryTests()
+        val payments = paymentDao.getAll()
+        val rates = rateDao.getAll()
+
+        val entryCountByDoc = entries.mapNotNull { it.doctorId }.groupingBy { it }.eachCount()
+        val paymentCountByDoc = payments.groupingBy { it.doctorId }.eachCount()
+        val rateCountByDoc = rates.groupingBy { it.doctorId }.eachCount()
+
+        val entryTestCountByTest = entryTests.mapNotNull { it.testId }.groupingBy { it }.eachCount()
+        val rateCountByTest = rates.groupingBy { it.testId }.eachCount()
+
+        val doctorGroups = doctors
+            .groupBy { StandardDoctors.doctorKey(it.name, it.clinic) }
+            .filterValues { it.size > 1 }
+            .map { (key, group) ->
+                val refCount: (DoctorEntity) -> Int = { d ->
+                    (entryCountByDoc[d.id] ?: 0) + (paymentCountByDoc[d.id] ?: 0) + (rateCountByDoc[d.id] ?: 0)
+                }
+                val sorted = group.sortedWith(
+                    compareByDescending<DoctorEntity> { refCount(it) > 0 }
+                        .thenByDescending { refCount(it) }
+                        .thenBy { it.createdAt }
+                        .thenBy { it.id }
+                )
+                val kept = sorted.first()
+                DuplicateDoctorGroup(
+                    key = key,
+                    displayName = kept.name,
+                    clinic = kept.clinic,
+                    kept = kept,
+                    duplicates = sorted.drop(1)
+                )
+            }
+            .sortedBy { it.displayName.lowercase() }
+
+        val testGroups = tests
+            .groupBy { StandardTests.testKey(it.department, it.name) }
+            .filterValues { it.size > 1 }
+            .map { (key, group) ->
+                val refCount: (TestCatalogEntity) -> Int = { t ->
+                    (entryTestCountByTest[t.id] ?: 0) + (rateCountByTest[t.id] ?: 0)
+                }
+                val sorted = group.sortedWith(
+                    compareByDescending<TestCatalogEntity> { refCount(it) > 0 }
+                        .thenByDescending { refCount(it) }
+                        .thenBy { it.createdAt }
+                        .thenBy { it.id }
+                )
+                val kept = sorted.first()
+                DuplicateTestGroup(
+                    key = key,
+                    displayName = kept.name,
+                    department = kept.department,
+                    kept = kept,
+                    duplicates = sorted.drop(1)
+                )
+            }
+            .sortedBy { it.displayName.lowercase() }
+
+        return DuplicateScanPreview(
+            doctorGroups = doctorGroups,
+            testGroups = testGroups
+        )
     }
 
     suspend fun saveDoctorTestRate(

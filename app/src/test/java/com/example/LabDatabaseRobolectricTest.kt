@@ -4,14 +4,26 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.backup.CsvBackupManager
+import com.example.backup.ParsedBackupPayload
 import com.example.backup.RestoreMode
+import com.example.data.catalog.StandardDoctors
+import com.example.data.catalog.StandardTests
 import com.example.data.local.AppDatabase
+import com.example.data.local.entity.CommissionSettingsEntity
 import com.example.data.local.entity.DoctorEntity
+import com.example.data.local.entity.DoctorTestRateEntity
+import com.example.data.local.entity.EntryCommissionEntity
+import com.example.data.local.entity.EntryTestEntity
+import com.example.data.local.entity.PatientEntryEntity
+import com.example.data.local.entity.PaymentEntity
 import com.example.data.local.entity.TestCatalogEntity
+import com.example.data.model.AuditAction
 import com.example.data.model.CommissionRateType
+import com.example.data.model.CommissionRuleSource
 import com.example.data.model.Gender
 import com.example.data.model.PaymentMethod
 import com.example.data.model.PaymentSource
+import com.example.data.model.TestDepartment
 import com.example.data.model.TestLevel
 import com.example.data.repository.EntrySaveRequest
 import com.example.data.repository.EntryTestDraft
@@ -582,5 +594,355 @@ class LabDatabaseRobolectricTest {
         assertEquals("Mohan", json.getString("patientName"))
         assertTrue(json.has("autoPaymentReversals"))
         assertEquals(-700_00L, json.getJSONArray("autoPaymentReversals").getJSONObject(0).getLong("amountPaise"))
+    }
+
+    @Test
+    fun `seeding twice uses deterministic ids and creates no duplicates`() = runTest {
+        var docMarkCount = 0
+        var testMarkCount = 0
+        assertTrue(repo.seedStandardDoctorsOnFreshInstallIfEmpty(alreadySeeded = false) { docMarkCount++ })
+        assertTrue(repo.seedStandardTestsOnFreshInstallIfEmpty(alreadySeeded = false) { testMarkCount++ })
+
+        val docIdsAfterFirst = db.doctorDao().getAll().map { it.id }.toSet()
+        val testIdsAfterFirst = db.testCatalogDao().getAll().map { it.id }.toSet()
+        assertEquals(128, docIdsAfterFirst.size)
+        assertEquals(78, testIdsAfterFirst.size)
+        assertEquals(1, docMarkCount)
+        assertEquals(1, testMarkCount)
+
+        // Calling seed again with alreadySeeded=false still produces 0 new rows and preserves IDs
+        assertFalse(repo.seedStandardDoctorsOnFreshInstallIfEmpty(alreadySeeded = false) { docMarkCount++ })
+        assertFalse(repo.seedStandardTestsOnFreshInstallIfEmpty(alreadySeeded = false) { testMarkCount++ })
+        assertEquals(128, db.doctorDao().getAll().size)
+        assertEquals(78, db.testCatalogDao().getAll().size)
+        assertEquals(docIdsAfterFirst, db.doctorDao().getAll().map { it.id }.toSet())
+        assertEquals(testIdsAfterFirst, db.testCatalogDao().getAll().map { it.id }.toSet())
+    }
+
+    @Test
+    fun `restore merge on seeded db skips duplicates by name+address and repoints all references`() = runTest {
+        repo.seedStandardDoctorsOnFreshInstallIfEmpty(false) {}
+        repo.seedStandardTestsOnFreshInstallIfEmpty(false) {}
+        val existingDoc = db.doctorDao().getAll().first { it.name == "P.K Sarkar" && it.clinic == "Bawna" }
+        val existingTest = db.testCatalogDao().getAll().first { it.name == "CBC" && it.department == TestDepartment.PATHOLOGY }
+
+        // Backup contains same doctors/tests with OLD random UUIDs
+        val backupDocId = "old-random-doc-uuid"
+        val backupTestId = "old-random-test-uuid"
+        val payload = ParsedBackupPayload(
+            settings = CommissionSettingsEntity(),
+            doctors = listOf(
+                DoctorEntity(
+                    id = backupDocId,
+                    name = "  p.k sarkar ",
+                    clinic = " bawna ",
+                    defaultCommissionType = CommissionRateType.PERCENT,
+                    defaultCommissionValue = 5000L
+                )
+            ),
+            tests = listOf(
+                TestCatalogEntity(
+                    id = backupTestId,
+                    name = " cbc ",
+                    category = "Pathology",
+                    defaultPricePaise = 400_00L,
+                    level = TestLevel.NORMAL,
+                    department = TestDepartment.PATHOLOGY
+                )
+            ),
+            doctorTestRates = listOf(
+                DoctorTestRateEntity(
+                    id = "rate-backup-1",
+                    doctorId = backupDocId,
+                    testId = backupTestId,
+                    commissionType = CommissionRateType.FIXED,
+                    commissionValue = 150_00L
+                )
+            ),
+            entries = listOf(
+                PatientEntryEntity(
+                    id = "entry-backup-1",
+                    entryDate = "2026-11-26",
+                    serialNo = 1,
+                    patientName = "Sunita",
+                    patientAge = 32,
+                    patientGender = Gender.FEMALE,
+                    patientMobile = "",
+                    doctorId = backupDocId,
+                    doctorNameSnapshot = "P.K Sarkar",
+                    totalOriginalPricePaise = 400_00L,
+                    discountPaise = 0L,
+                    finalCollectedPaise = 400_00L,
+                    totalCommissionPaise = 150_00L,
+                    manualOverrideType = CommissionRateType.NONE,
+                    manualOverrideValue = 0L
+                )
+            ),
+            entryTests = listOf(
+                EntryTestEntity(
+                    id = "et-backup-1",
+                    entryId = "entry-backup-1",
+                    testId = backupTestId,
+                    testNameSnapshot = "CBC",
+                    categorySnapshot = "Pathology",
+                    levelSnapshot = TestLevel.NORMAL,
+                    departmentSnapshot = TestDepartment.PATHOLOGY,
+                    catalogPricePaise = 400_00L,
+                    entryPricePaise = 400_00L
+                )
+            ),
+            entryCommissions = listOf(
+                EntryCommissionEntity(
+                    id = "ec-backup-1",
+                    entryId = "entry-backup-1",
+                    entryTestId = "et-backup-1",
+                    doctorId = backupDocId,
+                    sourceRule = CommissionRuleSource.DOCTOR_TEST_RATE,
+                    rateType = CommissionRateType.FIXED,
+                    rateValue = 150_00L,
+                    basePricePaise = 400_00L,
+                    commissionPaise = 150_00L
+                )
+            ),
+            payments = listOf(
+                PaymentEntity(
+                    id = "pay-backup-1",
+                    doctorId = backupDocId,
+                    paymentDate = "2026-11-26",
+                    amountPaise = 100_00L,
+                    method = PaymentMethod.CASH,
+                    reference = "CASH-1"
+                )
+            ),
+            lockedMonths = emptyList(),
+            serialCounters = emptyList(),
+            auditLogs = emptyList()
+        )
+
+        val preview = backupManager.computeRestoreMergePreview(
+            counts = com.example.backup.BackupPreviewCounts(1, 1, 1, 1, 1, 0, 0),
+            payload = payload
+        )
+        assertEquals(0, preview.doctorsNew)
+        assertEquals(1, preview.doctorsSkipped)
+        assertEquals(0, preview.testsNew)
+        assertEquals(1, preview.testsSkipped)
+
+        backupManager.restoreBackup(payload, RestoreMode.MERGE_SKIP_DUPLICATES) {}
+
+        // Still 128 doctors and 78 tests (no duplicates)
+        assertEquals(128, db.doctorDao().getAll().size)
+        assertEquals(78, db.testCatalogDao().getAll().size)
+
+        // All restored rows re-pointed to existing seeded IDs
+        val restoredEntry = db.patientEntryDao().getWithDetailsById("entry-backup-1")!!.entry
+        assertEquals(existingDoc.id, restoredEntry.doctorId)
+        val restoredEt = db.patientEntryDao().getAllEntryTests().first { it.id == "et-backup-1" }
+        assertEquals(existingTest.id, restoredEt.testId)
+        val restoredEc = db.patientEntryDao().getAllEntryCommissions().first { it.id == "ec-backup-1" }
+        assertEquals(existingDoc.id, restoredEc.doctorId)
+        val restoredPay = db.paymentDao().getAll().first { it.id == "pay-backup-1" }
+        assertEquals(existingDoc.id, restoredPay.doctorId)
+        val restoredRate = db.doctorTestRateDao().getAll().first { it.id == "rate-backup-1" }
+        assertEquals(existingDoc.id, restoredRate.doctorId)
+        assertEquals(existingTest.id, restoredRate.testId)
+        assertEquals(50_00L, repo.getDoctorPendingPaise(existingDoc.id))
+    }
+
+    @Test
+    fun `restore replace all clears seeded rows deduplicates backup and blocks subsequent auto-seeding`() = runTest {
+        repo.seedStandardDoctorsOnFreshInstallIfEmpty(false) {}
+        repo.seedStandardTestsOnFreshInstallIfEmpty(false) {}
+        assertEquals(128, db.doctorDao().getAll().size)
+
+        val payloadWithDupInFile = ParsedBackupPayload(
+            settings = CommissionSettingsEntity(),
+            doctors = listOf(
+                DoctorEntity(id = "d_keep", name = "Dr. Alpha", clinic = "Main Rd", openingBalancePaise = 50_00L),
+                DoctorEntity(id = "d_dup", name = "dr. alpha ", clinic = " main rd", openingBalancePaise = 25_00L)
+            ),
+            tests = listOf(
+                TestCatalogEntity(id = "t_keep", name = "USG - W/A", department = TestDepartment.USG, defaultPricePaise = 800_00L),
+                TestCatalogEntity(id = "t_dup", name = "usg - w/a ", department = TestDepartment.USG, defaultPricePaise = 800_00L)
+            ),
+            doctorTestRates = listOf(
+                DoctorTestRateEntity(id = "r1", doctorId = "d_dup", testId = "t_dup", commissionType = CommissionRateType.PERCENT, commissionValue = 4000L)
+            ),
+            entries = listOf(
+                PatientEntryEntity(
+                    id = "e1",
+                    entryDate = "2026-11-26",
+                    serialNo = 1,
+                    patientName = "Raju",
+                    patientAge = 30,
+                    patientGender = Gender.MALE,
+                    patientMobile = "",
+                    doctorId = "d_dup",
+                    doctorNameSnapshot = "Dr. Alpha",
+                    totalOriginalPricePaise = 800_00L,
+                    discountPaise = 0L,
+                    finalCollectedPaise = 800_00L,
+                    totalCommissionPaise = 400_00L,
+                    manualOverrideType = CommissionRateType.NONE,
+                    manualOverrideValue = 0L
+                )
+            ),
+            entryTests = listOf(
+                EntryTestEntity(
+                    id = "et1",
+                    entryId = "e1",
+                    testId = "t_dup",
+                    testNameSnapshot = "USG - W/A",
+                    categorySnapshot = "Ultrasound",
+                    levelSnapshot = TestLevel.NORMAL,
+                    departmentSnapshot = TestDepartment.USG,
+                    catalogPricePaise = 800_00L,
+                    entryPricePaise = 800_00L
+                )
+            ),
+            entryCommissions = emptyList(),
+            payments = listOf(
+                PaymentEntity(id = "p1", doctorId = "d_dup", paymentDate = "2026-11-26", amountPaise = 100_00L, method = PaymentMethod.CASH, reference = "R1")
+            ),
+            lockedMonths = emptyList(),
+            serialCounters = emptyList(),
+            auditLogs = emptyList()
+        )
+
+        backupManager.restoreBackup(payloadWithDupInFile, RestoreMode.REPLACE_ALL) {}
+
+        // Exact deduplicated counts from backup; prior 128 seeded doctors cleared
+        val docs = db.doctorDao().getAll()
+        assertEquals(1, docs.size)
+        assertEquals("d_keep", docs[0].id)
+        assertEquals(75_00L, docs[0].openingBalancePaise)
+        assertEquals(1, db.testCatalogDao().getAll().size)
+        assertEquals("d_keep", db.patientEntryDao().getWithDetailsById("e1")!!.entry.doctorId)
+        assertEquals("t_keep", db.patientEntryDao().getAllEntryTests().first().testId)
+        assertEquals("d_keep", db.paymentDao().getAll().first().doctorId)
+        assertEquals("d_keep", db.doctorTestRateDao().getAll().first().doctorId)
+        assertEquals("t_keep", db.doctorTestRateDao().getAll().first().testId)
+
+        // Seeding must NOT run after restore even if tables are empty
+        db.doctorDao().deleteAll()
+        db.testCatalogDao().deleteAll()
+        assertFalse(repo.seedStandardDoctorsOnFreshInstallIfEmpty(alreadySeeded = false) {})
+        assertFalse(repo.seedStandardTestsOnFreshInstallIfEmpty(alreadySeeded = false) {})
+        assertEquals(0, db.doctorDao().getRawCount())
+        assertEquals(0, db.testCatalogDao().getAll().size)
+    }
+
+    @Test
+    fun `duplicate cleanup and csv export merge duplicates while preserving commissions paid pending and locked months`() = runTest {
+        val docKept = DoctorEntity(id = "doc-1", name = "Dr. Verma", clinic = "City Clinic", openingBalancePaise = 100_00L, createdAt = 1000L)
+        val docDup = DoctorEntity(id = "doc-2", name = "  dr. verma ", clinic = " city clinic ", openingBalancePaise = 50_00L, createdAt = 2000L)
+        val testKept = TestCatalogEntity(id = "test-1", name = "CBC", department = TestDepartment.PATHOLOGY, defaultPricePaise = 400_00L, createdAt = 1000L)
+        val testDup = TestCatalogEntity(id = "test-2", name = " cbc ", department = TestDepartment.PATHOLOGY, defaultPricePaise = 400_00L, createdAt = 2000L)
+
+        db.doctorDao().upsertAll(listOf(docKept, docDup))
+        db.testCatalogDao().upsertAll(listOf(testKept, testDup))
+        db.doctorTestRateDao().upsertAll(
+            listOf(
+                DoctorTestRateEntity(id = "rate-1", doctorId = "doc-1", testId = "test-1", commissionType = CommissionRateType.FIXED, commissionValue = 120_00L, updatedAt = 100L),
+                DoctorTestRateEntity(id = "rate-2", doctorId = "doc-2", testId = "test-2", commissionType = CommissionRateType.FIXED, commissionValue = 150_00L, updatedAt = 200L)
+            )
+        )
+
+        // Create entries against both duplicate doctor/test ids and lock October
+        db.patientEntryDao().insertEntries(
+            listOf(
+                PatientEntryEntity(
+                    id = "e-locked",
+                    entryDate = "2026-10-10",
+                    serialNo = 1,
+                    patientName = "Locked Patient",
+                    patientAge = 40,
+                    patientGender = Gender.MALE,
+                    patientMobile = "",
+                    doctorId = "doc-2",
+                    doctorNameSnapshot = "dr. verma",
+                    totalOriginalPricePaise = 400_00L,
+                    discountPaise = 0L,
+                    finalCollectedPaise = 400_00L,
+                    totalCommissionPaise = 180_00L,
+                    manualOverrideType = CommissionRateType.NONE,
+                    manualOverrideValue = 0L
+                ),
+                PatientEntryEntity(
+                    id = "e-current",
+                    entryDate = "2026-11-26",
+                    serialNo = 1,
+                    patientName = "Current Patient",
+                    patientAge = 25,
+                    patientGender = Gender.FEMALE,
+                    patientMobile = "",
+                    doctorId = "doc-1",
+                    doctorNameSnapshot = "Dr. Verma",
+                    totalOriginalPricePaise = 400_00L,
+                    discountPaise = 0L,
+                    finalCollectedPaise = 400_00L,
+                    totalCommissionPaise = 120_00L,
+                    manualOverrideType = CommissionRateType.NONE,
+                    manualOverrideValue = 0L
+                )
+            )
+        )
+        db.patientEntryDao().insertEntryTests(
+            listOf(
+                EntryTestEntity(id = "et-l", entryId = "e-locked", testId = "test-2", testNameSnapshot = "CBC", categorySnapshot = "Pathology", levelSnapshot = TestLevel.NORMAL, departmentSnapshot = TestDepartment.PATHOLOGY, catalogPricePaise = 400_00L, entryPricePaise = 400_00L),
+                EntryTestEntity(id = "et-c", entryId = "e-current", testId = "test-1", testNameSnapshot = "CBC", categorySnapshot = "Pathology", levelSnapshot = TestLevel.NORMAL, departmentSnapshot = TestDepartment.PATHOLOGY, catalogPricePaise = 400_00L, entryPricePaise = 400_00L)
+            )
+        )
+        db.paymentDao().upsertAll(
+            listOf(
+                PaymentEntity(id = "pay-2", doctorId = "doc-2", paymentDate = "2026-10-12", amountPaise = 110_00L, method = PaymentMethod.CASH, reference = "P2")
+            )
+        )
+        repo.lockMonth("2026-10")
+
+        // Totals before cleanup across both duplicate doctor records:
+        // Opening = 100 + 50 = 150; Commission = 180 + 120 = 300; Paid = 110; Pending = 150 + 300 - 110 = 340
+        val beforeBalances = repo.doctorBalancesFlow.first()
+        val beforeTotalComm = beforeBalances.sumOf { it.totalCommissionPaise }
+        val beforeNetPaid = beforeBalances.sumOf { it.netPaidPaise }
+        val beforePending = beforeBalances.sumOf { it.pendingPaise }
+        assertEquals(300_00L, beforeTotalComm)
+        assertEquals(110_00L, beforeNetPaid)
+        assertEquals(340_00L, beforePending)
+
+        // Export deduplicates even before running cleanup
+        val exportedCsv = backupManager.exportToCsv()
+        val (exportCounts, exportedPayload) = backupManager.parseAndValidate(exportedCsv)
+        assertEquals(1, exportCounts.doctorsCount)
+        assertEquals(1, exportCounts.testsCount)
+        assertEquals(150_00L, exportedPayload.doctors[0].openingBalancePaise)
+
+        // Scan & merge duplicates
+        val preview = repo.scanDuplicates()
+        assertEquals(1, preview.extraDoctorCount)
+        assertEquals(1, preview.extraTestCount)
+
+        val cleanupResult = repo.mergeAndRemoveDuplicates()
+        assertEquals(1, cleanupResult.mergedDoctorsCount)
+        assertEquals(1, cleanupResult.mergedTestsCount)
+
+        assertEquals(1, db.doctorDao().getAll().size)
+        assertEquals(1, db.testCatalogDao().getAll().size)
+        assertEquals(1, db.doctorTestRateDao().getAll().size)
+
+        // Locked entry keeps exact snapshot price, commission, serialNo, and name snapshot
+        val lockedEntry = db.patientEntryDao().getWithDetailsById("e-locked")!!.entry
+        assertEquals(180_00L, lockedEntry.totalCommissionPaise)
+        assertEquals(1, lockedEntry.serialNo)
+        assertEquals("dr. verma", lockedEntry.doctorNameSnapshot)
+
+        val afterBalances = repo.doctorBalancesFlow.first()
+        assertEquals(1, afterBalances.size)
+        assertEquals(beforeTotalComm, afterBalances[0].totalCommissionPaise)
+        assertEquals(beforeNetPaid, afterBalances[0].netPaidPaise)
+        assertEquals(beforePending, afterBalances[0].pendingPaise)
+
+        val auditLogs = db.auditLogDao().getAll()
+        assertTrue(auditLogs.any { it.action == AuditAction.DUPLICATE_CLEANUP })
     }
 }

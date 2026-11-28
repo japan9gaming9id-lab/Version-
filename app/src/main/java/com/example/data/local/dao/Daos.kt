@@ -58,6 +58,9 @@ interface DoctorDao {
     )
     suspend fun deleteUnusedDoctors(): Int
 
+    @Query("DELETE FROM doctors WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<String>)
+
     @Query("DELETE FROM doctors")
     suspend fun deleteAll()
 }
@@ -81,6 +84,9 @@ interface TestCatalogDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(tests: List<TestCatalogEntity>)
+
+    @Query("DELETE FROM tests_catalog WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<String>)
 
     @Query("DELETE FROM tests_catalog")
     suspend fun deleteAll()
@@ -163,6 +169,15 @@ interface PatientEntryDao {
     @Query("DELETE FROM entry_commissions WHERE entryId = :entryId")
     suspend fun deleteEntryCommissionsForEntry(entryId: String)
 
+    @Query("UPDATE patient_entries SET doctorId = :newDoctorId WHERE doctorId = :oldDoctorId")
+    suspend fun repointDoctorId(oldDoctorId: String, newDoctorId: String)
+
+    @Query("UPDATE entry_commissions SET doctorId = :newDoctorId WHERE doctorId = :oldDoctorId")
+    suspend fun repointCommissionDoctorId(oldDoctorId: String, newDoctorId: String)
+
+    @Query("UPDATE entry_tests SET testId = :newTestId WHERE testId = :oldTestId")
+    suspend fun repointTestId(oldTestId: String, newTestId: String)
+
     @Query("DELETE FROM patient_entries WHERE id = :entryId")
     suspend fun deleteEntryById(entryId: String)
 
@@ -204,6 +219,9 @@ interface PaymentDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(payments: List<PaymentEntity>)
+
+    @Query("UPDATE payments SET doctorId = :newDoctorId WHERE doctorId = :oldDoctorId")
+    suspend fun repointDoctorId(oldDoctorId: String, newDoctorId: String)
 
     @Query("DELETE FROM payments")
     suspend fun deleteAll()
