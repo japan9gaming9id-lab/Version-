@@ -1,4 +1,4 @@
-name: Android Debug Build
+name: Android Build & Sign
 
 on:
   push:
@@ -18,12 +18,52 @@ jobs:
           distribution: temurin
           java-version: 17
 
+      - name: Validate and decode release keystore
+        id: keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          missing=""
+          [ -z "$KEYSTORE_BASE64" ] && missing="$missing KEYSTORE_BASE64"
+          [ -z "$STORE_PASSWORD" ] && missing="$missing STORE_PASSWORD"
+          [ -z "$KEY_ALIAS" ] && missing="$missing KEY_ALIAS"
+          [ -z "$KEY_PASSWORD" ] && missing="$missing KEY_PASSWORD"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing required GitHub Secrets:$missing. Add them in Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+          KEYSTORE_FILE="${RUNNER_TEMP}/release-keystore.jks"
+          GRADLE_KEYSTORE_FILE="${RUNNER_TEMP}/gradle-release-keystore.jks"
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_FILE"
+          cp "$KEYSTORE_FILE" "$GRADLE_KEYSTORE_FILE"
+
+          if [ "$KEY_ALIAS" != "upload" ]; then
+            keytool -changealias \
+              -keystore "$GRADLE_KEYSTORE_FILE" \
+              -storepass "$STORE_PASSWORD" \
+              -alias "$KEY_ALIAS" \
+              -destalias "upload" \
+              -keypass "$KEY_PASSWORD"
+          fi
+
+          keytool -list \
+            -keystore "$KEYSTORE_FILE" \
+            -storepass "$STORE_PASSWORD" \
+            -alias "$KEY_ALIAS" >/dev/null
+
+          echo "keystore_path=$KEYSTORE_FILE" >> "$GITHUB_OUTPUT"
+          echo "gradle_keystore_path=$GRADLE_KEYSTORE_FILE" >> "$GITHUB_OUTPUT"
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 9.3.1
 
-      - name: Generate debug keystore if missing
+      - name: Generate temporary debug keystore for Gradle debugConfig
         run: |
           if [ ! -f debug.keystore ]; then
             keytool -genkeypair -v \
@@ -37,8 +77,62 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Build Debug APK
-        run: gradle assembleDebug
+      - name: Build Debug and Release APKs
+        env:
+          KEYSTORE_PATH: ${{ steps.keystore.outputs.gradle_keystore_path }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: gradle assembleDebug assembleRelease
+
+      - name: Sign Debug APK with permanent release keystore and verify both APKs
+        env:
+          KEYSTORE_PATH: ${{ steps.keystore.outputs.keystore_path }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          BUILD_TOOLS_DIR="$(find "$SDK_ROOT/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          if [ -z "$BUILD_TOOLS_DIR" ] || [ ! -x "$BUILD_TOOLS_DIR/apksigner" ] || [ ! -x "$BUILD_TOOLS_DIR/zipalign" ]; then
+            echo "::error::Android build-tools (apksigner/zipalign) not found under $SDK_ROOT"
+            exit 1
+          fi
+          APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
+          ZIPALIGN="$BUILD_TOOLS_DIR/zipalign"
+
+          shopt -s nullglob
+          debug_apks=(app/build/outputs/apk/debug/*.apk)
+          if [ ${#debug_apks[@]} -eq 0 ]; then
+            echo "::error::No debug APK found to sign"
+            exit 1
+          fi
+          for apk in "${debug_apks[@]}"; do
+            zip -d "$apk" "META-INF/*.SF" "META-INF/*.RSA" "META-INF/*.DSA" "META-INF/*.EC" >/dev/null 2>&1 || true
+            "$ZIPALIGN" -f -p 4 "$apk" "${apk%.apk}-aligned.apk"
+            "$APKSIGNER" sign \
+              --ks "$KEYSTORE_PATH" \
+              --ks-pass env:STORE_PASSWORD \
+              --ks-key-alias "$KEY_ALIAS" \
+              --key-pass env:KEY_PASSWORD \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --out "$apk" \
+              "${apk%.apk}-aligned.apk"
+            rm -f "${apk%.apk}-aligned.apk"
+            echo "=== Debug APK Signature ==="
+            "$APKSIGNER" verify --print-certs "$apk"
+          done
+
+          release_apks=(app/build/outputs/apk/release/*.apk)
+          if [ ${#release_apks[@]} -eq 0 ]; then
+            echo "::error::No release APK found"
+            exit 1
+          fi
+          for apk in "${release_apks[@]}"; do
+            echo "=== Release APK Signature ==="
+            "$APKSIGNER" verify --print-certs "$apk"
+          done
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
@@ -46,3 +140,14 @@ jobs:
           name: app-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      - name: Upload Release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-release-apk
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+      - name: Clean up decoded keystores
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/release-keystore.jks" "${RUNNER_TEMP}/gradle-release-keystore.jks"
