@@ -216,7 +216,14 @@ object DoctorStatementPdfGenerator {
         }
     }
 
-    fun generateDoctorCommissionPdf(context: Context, report: DoctorCommissionReport): File {
+    fun generateDoctorCommissionPdf(
+        context: Context,
+        report: DoctorCommissionReport,
+        groupByDoctor: Boolean = false
+    ): File {
+        if (report.isAllDoctors) {
+            return AllDoctorsStatementPdfHelper.generatePdf(context, report, groupByDoctor)
+        }
         val deptLabel = when (report.departmentFilter) {
             DepartmentFilter.ALL -> "All Departments"
             DepartmentFilter.USG -> "USG Only"

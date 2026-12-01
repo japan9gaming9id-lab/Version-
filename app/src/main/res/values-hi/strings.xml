@@ -144,6 +144,11 @@
     <string name="generating_csv">CSV बन रहा है…</string>
     <string name="no_doctor_selected_title">कमीशन देखने के लिए डॉक्टर चुनें</string>
     <string name="no_doctor_selected_sub">दिनांक-वार मरीज़ सूची, विभागवार बंटवारा और PDF/CSV निर्यात देखने के लिए किसी डॉक्टर को चुनें।</string>
+    <string name="all_doctors_option">सभी डॉक्टर</string>
+    <string name="group_by_doctor_label">डॉक्टर के अनुसार समूहित करें</string>
+    <string name="pending_due_label">कुल बकाया</string>
+    <string name="doctors_count_fmt">डॉक्टर: %1$d</string>
+    <string name="all_doctors_info_fmt">डॉक्टर: %1$d  |  मरीज़: %2$d  |  कुल बकाया: %3$s</string>
 
     <!-- All Doctors Commission Screen -->
     <string name="all_doctors_commission_title">सभी डॉक्टर कमीशन</string>

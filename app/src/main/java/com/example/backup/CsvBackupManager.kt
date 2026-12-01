@@ -82,23 +82,50 @@ class CsvBackupManager(
             return parseAndValidateInternal(csvContent)
         }
 
-        fun exportDoctorCommissionCsv(report: DoctorCommissionReport): String {
+        fun exportDoctorCommissionCsv(
+            report: DoctorCommissionReport,
+            groupByDoctor: Boolean = false
+        ): String {
             val sb = StringBuilder()
             sb.append('\uFEFF')
             sb.appendLine(encodeRow(listOf("MEDICO ULTRASOUND — DOCTOR COMMISSION STATEMENT")))
-            sb.appendLine(encodeRow(listOf("Doctor", report.doctor.name, "Clinic", report.doctor.clinic, "Phone", report.doctor.phone)))
+            if (report.isAllDoctors) {
+                val meta = mutableListOf(
+                    "Doctor", "All Doctors",
+                    "Doctors", report.totalDoctors.toString()
+                )
+                if (groupByDoctor) {
+                    meta.add("Grouped By Doctor")
+                    meta.add("Yes")
+                }
+                sb.appendLine(encodeRow(meta))
+            } else {
+                sb.appendLine(encodeRow(listOf("Doctor", report.doctor.name, "Clinic", report.doctor.clinic, "Phone", report.doctor.phone)))
+            }
             sb.appendLine(encodeRow(listOf("Period", "${report.fromDate} to ${report.toDate}", "Department", report.departmentFilter.name)))
             sb.appendLine(
                 encodeRow(
-                    listOf(
-                        "Total Patients", report.totalPatients.toString(),
-                        "Total Tests", report.totalTests.toString(),
-                        "Total Billed", MoneyUtils.formatPaise(report.totalBilledPaise, false),
-                        "Total Commission", MoneyUtils.formatPaise(report.totalCommissionPaise, false),
-                        "Paid (Range)", MoneyUtils.formatPaise(report.paidInRangePaise, false),
-                        "Pending (Range)", MoneyUtils.formatPaise(report.rangePendingPaise, false),
-                        "Pending (Overall)", MoneyUtils.formatPaise(report.overallPendingPaise, false)
-                    )
+                    if (report.isAllDoctors) {
+                        listOf(
+                            "Total Doctors", report.totalDoctors.toString(),
+                            "Total Patients", report.totalPatients.toString(),
+                            "Total Tests", report.totalTests.toString(),
+                            "Total Billed", MoneyUtils.formatPaise(report.totalBilledPaise, false),
+                            "Total Commission", MoneyUtils.formatPaise(report.totalCommissionPaise, false),
+                            "Paid (Range)", MoneyUtils.formatPaise(report.paidInRangePaise, false),
+                            "Pending Due", MoneyUtils.formatPaise(report.overallPendingPaise, false)
+                        )
+                    } else {
+                        listOf(
+                            "Total Patients", report.totalPatients.toString(),
+                            "Total Tests", report.totalTests.toString(),
+                            "Total Billed", MoneyUtils.formatPaise(report.totalBilledPaise, false),
+                            "Total Commission", MoneyUtils.formatPaise(report.totalCommissionPaise, false),
+                            "Paid (Range)", MoneyUtils.formatPaise(report.paidInRangePaise, false),
+                            "Pending (Range)", MoneyUtils.formatPaise(report.rangePendingPaise, false),
+                            "Pending (Overall)", MoneyUtils.formatPaise(report.overallPendingPaise, false)
+                        )
+                    }
                 )
             )
             sb.appendLine(
@@ -117,6 +144,143 @@ class CsvBackupManager(
                 )
             )
             sb.appendLine()
+
+            if (report.isAllDoctors && groupByDoctor) {
+                val sortedDocs = report.doctorGroups
+                    .filter { it.rows.isNotEmpty() }
+                    .sortedWith(
+                        compareBy<com.example.domain.DoctorCommissionDoctorGroup> { it.doctor.name.trim().lowercase() }
+                            .thenBy { it.doctor.clinic.trim().lowercase() }
+                    )
+                sortedDocs.forEach { docGroup ->
+                    sb.appendLine(encodeRow(listOf("Doctor", docGroup.doctor.name, "Address", docGroup.doctor.clinic)))
+                    sb.appendLine(
+                        encodeRow(
+                            listOf(
+                                "Sr. No.",
+                                "Date",
+                                "Patient Name",
+                                "Tests Performed",
+                                "Total Price",
+                                "Total Commission"
+                            )
+                        )
+                    )
+                    var perDocSr = 0
+                    docGroup.rows
+                        .sortedWith(
+                            compareBy<com.example.domain.DoctorCommissionPatientRow> { it.entryDate }
+                                .thenBy { it.serialNo }
+                        )
+                        .forEach { row ->
+                            perDocSr++
+                            sb.appendLine(
+                                encodeRow(
+                                    listOf(
+                                        perDocSr.toString(),
+                                        row.entryDate,
+                                        row.patientName,
+                                        row.testsSummary,
+                                        MoneyUtils.paiseToEditableRupees(row.billedPaise),
+                                        MoneyUtils.paiseToEditableRupees(row.commissionPaise)
+                                    )
+                                )
+                            )
+                        }
+                    sb.appendLine(
+                        encodeRow(
+                            listOf(
+                                "",
+                                "",
+                                "Doctor Total",
+                                "${docGroup.patientCount} patients, ${docGroup.testCount} tests",
+                                MoneyUtils.paiseToEditableRupees(docGroup.totalBilledPaise),
+                                MoneyUtils.paiseToEditableRupees(docGroup.totalCommissionPaise)
+                            )
+                        )
+                    )
+                    sb.appendLine()
+                }
+                if (report.totalPatients > 0) {
+                    sb.appendLine(
+                        encodeRow(
+                            listOf(
+                                "",
+                                "",
+                                "GRAND TOTAL",
+                                "${report.totalDoctors} doctors, ${report.totalPatients} patients, ${report.totalTests} tests",
+                                MoneyUtils.paiseToEditableRupees(report.totalBilledPaise),
+                                MoneyUtils.paiseToEditableRupees(report.totalCommissionPaise)
+                            )
+                        )
+                    )
+                }
+                return sb.toString()
+            }
+
+            if (report.isAllDoctors) {
+                sb.appendLine(
+                    encodeRow(
+                        listOf(
+                            "Sr. No.",
+                            "Date",
+                            "Doctor",
+                            "Patient Name",
+                            "Tests Performed",
+                            "Total Price",
+                            "Total Commission"
+                        )
+                    )
+                )
+                var runningSr = 0
+                report.dateGroupsChronological
+                    .sortedBy { it.dateIso }
+                    .flatMap { it.rows }
+                    .sortedWith(
+                        compareBy<com.example.domain.DoctorCommissionPatientRow> { it.entryDate }
+                            .thenBy { it.doctorName.trim().lowercase() }
+                            .thenBy { it.doctorAddress.trim().lowercase() }
+                            .thenBy { it.serialNo }
+                    )
+                    .forEach { row ->
+                        runningSr++
+                        val doctorDisplay = if (row.doctorAddress.isNotBlank()) {
+                            "${row.doctorName} (${row.doctorAddress})"
+                        } else {
+                            row.doctorName
+                        }
+                        sb.appendLine(
+                            encodeRow(
+                                listOf(
+                                    runningSr.toString(),
+                                    row.entryDate,
+                                    doctorDisplay,
+                                    row.patientName,
+                                    row.testsSummary,
+                                    MoneyUtils.paiseToEditableRupees(row.billedPaise),
+                                    MoneyUtils.paiseToEditableRupees(row.commissionPaise)
+                                )
+                            )
+                        )
+                    }
+                if (report.totalPatients > 0) {
+                    sb.appendLine(
+                        encodeRow(
+                            listOf(
+                                "",
+                                "",
+                                "",
+                                "GRAND TOTAL",
+                                "${report.totalPatients} patients, ${report.totalTests} tests",
+                                MoneyUtils.paiseToEditableRupees(report.totalBilledPaise),
+                                MoneyUtils.paiseToEditableRupees(report.totalCommissionPaise)
+                            )
+                        )
+                    )
+                }
+                return sb.toString()
+            }
+
             sb.appendLine(
                 encodeRow(
                     listOf(

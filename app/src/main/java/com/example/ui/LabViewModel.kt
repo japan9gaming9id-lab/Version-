@@ -160,7 +160,7 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile
     private var ignoreNextLock: Boolean = false
 
-    private var pendingCommissionReport: DoctorCommissionReport? = null
+    private var pendingCommissionReport: Pair<DoctorCommissionReport, Boolean>? = null
     private var pendingAllDoctorsReport: Pair<AllDoctorsCommissionReport, Boolean>? = null
 
     val preferences: StateFlow<AppPreferences> = settingsStore.preferencesFlow
@@ -816,15 +816,21 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    suspend fun loadAllDoctorsEntriesInRange(
+        fromDate: String,
+        toDate: String
+    ): List<PatientEntryWithDetails> = repository.getEntriesForAllDoctorsInRange(fromDate, toDate)
+
     fun generateDoctorCommissionPdf(
         report: DoctorCommissionReport,
+        groupByDoctor: Boolean = false,
         onPdfReady: (File) -> Unit
     ) {
         viewModelScope.launch {
             _isGeneratingPdf.value = true
             try {
                 val file = withContext(Dispatchers.IO) {
-                    DoctorStatementPdfGenerator.generateDoctorCommissionPdf(app, report)
+                    DoctorStatementPdfGenerator.generateDoctorCommissionPdf(app, report, groupByDoctor)
                 }
                 onPdfReady(file)
             } catch (e: Exception) {
@@ -837,22 +843,31 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun setPendingCommissionReport(report: DoctorCommissionReport) {
-        pendingCommissionReport = report
+    fun setPendingCommissionReport(report: DoctorCommissionReport, groupByDoctor: Boolean = false) {
+        pendingCommissionReport = report to groupByDoctor
     }
 
-    fun consumePendingCommissionReport(): DoctorCommissionReport? =
+    fun consumePendingCommissionReport(): Pair<DoctorCommissionReport, Boolean>? =
         pendingCommissionReport.also { pendingCommissionReport = null }
 
     fun suggestedDoctorCommissionFileName(
         report: DoctorCommissionReport,
-        extension: String
+        extension: String,
+        groupByDoctor: Boolean = false
     ): String {
-        val safeDoc = report.doctor.name.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "Doctor" }.take(20)
+        val safeDoc = if (report.isAllDoctors) {
+            if (groupByDoctor) "AllDoctors_Grouped" else "AllDoctors"
+        } else {
+            report.doctor.name.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "Doctor" }.take(20)
+        }
         return "Commission_${safeDoc}_${report.fromDate}_to_${report.toDate}.$extension"
     }
 
-    fun saveDoctorCommissionPdfToUri(uri: Uri?, report: DoctorCommissionReport?) {
+    fun saveDoctorCommissionPdfToUri(
+        uri: Uri?,
+        report: DoctorCommissionReport?,
+        groupByDoctor: Boolean = false
+    ) {
         if (uri == null) return
         if (report == null) {
             val msg = "Save failed: No commission report available"
@@ -864,7 +879,7 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
             _isGeneratingPdf.value = true
             try {
                 withContext(Dispatchers.IO) {
-                    val tempPdf = DoctorStatementPdfGenerator.generateDoctorCommissionPdf(app, report)
+                    val tempPdf = DoctorStatementPdfGenerator.generateDoctorCommissionPdf(app, report, groupByDoctor)
                     try {
                         val stream = app.contentResolver.openOutputStream(uri, "w")
                             ?: throw IllegalStateException("Cannot open destination file")
@@ -890,7 +905,10 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun saveDoctorCommissionPdfToDownloads(report: DoctorCommissionReport) {
+    fun saveDoctorCommissionPdfToDownloads(
+        report: DoctorCommissionReport,
+        groupByDoctor: Boolean = false
+    ) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             emitMessage("Save failed: MediaStore Downloads requires Android 10+")
             return
@@ -899,7 +917,7 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
             _isGeneratingPdf.value = true
             try {
                 val savedUri = withContext(Dispatchers.IO) {
-                    val tempPdf = DoctorStatementPdfGenerator.generateDoctorCommissionPdf(app, report)
+                    val tempPdf = DoctorStatementPdfGenerator.generateDoctorCommissionPdf(app, report, groupByDoctor)
                     val bytes = try {
                         tempPdf.readBytes()
                     } finally {
@@ -909,7 +927,7 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
                         throw IllegalStateException("Generated PDF was empty")
                     }
                     saveBytesToDownloadsFolder(
-                        displayName = suggestedDoctorCommissionFileName(report, "pdf"),
+                        displayName = suggestedDoctorCommissionFileName(report, "pdf", groupByDoctor),
                         mimeType = "application/pdf",
                         bytes = bytes
                     )
@@ -934,15 +952,20 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
 
     fun prepareDoctorCommissionCsvForShare(
         report: DoctorCommissionReport,
+        groupByDoctor: Boolean = false,
         onCsvReady: (File) -> Unit
     ) {
         viewModelScope.launch {
             _isGeneratingCsv.value = true
             try {
                 val file = withContext(Dispatchers.IO) {
-                    val csv = CsvBackupManager.exportDoctorCommissionCsv(report)
+                    val csv = CsvBackupManager.exportDoctorCommissionCsv(report, groupByDoctor)
                     val dir = File(app.cacheDir, "exports").apply { mkdirs() }
-                    val safeDocName = report.doctor.name.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "Doctor" }.take(24)
+                    val safeDocName = if (report.isAllDoctors) {
+                        if (groupByDoctor) "AllDoctors_Grouped" else "AllDoctors"
+                    } else {
+                        report.doctor.name.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "Doctor" }.take(24)
+                    }
                     val f = File(dir, "Doctor_Commission_${safeDocName}_${System.currentTimeMillis()}.csv")
                     f.writeText(csv, Charsets.UTF_8)
                     f
@@ -958,7 +981,11 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun saveDoctorCommissionCsvToUri(uri: Uri?, report: DoctorCommissionReport?) {
+    fun saveDoctorCommissionCsvToUri(
+        uri: Uri?,
+        report: DoctorCommissionReport?,
+        groupByDoctor: Boolean = false
+    ) {
         if (uri == null) return
         if (report == null) {
             val msg = "Save failed: No commission report available"
@@ -970,7 +997,7 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
             _isGeneratingCsv.value = true
             try {
                 withContext(Dispatchers.IO) {
-                    val bytes = CsvBackupManager.exportDoctorCommissionCsv(report).toByteArray(Charsets.UTF_8)
+                    val bytes = CsvBackupManager.exportDoctorCommissionCsv(report, groupByDoctor).toByteArray(Charsets.UTF_8)
                     val stream = app.contentResolver.openOutputStream(uri, "w")
                         ?: throw IllegalStateException("Cannot open destination file")
                     stream.use { out ->
@@ -990,7 +1017,10 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun saveDoctorCommissionCsvToDownloads(report: DoctorCommissionReport) {
+    fun saveDoctorCommissionCsvToDownloads(
+        report: DoctorCommissionReport,
+        groupByDoctor: Boolean = false
+    ) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             emitMessage("Save failed: MediaStore Downloads requires Android 10+")
             return
@@ -999,9 +1029,9 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
             _isGeneratingCsv.value = true
             try {
                 val savedUri = withContext(Dispatchers.IO) {
-                    val bytes = CsvBackupManager.exportDoctorCommissionCsv(report).toByteArray(Charsets.UTF_8)
+                    val bytes = CsvBackupManager.exportDoctorCommissionCsv(report, groupByDoctor).toByteArray(Charsets.UTF_8)
                     saveBytesToDownloadsFolder(
-                        displayName = suggestedDoctorCommissionFileName(report, "csv"),
+                        displayName = suggestedDoctorCommissionFileName(report, "csv", groupByDoctor),
                         mimeType = "text/csv",
                         bytes = bytes
                     )

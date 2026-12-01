@@ -30,11 +30,23 @@ data class DoctorCommissionPatientRow(
     val departments: Set<TestDepartment>,
     val billedPaise: Long,
     val commissionPaise: Long,
-    val runningSerialNo: Int = 0
+    val runningSerialNo: Int = 0,
+    val doctorId: String? = null,
+    val doctorName: String = "",
+    val doctorAddress: String = ""
 )
 
 data class DoctorCommissionDateGroup(
     val dateIso: String,
+    val patientCount: Int,
+    val testCount: Int,
+    val totalBilledPaise: Long,
+    val totalCommissionPaise: Long,
+    val rows: List<DoctorCommissionPatientRow>
+)
+
+data class DoctorCommissionDoctorGroup(
+    val doctor: DoctorEntity,
     val patientCount: Int,
     val testCount: Int,
     val totalBilledPaise: Long,
@@ -68,7 +80,10 @@ data class DoctorCommissionReport(
     val overallPendingPaise: Long,
     val departmentSplit: DepartmentSplitSummary,
     val dateGroupsNewestFirst: List<DoctorCommissionDateGroup>,
-    val dateGroupsChronological: List<DoctorCommissionDateGroup>
+    val dateGroupsChronological: List<DoctorCommissionDateGroup>,
+    val isAllDoctors: Boolean = false,
+    val totalDoctors: Int = 1,
+    val doctorGroups: List<DoctorCommissionDoctorGroup> = emptyList()
 )
 
 data class PatientSuggestion(
@@ -114,6 +129,15 @@ data class AllDoctorsCommissionReport(
 )
 
 object DoctorCommissionCalculator {
+
+    const val ALL_DOCTORS_SENTINEL = "__ALL_DOCTORS__"
+
+    fun allDoctorsPlaceholder(): DoctorEntity = DoctorEntity(
+        id = ALL_DOCTORS_SENTINEL,
+        name = "All Doctors",
+        clinic = "",
+        phone = ""
+    )
 
     fun resolvePresetDates(
         preset: DateRangePreset,
@@ -202,12 +226,18 @@ object DoctorCommissionCalculator {
 
     /**
      * Pure report-only continuous numbering across the filtered date range.
-     * Orders rows by entryDate ASC, then daily serialNo ASC, and assigns runningSerialNo = 1..N.
+     * Orders rows by entryDate ASC, then doctorName A-Z (with doctorAddress tie-break),
+     * then daily serialNo ASC, and assigns runningSerialNo = 1..N.
      * Daily serialNo on each row remains untouched.
      */
     fun buildRunningSerial(rows: List<DoctorCommissionPatientRow>): List<DoctorCommissionPatientRow> {
         return rows
-            .sortedWith(compareBy<DoctorCommissionPatientRow> { it.entryDate }.thenBy { it.serialNo })
+            .sortedWith(
+                compareBy<DoctorCommissionPatientRow> { it.entryDate }
+                    .thenBy { it.doctorName.trim().lowercase() }
+                    .thenBy { it.doctorAddress.trim().lowercase() }
+                    .thenBy { it.serialNo }
+            )
             .mapIndexed { idx, row -> row.copy(runningSerialNo = idx + 1) }
     }
 
@@ -321,6 +351,173 @@ object DoctorCommissionCalculator {
             departmentSplit = deptSplit,
             dateGroupsNewestFirst = newestGroups,
             dateGroupsChronological = chronoGroups
+        )
+    }
+
+    fun buildAllDoctorsStatementReport(
+        doctors: List<DoctorEntity>,
+        allEntries: List<PatientEntryWithDetails>,
+        allPayments: List<PaymentEntity>,
+        fromDate: String,
+        toDate: String,
+        departmentFilter: DepartmentFilter = DepartmentFilter.ALL,
+        precomputedOverallPendingPaise: Long? = null
+    ): DoctorCommissionReport {
+        val effectiveFrom = if (fromDate <= toDate) fromDate else toDate
+        val effectiveTo = if (fromDate <= toDate) toDate else fromDate
+        val targetDept = when (departmentFilter) {
+            DepartmentFilter.ALL -> null
+            DepartmentFilter.USG -> TestDepartment.USG
+            DepartmentFilter.PATHOLOGY -> TestDepartment.PATHOLOGY
+            DepartmentFilter.XRAY -> TestDepartment.XRAY
+        }
+
+        val doctorById = doctors.associateBy { it.id }
+        val allTimeCommByDoc = HashMap<String, Long>(doctors.size + 4)
+        val rangeEntriesForSplit = ArrayList<PatientEntryWithDetails>(allEntries.size)
+        val flatFilteredRows = ArrayList<DoctorCommissionPatientRow>(allEntries.size)
+        val rowsByDoc = HashMap<String, MutableList<DoctorCommissionPatientRow>>(doctors.size + 4)
+
+        for (item in allEntries) {
+            val docId = item.entry.doctorId ?: continue // Exclude Self / No Doctor
+            val doc = doctorById[docId] ?: continue
+
+            if (precomputedOverallPendingPaise == null) {
+                allTimeCommByDoc[docId] = (allTimeCommByDoc[docId] ?: 0L) + item.entry.totalCommissionPaise
+            }
+
+            val entryDate = item.entry.entryDate
+            if (entryDate < effectiveFrom || entryDate > effectiveTo) continue
+
+            rangeEntriesForSplit.add(item)
+
+            val row = if (targetDept == null) {
+                DoctorCommissionPatientRow(
+                    entryId = item.entry.id,
+                    entryDate = entryDate,
+                    serialNo = item.entry.serialNo,
+                    patientName = item.entry.patientName,
+                    testsSummary = item.tests.joinToString(", ") { it.testNameSnapshot }.ifBlank { "-" },
+                    testCount = item.tests.size,
+                    departments = item.tests.map { it.departmentSnapshot }.toSet(),
+                    billedPaise = item.entry.finalCollectedPaise,
+                    commissionPaise = item.entry.totalCommissionPaise,
+                    doctorId = doc.id,
+                    doctorName = doc.name,
+                    doctorAddress = doc.clinic
+                )
+            } else {
+                val matchingTests = item.tests.filter { it.departmentSnapshot == targetDept }
+                if (matchingTests.isEmpty()) {
+                    null
+                } else {
+                    val commByTest = item.commissions.associateBy { it.entryTestId }
+                    DoctorCommissionPatientRow(
+                        entryId = item.entry.id,
+                        entryDate = entryDate,
+                        serialNo = item.entry.serialNo,
+                        patientName = item.entry.patientName,
+                        testsSummary = matchingTests.joinToString(", ") { it.testNameSnapshot }.ifBlank { "-" },
+                        testCount = matchingTests.size,
+                        departments = setOf(targetDept),
+                        billedPaise = matchingTests.sumOf { it.entryPricePaise },
+                        commissionPaise = matchingTests.sumOf { commByTest[it.id]?.commissionPaise ?: 0L },
+                        doctorId = doc.id,
+                        doctorName = doc.name,
+                        doctorAddress = doc.clinic
+                    )
+                }
+            }
+
+            if (row != null) {
+                flatFilteredRows.add(row)
+                rowsByDoc.getOrPut(docId) { mutableListOf() }.add(row)
+            }
+        }
+
+        val deptSplit = computeDepartmentSplit(rangeEntriesForSplit)
+        val rows = buildRunningSerial(flatFilteredRows)
+
+        val dateGroups = rows
+            .groupBy { it.entryDate }
+            .map { (dateIso, dateRows) ->
+                val sortedRows = dateRows.sortedBy { it.runningSerialNo }
+                DoctorCommissionDateGroup(
+                    dateIso = dateIso,
+                    patientCount = sortedRows.size,
+                    testCount = sortedRows.sumOf { it.testCount },
+                    totalBilledPaise = sortedRows.sumOf { it.billedPaise },
+                    totalCommissionPaise = sortedRows.sumOf { it.commissionPaise },
+                    rows = sortedRows
+                )
+            }
+        val chronoGroups = dateGroups.sortedBy { it.dateIso }
+        val newestGroups = dateGroups.sortedByDescending { it.dateIso }
+
+        val doctorGroups = rowsByDoc.entries
+            .mapNotNull { (docId, docRows) ->
+                val doc = doctorById[docId] ?: return@mapNotNull null
+                val numbered = buildRunningSerial(docRows)
+                DoctorCommissionDoctorGroup(
+                    doctor = doc,
+                    patientCount = numbered.size,
+                    testCount = numbered.sumOf { it.testCount },
+                    totalBilledPaise = numbered.sumOf { it.billedPaise },
+                    totalCommissionPaise = numbered.sumOf { it.commissionPaise },
+                    rows = numbered
+                )
+            }
+            .sortedWith(
+                compareBy<DoctorCommissionDoctorGroup> { it.doctor.name.trim().lowercase() }
+                    .thenBy { it.doctor.clinic.trim().lowercase() }
+            )
+
+        val totalPatients = rows.size
+        val totalTests = rows.sumOf { it.testCount }
+        val totalBilled = rows.sumOf { it.billedPaise }
+        val totalCommission = rows.sumOf { it.commissionPaise }
+
+        var paidInRange = 0L
+        val allTimePaidByDoc = if (precomputedOverallPendingPaise == null) {
+            HashMap<String, Long>(doctors.size + 4)
+        } else {
+            null
+        }
+        for (p in allPayments) {
+            if (!doctorById.containsKey(p.doctorId)) continue
+            if (allTimePaidByDoc != null) {
+                allTimePaidByDoc[p.doctorId] = (allTimePaidByDoc[p.doctorId] ?: 0L) + p.amountPaise
+            }
+            if (p.paymentDate >= effectiveFrom && p.paymentDate <= effectiveTo) {
+                paidInRange += p.amountPaise
+            }
+        }
+
+        val rangePending = totalCommission - paidInRange
+        val overallPending = precomputedOverallPendingPaise ?: doctors.sumOf { doc ->
+            val comm = allTimeCommByDoc[doc.id] ?: 0L
+            val paid = allTimePaidByDoc?.get(doc.id) ?: 0L
+            doc.openingBalancePaise + comm - paid
+        }
+
+        return DoctorCommissionReport(
+            doctor = allDoctorsPlaceholder(),
+            fromDate = effectiveFrom,
+            toDate = effectiveTo,
+            departmentFilter = departmentFilter,
+            totalPatients = totalPatients,
+            totalTests = totalTests,
+            totalBilledPaise = totalBilled,
+            totalCommissionPaise = totalCommission,
+            paidInRangePaise = paidInRange,
+            rangePendingPaise = rangePending,
+            overallPendingPaise = overallPending,
+            departmentSplit = deptSplit,
+            dateGroupsNewestFirst = newestGroups,
+            dateGroupsChronological = chronoGroups,
+            isAllDoctors = true,
+            totalDoctors = doctorGroups.size,
+            doctorGroups = doctorGroups
         )
     }
 

@@ -136,6 +136,18 @@ interface PatientEntryDao {
     @Query("SELECT * FROM patient_entries WHERE doctorId = :doctorId ORDER BY entryDate DESC, serialNo DESC")
     fun observeByDoctor(doctorId: String): Flow<List<PatientEntryWithDetails>>
 
+    @Transaction
+    @Query(
+        "SELECT pe.* FROM patient_entries pe " +
+            "INNER JOIN doctors d ON pe.doctorId = d.id " +
+            "WHERE pe.entryDate >= :fromDate AND pe.entryDate <= :toDate " +
+            "ORDER BY pe.entryDate ASC, d.name COLLATE NOCASE ASC, d.clinic COLLATE NOCASE ASC, pe.serialNo ASC"
+    )
+    suspend fun getEntriesWithDetailsJoinedDoctors(
+        fromDate: String,
+        toDate: String
+    ): List<PatientEntryWithDetails>
+
     @Query("SELECT * FROM patient_entries ORDER BY entryDate DESC, serialNo DESC")
     suspend fun getAllEntries(): List<PatientEntryEntity>
 

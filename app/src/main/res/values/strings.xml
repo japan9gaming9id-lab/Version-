@@ -144,6 +144,11 @@
     <string name="generating_csv">Generating CSV…</string>
     <string name="no_doctor_selected_title">Pick a Doctor to View Commission</string>
     <string name="no_doctor_selected_sub">Select any doctor to view date-wise patient rows, department split, and export PDF or CSV.</string>
+    <string name="all_doctors_option">All Doctors</string>
+    <string name="group_by_doctor_label">Group by doctor</string>
+    <string name="pending_due_label">Pending Due</string>
+    <string name="doctors_count_fmt">Doctors: %1$d</string>
+    <string name="all_doctors_info_fmt">Doctors: %1$d  |  Patients: %2$d  |  Overall Pending: %3$s</string>
 
     <!-- All Doctors Commission Screen -->
     <string name="all_doctors_commission_title">All Doctors Commission</string>

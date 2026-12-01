@@ -45,11 +45,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -67,6 +69,7 @@ import com.example.domain.DateRangePreset
 import com.example.domain.DateUtils
 import com.example.domain.DoctorCommissionCalculator
 import com.example.domain.DoctorCommissionDateGroup
+import com.example.domain.DoctorCommissionReport
 import com.example.domain.MoneyUtils
 import com.example.ui.LabViewModel
 import com.example.ui.components.DateInputField
@@ -80,6 +83,8 @@ import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.MedicoAmberTertiary
 import com.example.ui.theme.MedicoEmerald
 import com.example.ui.theme.str
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.LocalDate
 
@@ -109,6 +114,7 @@ fun DoctorCommissionScreen(
 
     var selectedDoctorId by remember { mutableStateOf(initialDoctorId) }
     var showDoctorPicker by remember { mutableStateOf(false) }
+    var groupByDoctor by remember { mutableStateOf(false) }
 
     var activePreset by remember { mutableStateOf(initialPreset ?: DateRangePreset.THIS_MONTH) }
     val initialDates = remember(initialFromDate, initialToDate, initialPreset) {
@@ -124,40 +130,90 @@ fun DoctorCommissionScreen(
     var expandedDates by remember { mutableStateOf<Set<String>>(emptySet()) }
     var previewPdfFile by remember { mutableStateOf<File?>(null) }
 
+    val isAllDoctorsSelected = selectedDoctorId == DoctorCommissionCalculator.ALL_DOCTORS_SENTINEL
     val selectedDoctor = remember(selectedDoctorId, doctors) {
-        selectedDoctorId?.let { id -> doctors.firstOrNull { it.id == id } }
-    }
-
-    val report = remember(selectedDoctor, entries, payments, fromDate, toDate, departmentFilter) {
-        selectedDoctor?.let { doc ->
-            DoctorCommissionCalculator.buildDoctorCommissionReport(
-                doctor = doc,
-                allEntries = entries,
-                allPayments = payments,
-                fromDate = fromDate,
-                toDate = toDate,
-                departmentFilter = departmentFilter
-            )
+        if (isAllDoctorsSelected) {
+            null
+        } else {
+            selectedDoctorId?.let { id -> doctors.firstOrNull { it.id == id } }
         }
     }
 
+    val reportState = produceState<DoctorCommissionReport?>(
+        initialValue = null,
+        selectedDoctorId,
+        selectedDoctor,
+        doctors,
+        entries,
+        payments,
+        balances,
+        fromDate,
+        toDate,
+        departmentFilter
+    ) {
+        value = when {
+            isAllDoctorsSelected -> {
+                val rangeJoinedEntries = viewModel.loadAllDoctorsEntriesInRange(fromDate, toDate)
+                val totalOverallPending = balances.sumOf { it.pendingPaise }
+                withContext(Dispatchers.Default) {
+                    DoctorCommissionCalculator.buildAllDoctorsStatementReport(
+                        doctors = doctors,
+                        allEntries = rangeJoinedEntries,
+                        allPayments = payments,
+                        fromDate = fromDate,
+                        toDate = toDate,
+                        departmentFilter = departmentFilter,
+                        precomputedOverallPendingPaise = totalOverallPending
+                    )
+                }
+            }
+            selectedDoctor != null -> {
+                withContext(Dispatchers.Default) {
+                    DoctorCommissionCalculator.buildDoctorCommissionReport(
+                        doctor = selectedDoctor,
+                        allEntries = entries,
+                        allPayments = payments,
+                        fromDate = fromDate,
+                        toDate = toDate,
+                        departmentFilter = departmentFilter
+                    )
+                }
+            }
+            else -> null
+        }
+    }
+    val report = reportState.value
+
     val latestReport by rememberUpdatedState(report)
+    val latestGroupByDoctor by rememberUpdatedState(groupByDoctor)
 
     val savePdfLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/pdf")
     ) { uri: Uri? ->
-        val pending = viewModel.consumePendingCommissionReport()
+        val pendingPair = viewModel.consumePendingCommissionReport()
         if (uri != null) {
-            viewModel.saveDoctorCommissionPdfToUri(uri, latestReport ?: pending)
+            val effectiveReport = latestReport ?: pendingPair?.first
+            val effectiveGrouped = if (latestReport != null) {
+                (effectiveReport?.isAllDoctors == true) && latestGroupByDoctor
+            } else {
+                pendingPair?.second ?: false
+            }
+            viewModel.saveDoctorCommissionPdfToUri(uri, effectiveReport, effectiveGrouped)
         }
     }
 
     val saveCsvLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/csv")
     ) { uri: Uri? ->
-        val pending = viewModel.consumePendingCommissionReport()
+        val pendingPair = viewModel.consumePendingCommissionReport()
         if (uri != null) {
-            viewModel.saveDoctorCommissionCsvToUri(uri, latestReport ?: pending)
+            val effectiveReport = latestReport ?: pendingPair?.first
+            val effectiveGrouped = if (latestReport != null) {
+                (effectiveReport?.isAllDoctors == true) && latestGroupByDoctor
+            } else {
+                pendingPair?.second ?: false
+            }
+            viewModel.saveDoctorCommissionCsvToUri(uri, effectiveReport, effectiveGrouped)
         }
     }
 
@@ -207,14 +263,30 @@ fun DoctorCommissionScreen(
                                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
                             )
                             Text(
-                                text = selectedDoctor?.name ?: str(R.string.tap_to_pick_doctor),
+                                text = when {
+                                    isAllDoctorsSelected -> str(R.string.all_doctors_option)
+                                    selectedDoctor != null -> selectedDoctor.name
+                                    else -> str(R.string.tap_to_pick_doctor)
+                                },
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (selectedDoctor != null && (selectedDoctor.clinic.isNotBlank() || selectedDoctor.phone.isNotBlank())) {
+                            if (isAllDoctorsSelected) {
+                                Text(
+                                    text = if (report != null) {
+                                        "${str(R.string.doctors_count_fmt, report.totalDoctors)} • ${str(R.string.patients_count_fmt, report.totalPatients)}"
+                                    } else {
+                                        str(R.string.doctors_count_fmt, doctors.size)
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            } else if (selectedDoctor != null && (selectedDoctor.clinic.isNotBlank() || selectedDoctor.phone.isNotBlank())) {
                                 Text(
                                     text = listOf(selectedDoctor.clinic, selectedDoctor.phone).filter { it.isNotBlank() }.joinToString(" • "),
                                     style = MaterialTheme.typography.bodySmall,
@@ -225,7 +297,7 @@ fun DoctorCommissionScreen(
                             }
                         }
                         Text(
-                            text = if (selectedDoctor == null) str(R.string.select_doctor) else str(R.string.edit_action),
+                            text = if (!isAllDoctorsSelected && selectedDoctor == null) str(R.string.select_doctor) else str(R.string.edit_action),
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
@@ -319,7 +391,7 @@ fun DoctorCommissionScreen(
                 }
             }
 
-            if (report == null) {
+            if (!isAllDoctorsSelected && selectedDoctor == null) {
                 item {
                     EmptyStateCard(
                         icon = Icons.Outlined.PersonSearch,
@@ -328,6 +400,27 @@ fun DoctorCommissionScreen(
                         actionLabel = str(R.string.select_doctor),
                         onAction = { showDoctorPicker = true }
                     )
+                }
+            } else if (report == null) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 1.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(str(R.string.loading), style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
                 }
             } else {
                 // Top Summary Card
@@ -366,36 +459,61 @@ fun DoctorCommissionScreen(
                                     modifier = Modifier.weight(1f),
                                     highlightColor = MedicoEmerald
                                 )
-                                CommissionMetricBox(
-                                    label = str(R.string.range_pending),
-                                    value = MoneyUtils.formatPaise(report.rangePendingPaise),
-                                    modifier = Modifier.weight(1f),
-                                    highlightColor = if (report.rangePendingPaise > 0L) MedicoAmberTertiary else MedicoEmerald
-                                )
+                                if (report.isAllDoctors) {
+                                    CommissionMetricBox(
+                                        label = str(R.string.pending_due_label),
+                                        value = MoneyUtils.formatPaise(report.overallPendingPaise),
+                                        modifier = Modifier.weight(1f),
+                                        highlightColor = if (report.overallPendingPaise > 0L) MedicoAmberTertiary else MedicoEmerald
+                                    )
+                                } else {
+                                    CommissionMetricBox(
+                                        label = str(R.string.range_pending),
+                                        value = MoneyUtils.formatPaise(report.rangePendingPaise),
+                                        modifier = Modifier.weight(1f),
+                                        highlightColor = if (report.rangePendingPaise > 0L) MedicoAmberTertiary else MedicoEmerald
+                                    )
+                                }
                             }
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
+                                if (report.isAllDoctors) {
                                     Text(
-                                        text = str(R.string.overall_pending),
+                                        text = str(
+                                            R.string.all_doctors_info_fmt,
+                                            report.totalDoctors,
+                                            report.totalPatients,
+                                            MoneyUtils.formatPaise(report.overallPendingPaise)
+                                        ),
                                         style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onTertiaryContainer
-                                    )
-                                    Text(
-                                        text = MoneyUtils.formatPaise(report.overallPendingPaise),
-                                        style = MaterialTheme.typography.titleSmall,
                                         fontFamily = JetBrainsMono,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (report.overallPendingPaise > 0L) MedicoAmberTertiary else MedicoEmerald
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                                     )
+                                } else {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = str(R.string.overall_pending),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                                        )
+                                        Text(
+                                            text = MoneyUtils.formatPaise(report.overallPendingPaise),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontFamily = JetBrainsMono,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (report.overallPendingPaise > 0L) MedicoAmberTertiary else MedicoEmerald
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -419,6 +537,27 @@ fun DoctorCommissionScreen(
                             modifier = Modifier.padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
+                            val effectiveGrouped = report.isAllDoctors && groupByDoctor
+                            if (report.isAllDoctors) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = str(R.string.group_by_doctor_label),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Switch(
+                                        checked = groupByDoctor,
+                                        onCheckedChange = { groupByDoctor = it },
+                                        modifier = Modifier.testTag("doctor_commission_group_by_doctor_switch")
+                                    )
+                                }
+                                HorizontalDivider()
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -432,7 +571,7 @@ fun DoctorCommissionScreen(
                                 IconButton(
                                     enabled = !isGeneratingPdf,
                                     onClick = {
-                                        viewModel.generateDoctorCommissionPdf(report) { file ->
+                                        viewModel.generateDoctorCommissionPdf(report, effectiveGrouped) { file ->
                                             previewPdfFile = file
                                         }
                                     },
@@ -451,8 +590,8 @@ fun DoctorCommissionScreen(
                             ) {
                                 Button(
                                     onClick = {
-                                        val fileName = viewModel.suggestedDoctorCommissionFileName(report, "pdf")
-                                        viewModel.setPendingCommissionReport(report)
+                                        val fileName = viewModel.suggestedDoctorCommissionFileName(report, "pdf", effectiveGrouped)
+                                        viewModel.setPendingCommissionReport(report, effectiveGrouped)
                                         viewModel.markIgnoreNextLock()
                                         runCatching { savePdfLauncher.launch(fileName) }.onFailure { err ->
                                             viewModel.consumePendingCommissionReport()
@@ -480,7 +619,7 @@ fun DoctorCommissionScreen(
                                 }
                                 OutlinedButton(
                                     onClick = {
-                                        viewModel.generateDoctorCommissionPdf(report) { file ->
+                                        viewModel.generateDoctorCommissionPdf(report, effectiveGrouped) { file ->
                                             viewModel.markIgnoreNextLock()
                                             shareFileViaProvider(context, file, "application/pdf") { err ->
                                                 viewModel.emitMessage(err)
@@ -506,10 +645,10 @@ fun DoctorCommissionScreen(
                             OutlinedButton(
                                 onClick = {
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                                        viewModel.saveDoctorCommissionPdfToDownloads(report)
+                                        viewModel.saveDoctorCommissionPdfToDownloads(report, effectiveGrouped)
                                     } else {
-                                        val fileName = viewModel.suggestedDoctorCommissionFileName(report, "pdf")
-                                        viewModel.setPendingCommissionReport(report)
+                                        val fileName = viewModel.suggestedDoctorCommissionFileName(report, "pdf", effectiveGrouped)
+                                        viewModel.setPendingCommissionReport(report, effectiveGrouped)
                                         viewModel.markIgnoreNextLock()
                                         runCatching { savePdfLauncher.launch(fileName) }.onFailure { err ->
                                             viewModel.consumePendingCommissionReport()
@@ -540,8 +679,8 @@ fun DoctorCommissionScreen(
                             ) {
                                 OutlinedButton(
                                     onClick = {
-                                        val fileName = viewModel.suggestedDoctorCommissionFileName(report, "csv")
-                                        viewModel.setPendingCommissionReport(report)
+                                        val fileName = viewModel.suggestedDoctorCommissionFileName(report, "csv", effectiveGrouped)
+                                        viewModel.setPendingCommissionReport(report, effectiveGrouped)
                                         viewModel.markIgnoreNextLock()
                                         runCatching { saveCsvLauncher.launch(fileName) }.onFailure { err ->
                                             viewModel.consumePendingCommissionReport()
@@ -565,7 +704,7 @@ fun DoctorCommissionScreen(
                                 }
                                 OutlinedButton(
                                     onClick = {
-                                        viewModel.prepareDoctorCommissionCsvForShare(report) { file ->
+                                        viewModel.prepareDoctorCommissionCsvForShare(report, effectiveGrouped) { file ->
                                             viewModel.markIgnoreNextLock()
                                             shareFileViaProvider(context, file, "text/csv") { err ->
                                                 viewModel.emitMessage(err)
@@ -591,10 +730,10 @@ fun DoctorCommissionScreen(
                             OutlinedButton(
                                 onClick = {
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                                        viewModel.saveDoctorCommissionCsvToDownloads(report)
+                                        viewModel.saveDoctorCommissionCsvToDownloads(report, effectiveGrouped)
                                     } else {
-                                        val fileName = viewModel.suggestedDoctorCommissionFileName(report, "csv")
-                                        viewModel.setPendingCommissionReport(report)
+                                        val fileName = viewModel.suggestedDoctorCommissionFileName(report, "csv", effectiveGrouped)
+                                        viewModel.setPendingCommissionReport(report, effectiveGrouped)
                                         viewModel.markIgnoreNextLock()
                                         runCatching { saveCsvLauncher.launch(fileName) }.onFailure { err ->
                                             viewModel.consumePendingCommissionReport()
@@ -637,6 +776,7 @@ fun DoctorCommissionScreen(
                         DateCommissionGroupCard(
                             group = group,
                             expanded = expanded,
+                            showDoctorName = report.isAllDoctors,
                             onToggle = {
                                 expandedDates = if (expanded) {
                                     expandedDates - group.dateIso
@@ -656,10 +796,9 @@ fun DoctorCommissionScreen(
             doctors = doctors,
             allowSelf = false,
             pendingByDoctorId = pendingByDoctorId,
+            neutralOptionLabel = str(R.string.all_doctors_option),
             onSelectDoctor = { doc ->
-                if (doc != null) {
-                    selectedDoctorId = doc.id
-                }
+                selectedDoctorId = doc?.id ?: DoctorCommissionCalculator.ALL_DOCTORS_SENTINEL
                 showDoctorPicker = false
             },
             onDismiss = { showDoctorPicker = false }
@@ -713,6 +852,7 @@ private fun CommissionMetricBox(
 private fun DateCommissionGroupCard(
     group: DoctorCommissionDateGroup,
     expanded: Boolean,
+    showDoctorName: Boolean = false,
     onToggle: () -> Unit
 ) {
     Surface(
@@ -816,6 +956,20 @@ private fun DateCommissionGroupCard(
                                     row.departments.forEach { dept ->
                                         DepartmentBadge(department = dept)
                                     }
+                                }
+                                if (showDoctorName && row.doctorName.isNotBlank()) {
+                                    Text(
+                                        text = if (row.doctorAddress.isNotBlank()) {
+                                            "${row.doctorName} (${row.doctorAddress})"
+                                        } else {
+                                            row.doctorName
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                                 Text(
                                     text = row.testsSummary,

@@ -1218,4 +1218,13 @@ class LabRepository(private val db: AppDatabase) {
         }
         return root.toString()
     }
+
+    suspend fun getEntriesForAllDoctorsInRange(
+        fromDate: String,
+        toDate: String
+    ): List<PatientEntryWithDetails> = withContext(Dispatchers.IO) {
+        val effectiveFrom = if (fromDate <= toDate) fromDate else toDate
+        val effectiveTo = if (fromDate <= toDate) toDate else fromDate
+        entryDao.getEntriesWithDetailsJoinedDoctors(effectiveFrom, effectiveTo)
+    }
 }

@@ -1017,4 +1017,143 @@ class LabDatabaseRobolectricTest {
             detailedPdf.delete()
         }
     }
+
+    @Test
+    fun `single query join loads all doctors entries excluding self and including locked months`() = runTest {
+        val docB = DoctorEntity(id = "d_b", name = "Dr. Sharma", clinic = "Bawna")
+        val docA = DoctorEntity(id = "d_a", name = "Dr. Anil", clinic = "City")
+        db.doctorDao().upsertAll(listOf(docB, docA))
+
+        repo.savePatientEntry(
+            EntrySaveRequest(
+                entryDate = "2026-10-15",
+                patientName = "Locked Patient",
+                patientAge = 35,
+                patientGender = Gender.MALE,
+                patientMobile = "",
+                doctorId = docB.id,
+                tests = listOf(EntryTestDraft(testId = null, testName = "USG W/A", category = "USG", level = TestLevel.NORMAL, catalogPricePaise = 800_00L, entryPricePaise = 800_00L)),
+                discountPaise = 0L,
+                manualOverrideType = CommissionRateType.NONE,
+                manualOverrideValue = 0L
+            )
+        )
+        repo.lockMonth("2026-10")
+
+        // Self entry (must be excluded by INNER JOIN)
+        repo.savePatientEntry(
+            EntrySaveRequest(
+                entryDate = "2026-10-15",
+                patientName = "Self Excluded",
+                patientAge = 20,
+                patientGender = Gender.FEMALE,
+                patientMobile = "",
+                doctorId = null,
+                tests = listOf(EntryTestDraft(testId = null, testName = "CBC", category = "Path", level = TestLevel.NORMAL, department = TestDepartment.PATHOLOGY, catalogPricePaise = 400_00L, entryPricePaise = 400_00L)),
+                discountPaise = 0L,
+                manualOverrideType = CommissionRateType.NONE,
+                manualOverrideValue = 0L
+            )
+        )
+        // Same date as Locked Patient, Dr. Anil sorts before Dr. Sharma
+        repo.savePatientEntry(
+            EntrySaveRequest(
+                entryDate = "2026-10-15",
+                patientName = "Anil Patient",
+                patientAge = 28,
+                patientGender = Gender.FEMALE,
+                patientMobile = "",
+                doctorId = docA.id,
+                tests = listOf(EntryTestDraft(testId = null, testName = "CBC", category = "Path", level = TestLevel.NORMAL, department = TestDepartment.PATHOLOGY, catalogPricePaise = 400_00L, entryPricePaise = 400_00L)),
+                discountPaise = 0L,
+                manualOverrideType = CommissionRateType.NONE,
+                manualOverrideValue = 0L
+            )
+        )
+
+        val joined = repo.getEntriesForAllDoctorsInRange("2026-10-01", "2026-10-31")
+        assertEquals(2, joined.size)
+        assertTrue(joined.none { it.entry.doctorId == null })
+        assertEquals(listOf("Anil Patient", "Locked Patient"), joined.map { it.entry.patientName })
+    }
+
+    @Test
+    fun `doctor commission all doctors pdf generates cleanly for 0 1 200 and 1000 rows flat and grouped`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val docs = (1..20).map { i ->
+            DoctorEntity(id = "ad_$i", name = "Dr. डॉक्टर $i", clinic = "पता $i")
+        }
+
+        listOf(0, 1, 200, 1000).forEach { rowCount ->
+            val entries = (1..rowCount).map { idx ->
+                val doc = docs[(idx - 1) % docs.size]
+                val day = ((idx - 1) % 28) + 1
+                com.example.data.local.entity.PatientEntryWithDetails(
+                    entry = PatientEntryEntity(
+                        id = "e_$idx",
+                        entryDate = String.format("2026-11-%02d", day),
+                        serialNo = idx,
+                        patientName = "मरीज़ Patient $idx",
+                        doctorId = doc.id,
+                        doctorNameSnapshot = doc.name,
+                        totalOriginalPricePaise = 1000_00L,
+                        discountPaise = 0L,
+                        finalCollectedPaise = 1000_00L,
+                        totalCommissionPaise = 500_00L
+                    ),
+                    tests = listOf(
+                        EntryTestEntity(
+                            id = "et_$idx",
+                            entryId = "e_$idx",
+                            testId = "t1",
+                            testNameSnapshot = "USG Whole Abdomen",
+                            categorySnapshot = "USG",
+                            levelSnapshot = TestLevel.NORMAL,
+                            departmentSnapshot = TestDepartment.USG,
+                            catalogPricePaise = 1000_00L,
+                            entryPricePaise = 1000_00L
+                        )
+                    ),
+                    commissions = listOf(
+                        EntryCommissionEntity(
+                            id = "ec_$idx",
+                            entryId = "e_$idx",
+                            entryTestId = "et_$idx",
+                            doctorId = doc.id,
+                            sourceRule = CommissionRuleSource.TEST_LEVEL,
+                            rateType = CommissionRateType.PERCENT,
+                            rateValue = 5000L,
+                            basePricePaise = 1000_00L,
+                            commissionPaise = 500_00L
+                        )
+                    )
+                )
+            }
+            val report = com.example.domain.DoctorCommissionCalculator.buildAllDoctorsStatementReport(
+                doctors = docs,
+                allEntries = entries,
+                allPayments = emptyList(),
+                fromDate = "2026-11-01",
+                toDate = "2026-11-30"
+            )
+
+            val flatPdf = com.example.pdf.DoctorStatementPdfGenerator.generateDoctorCommissionPdf(
+                context = context,
+                report = report,
+                groupByDoctor = false
+            )
+            assertTrue(flatPdf.exists())
+            assertTrue(flatPdf.length() > 0L)
+            flatPdf.delete()
+
+            val groupedPdf = com.example.pdf.DoctorStatementPdfGenerator.generateDoctorCommissionPdf(
+                context = context,
+                report = report,
+                groupByDoctor = true
+            )
+            assertTrue(groupedPdf.exists())
+            assertTrue(groupedPdf.length() > 0L)
+            groupedPdf.delete()
+        }
+    }
 }
