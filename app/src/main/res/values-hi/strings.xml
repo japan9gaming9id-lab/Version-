@@ -145,6 +145,19 @@
     <string name="no_doctor_selected_title">कमीशन देखने के लिए डॉक्टर चुनें</string>
     <string name="no_doctor_selected_sub">दिनांक-वार मरीज़ सूची, विभागवार बंटवारा और PDF/CSV निर्यात देखने के लिए किसी डॉक्टर को चुनें।</string>
 
+    <!-- All Doctors Commission Screen -->
+    <string name="all_doctors_commission_title">सभी डॉक्टर कमीशन</string>
+    <string name="all_doctors_commission_sub">सभी डॉक्टरों का कमीशन सारांश और स्टेटमेंट</string>
+    <string name="all_doctors_chip">सभी डॉक्टर</string>
+    <string name="only_with_entries_chip">केवल अवधि में प्रविष्टि वाले डॉक्टर</string>
+    <string name="sort_name_az">नाम A-Z</string>
+    <string name="sort_commission_desc">कमीशन (अधिक से कम)</string>
+    <string name="sort_pending_desc">बकाया (अधिक से कम)</string>
+    <string name="total_doctors_label">डॉक्टर</string>
+    <string name="detailed_patient_wise_label">विस्तृत (प्रत्येक डॉक्टर की मरीज़ सूची)</string>
+    <string name="no_entries_in_range">इस अवधि में कोई प्रविष्टि नहीं</string>
+    <string name="sr_no_col">क्र.</string>
+
     <!-- Departments & Pickers -->
     <string name="dept_all">सभी</string>
     <string name="dept_usg">USG</string>

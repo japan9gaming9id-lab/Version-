@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -53,6 +54,9 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.R
+import com.example.data.model.DepartmentFilter
+import com.example.domain.DateRangePreset
+import com.example.ui.screens.AllDoctorsCommissionScreen
 import com.example.ui.screens.AppLockGateScreen
 import com.example.ui.screens.AppLockSettingsScreen
 import com.example.ui.screens.AuditLogScreen
@@ -245,6 +249,7 @@ fun MedicoRootApp(viewModel: LabViewModel) {
                                             state = dashboardState,
                                             onNewEntry = { navController.navigate(AppRoutes.PATIENT_ENTRY_NEW) },
                                             onOpenDoctorCommission = { navController.navigate(MoreRoutes.DOCTOR_COMMISSION) },
+                                            onOpenAllDoctorsCommission = { navController.navigate(MoreRoutes.ALL_DOCTORS_COMMISSION) },
                                             onOpenBackup = { navController.navigate(MoreRoutes.BACKUP_RESTORE) },
                                             onOpenDoctorDetail = { docId -> navController.navigate("doctor_detail/$docId") },
                                             onOpenEntries = { navigateTab(AppRoutes.TAB_ENTRIES) }
@@ -261,7 +266,8 @@ fun MedicoRootApp(viewModel: LabViewModel) {
                                         DoctorsScreen(
                                             viewModel = viewModel,
                                             onOpenDoctorDetail = { docId -> navController.navigate("doctor_detail/$docId") },
-                                            onOpenDoctorCommission = { navController.navigate(MoreRoutes.DOCTOR_COMMISSION) }
+                                            onOpenDoctorCommission = { navController.navigate(MoreRoutes.DOCTOR_COMMISSION) },
+                                            onOpenAllDoctorsCommission = { navController.navigate(MoreRoutes.ALL_DOCTORS_COMMISSION) }
                                         )
                                     }
                                     composable(AppRoutes.TAB_PAYMENTS) {
@@ -306,8 +312,48 @@ fun MedicoRootApp(viewModel: LabViewModel) {
                                         )
                                     }
 
-                                    composable(MoreRoutes.DOCTOR_COMMISSION) {
-                                        DoctorCommissionScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                                    composable(
+                                        route = "${MoreRoutes.DOCTOR_COMMISSION}?doctorId={doctorId}&fromDate={fromDate}&toDate={toDate}&preset={preset}&department={department}",
+                                        arguments = listOf(
+                                            navArgument("doctorId") { type = NavType.StringType; nullable = true; defaultValue = null },
+                                            navArgument("fromDate") { type = NavType.StringType; nullable = true; defaultValue = null },
+                                            navArgument("toDate") { type = NavType.StringType; nullable = true; defaultValue = null },
+                                            navArgument("preset") { type = NavType.StringType; nullable = true; defaultValue = null },
+                                            navArgument("department") { type = NavType.StringType; nullable = true; defaultValue = null }
+                                        )
+                                    ) { entry ->
+                                        val doctorId = entry.arguments?.getString("doctorId")
+                                        val fromDateArg = entry.arguments?.getString("fromDate")
+                                        val toDateArg = entry.arguments?.getString("toDate")
+                                        val presetArg = entry.arguments?.getString("preset")?.let {
+                                            runCatching { DateRangePreset.valueOf(it) }.getOrNull()
+                                        }
+                                        val deptArg = entry.arguments?.getString("department")?.let {
+                                            runCatching { DepartmentFilter.valueOf(it) }.getOrNull()
+                                        }
+                                        DoctorCommissionScreen(
+                                            viewModel = viewModel,
+                                            initialDoctorId = doctorId,
+                                            initialFromDate = fromDateArg,
+                                            initialToDate = toDateArg,
+                                            initialPreset = presetArg,
+                                            initialDepartment = deptArg,
+                                            onBack = { navController.popBackStack() }
+                                        )
+                                    }
+                                    composable(MoreRoutes.ALL_DOCTORS_COMMISSION) {
+                                        AllDoctorsCommissionScreen(
+                                            viewModel = viewModel,
+                                            onOpenDoctorCommission = { docId, from, to, preset, dept ->
+                                                val encodedDocId = Uri.encode(docId)
+                                                val encodedFrom = Uri.encode(from)
+                                                val encodedTo = Uri.encode(to)
+                                                navController.navigate(
+                                                    "${MoreRoutes.DOCTOR_COMMISSION}?doctorId=$encodedDocId&fromDate=$encodedFrom&toDate=$encodedTo&preset=${preset.name}&department=${dept.name}"
+                                                )
+                                            },
+                                            onBack = { navController.popBackStack() }
+                                        )
                                     }
                                     composable(MoreRoutes.TESTS_CATALOG) {
                                         TestsCatalogScreen(viewModel = viewModel, onBack = { navController.popBackStack() })

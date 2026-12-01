@@ -145,6 +145,19 @@
     <string name="no_doctor_selected_title">Pick a Doctor to View Commission</string>
     <string name="no_doctor_selected_sub">Select any doctor to view date-wise patient rows, department split, and export PDF or CSV.</string>
 
+    <!-- All Doctors Commission Screen -->
+    <string name="all_doctors_commission_title">All Doctors Commission</string>
+    <string name="all_doctors_commission_sub">Summary &amp; statements for all doctors</string>
+    <string name="all_doctors_chip">All doctors</string>
+    <string name="only_with_entries_chip">Only doctors with entries in range</string>
+    <string name="sort_name_az">Name A-Z</string>
+    <string name="sort_commission_desc">Commission high to low</string>
+    <string name="sort_pending_desc">Pending high to low</string>
+    <string name="total_doctors_label">Doctors</string>
+    <string name="detailed_patient_wise_label">Detailed (patient-wise per doctor)</string>
+    <string name="no_entries_in_range">No entries in this range</string>
+    <string name="sr_no_col">Sr.</string>
+
     <!-- Departments & Pickers -->
     <string name="dept_all">All</string>
     <string name="dept_usg">USG</string>

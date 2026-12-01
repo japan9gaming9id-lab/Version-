@@ -945,4 +945,76 @@ class LabDatabaseRobolectricTest {
         val auditLogs = db.auditLogDao().getAll()
         assertTrue(auditLogs.any { it.action == AuditAction.DUPLICATE_CLEANUP })
     }
+
+    @Test
+    fun `all doctors summary and detailed pdf generate cleanly for 0 1 128 and 500 doctors`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        fun buildReport(docCount: Int): com.example.domain.AllDoctorsCommissionReport {
+            val doctors = (1..docCount).map { i ->
+                DoctorEntity(id = "rd_$i", name = "Dr. डॉक्टर $i", clinic = "Address $i")
+            }
+            val entries = doctors.map { doc ->
+                com.example.data.local.entity.PatientEntryWithDetails(
+                    entry = PatientEntryEntity(
+                        id = "re_${doc.id}",
+                        entryDate = "2026-11-20",
+                        serialNo = 1,
+                        patientName = "Patient ${doc.id}",
+                        doctorId = doc.id,
+                        doctorNameSnapshot = doc.name,
+                        totalOriginalPricePaise = 1000_00L,
+                        discountPaise = 0L,
+                        finalCollectedPaise = 1000_00L,
+                        totalCommissionPaise = 500_00L
+                    ),
+                    tests = listOf(
+                        EntryTestEntity(
+                            id = "ret_${doc.id}",
+                            entryId = "re_${doc.id}",
+                            testId = "t1",
+                            testNameSnapshot = "USG W/A",
+                            categorySnapshot = "USG",
+                            levelSnapshot = TestLevel.NORMAL,
+                            departmentSnapshot = TestDepartment.USG,
+                            catalogPricePaise = 1000_00L,
+                            entryPricePaise = 1000_00L
+                        )
+                    ),
+                    commissions = listOf(
+                        EntryCommissionEntity(
+                            id = "rec_${doc.id}",
+                            entryId = "re_${doc.id}",
+                            entryTestId = "ret_${doc.id}",
+                            doctorId = doc.id,
+                            sourceRule = CommissionRuleSource.TEST_LEVEL,
+                            rateType = CommissionRateType.PERCENT,
+                            rateValue = 5000L,
+                            basePricePaise = 1000_00L,
+                            commissionPaise = 500_00L
+                        )
+                    )
+                )
+            }
+            return com.example.domain.DoctorCommissionCalculator.buildAllDoctorsCommissionReport(
+                doctors = doctors,
+                allEntries = entries,
+                allPayments = emptyList(),
+                fromDate = "2026-11-01",
+                toDate = "2026-11-30"
+            )
+        }
+
+        listOf(0, 1, 128, 500).forEach { count ->
+            val report = buildReport(count)
+            val summaryPdf = com.example.pdf.AllDoctorsPdfGenerator.generateAllDoctorsSummaryPdf(context, report)
+            assertTrue(summaryPdf.exists())
+            assertTrue(summaryPdf.length() > 0L)
+            summaryPdf.delete()
+
+            val detailedPdf = com.example.pdf.AllDoctorsPdfGenerator.generateAllDoctorsDetailedPdf(context, report)
+            assertTrue(detailedPdf.exists())
+            assertTrue(detailedPdf.length() > 0L)
+            detailedPdf.delete()
+        }
+    }
 }

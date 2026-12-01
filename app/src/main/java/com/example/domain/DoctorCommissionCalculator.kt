@@ -78,6 +78,41 @@ data class PatientSuggestion(
     val patientMobile: String
 )
 
+enum class AllDoctorsSortOption {
+    NAME_ASC,
+    COMMISSION_DESC,
+    PENDING_DESC
+}
+
+data class AllDoctorsDoctorSummaryRow(
+    val srNo: Int,
+    val doctor: DoctorEntity,
+    val patientCount: Int,
+    val testCount: Int,
+    val billedPaise: Long,
+    val commissionPaise: Long,
+    val paidInRangePaise: Long,
+    val pendingOverallPaise: Long,
+    val patientRows: List<DoctorCommissionPatientRow>
+)
+
+data class AllDoctorsCommissionReport(
+    val fromDate: String,
+    val toDate: String,
+    val departmentFilter: DepartmentFilter,
+    val onlyWithEntriesInRange: Boolean,
+    val sortOption: AllDoctorsSortOption,
+    val searchQuery: String,
+    val totalDoctors: Int,
+    val totalPatients: Int,
+    val totalTests: Int,
+    val totalBilledPaise: Long,
+    val totalCommissionPaise: Long,
+    val totalPaidInRangePaise: Long,
+    val totalPendingOverallPaise: Long,
+    val rows: List<AllDoctorsDoctorSummaryRow>
+)
+
 object DoctorCommissionCalculator {
 
     fun resolvePresetDates(
@@ -286,6 +321,189 @@ object DoctorCommissionCalculator {
             departmentSplit = deptSplit,
             dateGroupsNewestFirst = newestGroups,
             dateGroupsChronological = chronoGroups
+        )
+    }
+
+    fun buildAllDoctorsCommissionReport(
+        doctors: List<DoctorEntity>,
+        allEntries: List<PatientEntryWithDetails>,
+        allPayments: List<PaymentEntity>,
+        fromDate: String,
+        toDate: String,
+        departmentFilter: DepartmentFilter = DepartmentFilter.ALL,
+        onlyWithEntriesInRange: Boolean = true,
+        sortOption: AllDoctorsSortOption = AllDoctorsSortOption.NAME_ASC,
+        searchQuery: String = "",
+        includePatientRows: Boolean = true
+    ): AllDoctorsCommissionReport {
+        val effectiveFrom = if (fromDate <= toDate) fromDate else toDate
+        val effectiveTo = if (fromDate <= toDate) toDate else fromDate
+        val targetDept = when (departmentFilter) {
+            DepartmentFilter.ALL -> null
+            DepartmentFilter.USG -> TestDepartment.USG
+            DepartmentFilter.PATHOLOGY -> TestDepartment.PATHOLOGY
+            DepartmentFilter.XRAY -> TestDepartment.XRAY
+        }
+
+        val docIds = doctors.mapTo(HashSet(doctors.size * 2 + 1)) { it.id }
+
+        val allTimeCommByDoc = HashMap<String, Long>(doctors.size + 4)
+        val rangePatientsByDoc = HashMap<String, Int>(doctors.size + 4)
+        val rangeTestsByDoc = HashMap<String, Int>(doctors.size + 4)
+        val rangeBilledByDoc = HashMap<String, Long>(doctors.size + 4)
+        val rangeCommByDoc = HashMap<String, Long>(doctors.size + 4)
+        val rangeRowsByDoc = if (includePatientRows) {
+            HashMap<String, MutableList<DoctorCommissionPatientRow>>(doctors.size + 4)
+        } else {
+            null
+        }
+
+        for (item in allEntries) {
+            val docId = item.entry.doctorId ?: continue // Exclude Self / No Doctor
+            if (!docIds.contains(docId)) continue
+
+            allTimeCommByDoc[docId] = (allTimeCommByDoc[docId] ?: 0L) + item.entry.totalCommissionPaise
+
+            val entryDate = item.entry.entryDate
+            if (entryDate < effectiveFrom || entryDate > effectiveTo) continue
+
+            if (targetDept == null) {
+                rangePatientsByDoc[docId] = (rangePatientsByDoc[docId] ?: 0) + 1
+                rangeTestsByDoc[docId] = (rangeTestsByDoc[docId] ?: 0) + item.tests.size
+                rangeBilledByDoc[docId] = (rangeBilledByDoc[docId] ?: 0L) + item.entry.finalCollectedPaise
+                rangeCommByDoc[docId] = (rangeCommByDoc[docId] ?: 0L) + item.entry.totalCommissionPaise
+
+                if (rangeRowsByDoc != null) {
+                    rangeRowsByDoc.getOrPut(docId) { mutableListOf() }.add(
+                        DoctorCommissionPatientRow(
+                            entryId = item.entry.id,
+                            entryDate = entryDate,
+                            serialNo = item.entry.serialNo,
+                            patientName = item.entry.patientName,
+                            testsSummary = item.tests.joinToString(", ") { it.testNameSnapshot }.ifBlank { "-" },
+                            testCount = item.tests.size,
+                            departments = item.tests.map { it.departmentSnapshot }.toSet(),
+                            billedPaise = item.entry.finalCollectedPaise,
+                            commissionPaise = item.entry.totalCommissionPaise
+                        )
+                    )
+                }
+            } else {
+                val matchingTests = item.tests.filter { it.departmentSnapshot == targetDept }
+                if (matchingTests.isEmpty()) continue
+                val commByTest = item.commissions.associateBy { it.entryTestId }
+                val billed = matchingTests.sumOf { it.entryPricePaise }
+                val comm = matchingTests.sumOf { commByTest[it.id]?.commissionPaise ?: 0L }
+
+                rangePatientsByDoc[docId] = (rangePatientsByDoc[docId] ?: 0) + 1
+                rangeTestsByDoc[docId] = (rangeTestsByDoc[docId] ?: 0) + matchingTests.size
+                rangeBilledByDoc[docId] = (rangeBilledByDoc[docId] ?: 0L) + billed
+                rangeCommByDoc[docId] = (rangeCommByDoc[docId] ?: 0L) + comm
+
+                if (rangeRowsByDoc != null) {
+                    rangeRowsByDoc.getOrPut(docId) { mutableListOf() }.add(
+                        DoctorCommissionPatientRow(
+                            entryId = item.entry.id,
+                            entryDate = entryDate,
+                            serialNo = item.entry.serialNo,
+                            patientName = item.entry.patientName,
+                            testsSummary = matchingTests.joinToString(", ") { it.testNameSnapshot }.ifBlank { "-" },
+                            testCount = matchingTests.size,
+                            departments = setOf(targetDept),
+                            billedPaise = billed,
+                            commissionPaise = comm
+                        )
+                    )
+                }
+            }
+        }
+
+        val allTimePaidByDoc = HashMap<String, Long>(doctors.size + 4)
+        val rangePaidByDoc = HashMap<String, Long>(doctors.size + 4)
+        for (p in allPayments) {
+            val docId = p.doctorId
+            if (!docIds.contains(docId)) continue
+            allTimePaidByDoc[docId] = (allTimePaidByDoc[docId] ?: 0L) + p.amountPaise
+            if (p.paymentDate >= effectiveFrom && p.paymentDate <= effectiveTo) {
+                rangePaidByDoc[docId] = (rangePaidByDoc[docId] ?: 0L) + p.amountPaise
+            }
+        }
+
+        val filtered = ArrayList<AllDoctorsDoctorSummaryRow>(doctors.size)
+        for (doc in doctors) {
+            val patients = rangePatientsByDoc[doc.id] ?: 0
+            if (onlyWithEntriesInRange && patients == 0) continue
+            if (!matchesDoctorQuery(doc, searchQuery)) continue
+
+            val tests = rangeTestsByDoc[doc.id] ?: 0
+            val billed = rangeBilledByDoc[doc.id] ?: 0L
+            val comm = rangeCommByDoc[doc.id] ?: 0L
+            val paidInRange = rangePaidByDoc[doc.id] ?: 0L
+            val pendingOverall = doc.openingBalancePaise + (allTimeCommByDoc[doc.id] ?: 0L) - (allTimePaidByDoc[doc.id] ?: 0L)
+            val patientRows = rangeRowsByDoc?.get(doc.id)?.let { buildRunningSerial(it) } ?: emptyList()
+
+            filtered.add(
+                AllDoctorsDoctorSummaryRow(
+                    srNo = 0,
+                    doctor = doc,
+                    patientCount = patients,
+                    testCount = tests,
+                    billedPaise = billed,
+                    commissionPaise = comm,
+                    paidInRangePaise = paidInRange,
+                    pendingOverallPaise = pendingOverall,
+                    patientRows = patientRows
+                )
+            )
+        }
+
+        val comparator = when (sortOption) {
+            AllDoctorsSortOption.NAME_ASC ->
+                compareBy<AllDoctorsDoctorSummaryRow> { it.doctor.name.trim().lowercase() }
+                    .thenBy { it.doctor.clinic.trim().lowercase() }
+            AllDoctorsSortOption.COMMISSION_DESC ->
+                compareByDescending<AllDoctorsDoctorSummaryRow> { it.commissionPaise }
+                    .thenBy { it.doctor.name.trim().lowercase() }
+                    .thenBy { it.doctor.clinic.trim().lowercase() }
+            AllDoctorsSortOption.PENDING_DESC ->
+                compareByDescending<AllDoctorsDoctorSummaryRow> { it.pendingOverallPaise }
+                    .thenBy { it.doctor.name.trim().lowercase() }
+                    .thenBy { it.doctor.clinic.trim().lowercase() }
+        }
+
+        val sorted = filtered.sortedWith(comparator)
+            .mapIndexed { idx, row -> row.copy(srNo = idx + 1) }
+
+        var totalPatients = 0
+        var totalTests = 0
+        var totalBilled = 0L
+        var totalCommission = 0L
+        var totalPaidInRange = 0L
+        var totalPendingOverall = 0L
+        for (row in sorted) {
+            totalPatients += row.patientCount
+            totalTests += row.testCount
+            totalBilled += row.billedPaise
+            totalCommission += row.commissionPaise
+            totalPaidInRange += row.paidInRangePaise
+            totalPendingOverall += row.pendingOverallPaise
+        }
+
+        return AllDoctorsCommissionReport(
+            fromDate = effectiveFrom,
+            toDate = effectiveTo,
+            departmentFilter = departmentFilter,
+            onlyWithEntriesInRange = onlyWithEntriesInRange,
+            sortOption = sortOption,
+            searchQuery = searchQuery,
+            totalDoctors = sorted.size,
+            totalPatients = totalPatients,
+            totalTests = totalTests,
+            totalBilledPaise = totalBilled,
+            totalCommissionPaise = totalCommission,
+            totalPaidInRangePaise = totalPaidInRange,
+            totalPendingOverallPaise = totalPendingOverall,
+            rows = sorted
         )
     }
 

@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Backup
+import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.MedicalServices
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -70,6 +71,7 @@ fun DashboardScreen(
     state: DashboardState,
     onNewEntry: () -> Unit,
     onOpenDoctorCommission: () -> Unit,
+    onOpenAllDoctorsCommission: () -> Unit = {},
     onOpenBackup: () -> Unit,
     onOpenDoctorDetail: (String) -> Unit,
     onOpenEntries: () -> Unit,
@@ -205,6 +207,31 @@ fun DashboardScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Button(
+                            onClick = onOpenAllDoctorsCommission,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color.White.copy(alpha = 0.2f),
+                                contentColor = Color.White
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("dashboard_all_doctors_commission_btn")
+                        ) {
+                            Icon(
+                                Icons.Outlined.Groups,
+                                contentDescription = str(R.string.all_doctors_commission_title),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = str(R.string.all_doctors_commission_title),
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }

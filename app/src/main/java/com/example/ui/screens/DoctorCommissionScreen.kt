@@ -88,6 +88,10 @@ import java.time.LocalDate
 fun DoctorCommissionScreen(
     viewModel: LabViewModel,
     initialDoctorId: String? = null,
+    initialFromDate: String? = null,
+    initialToDate: String? = null,
+    initialPreset: DateRangePreset? = null,
+    initialDepartment: DepartmentFilter? = null,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -106,11 +110,17 @@ fun DoctorCommissionScreen(
     var selectedDoctorId by remember { mutableStateOf(initialDoctorId) }
     var showDoctorPicker by remember { mutableStateOf(false) }
 
-    var activePreset by remember { mutableStateOf(DateRangePreset.THIS_MONTH) }
-    val initialDates = remember { DoctorCommissionCalculator.resolvePresetDates(DateRangePreset.THIS_MONTH) }
+    var activePreset by remember { mutableStateOf(initialPreset ?: DateRangePreset.THIS_MONTH) }
+    val initialDates = remember(initialFromDate, initialToDate, initialPreset) {
+        if (!initialFromDate.isNullOrBlank() && !initialToDate.isNullOrBlank()) {
+            initialFromDate to initialToDate
+        } else {
+            DoctorCommissionCalculator.resolvePresetDates(initialPreset ?: DateRangePreset.THIS_MONTH)
+        }
+    }
     var fromDate by remember { mutableStateOf(initialDates.first) }
     var toDate by remember { mutableStateOf(initialDates.second) }
-    var departmentFilter by remember { mutableStateOf(DepartmentFilter.ALL) }
+    var departmentFilter by remember { mutableStateOf(initialDepartment ?: DepartmentFilter.ALL) }
     var expandedDates by remember { mutableStateOf<Set<String>>(emptySet()) }
     var previewPdfFile by remember { mutableStateOf<File?>(null) }
 

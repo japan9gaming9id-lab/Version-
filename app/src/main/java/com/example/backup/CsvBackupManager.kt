@@ -24,6 +24,7 @@ import com.example.data.model.PaymentSource
 import com.example.data.model.TestDepartment
 import com.example.data.model.TestLevel
 import com.example.data.repository.LabRepository
+import com.example.domain.AllDoctorsCommissionReport
 import com.example.domain.DoctorCommissionReport
 import com.example.domain.MoneyUtils
 import kotlinx.coroutines.sync.withLock
@@ -164,6 +165,86 @@ class CsvBackupManager(
                             "${report.totalPatients} patients, ${report.totalTests} tests",
                             MoneyUtils.paiseToEditableRupees(report.totalBilledPaise),
                             MoneyUtils.paiseToEditableRupees(report.totalCommissionPaise)
+                        )
+                    )
+                )
+            }
+            return sb.toString()
+        }
+
+        fun exportAllDoctorsCommissionCsv(report: AllDoctorsCommissionReport): String {
+            val sb = StringBuilder()
+            sb.append('\uFEFF')
+            sb.appendLine(encodeRow(listOf("MEDICO ULTRASOUND — ALL DOCTORS COMMISSION STATEMENT")))
+            sb.appendLine(
+                encodeRow(
+                    listOf(
+                        "Period", "${report.fromDate} to ${report.toDate}",
+                        "Department", report.departmentFilter.name,
+                        "Filter", if (report.onlyWithEntriesInRange) "Only doctors with entries in range" else "All doctors",
+                        "Sort", report.sortOption.name
+                    )
+                )
+            )
+            sb.appendLine(
+                encodeRow(
+                    listOf(
+                        "Total Doctors", report.totalDoctors.toString(),
+                        "Total Patients", report.totalPatients.toString(),
+                        "Total Tests", report.totalTests.toString(),
+                        "Total Billed", MoneyUtils.formatPaise(report.totalBilledPaise, false),
+                        "Total Commission", MoneyUtils.formatPaise(report.totalCommissionPaise, false),
+                        "Paid (Range)", MoneyUtils.formatPaise(report.totalPaidInRangePaise, false),
+                        "Pending (Overall)", MoneyUtils.formatPaise(report.totalPendingOverallPaise, false)
+                    )
+                )
+            )
+            sb.appendLine()
+            sb.appendLine(
+                encodeRow(
+                    listOf(
+                        "Sr. No.",
+                        "Doctor Name",
+                        "Address",
+                        "Patients",
+                        "Tests",
+                        "Total Billed",
+                        "Total Commission",
+                        "Paid",
+                        "Pending"
+                    )
+                )
+            )
+            report.rows.forEach { row ->
+                sb.appendLine(
+                    encodeRow(
+                        listOf(
+                            row.srNo.toString(),
+                            row.doctor.name,
+                            row.doctor.clinic,
+                            row.patientCount.toString(),
+                            row.testCount.toString(),
+                            MoneyUtils.paiseToEditableRupees(row.billedPaise),
+                            MoneyUtils.paiseToEditableRupees(row.commissionPaise),
+                            MoneyUtils.paiseToEditableRupees(row.paidInRangePaise),
+                            MoneyUtils.paiseToEditableRupees(row.pendingOverallPaise)
+                        )
+                    )
+                )
+            }
+            if (report.rows.isNotEmpty()) {
+                sb.appendLine(
+                    encodeRow(
+                        listOf(
+                            "",
+                            "GRAND TOTAL (${report.totalDoctors} doctors)",
+                            "",
+                            report.totalPatients.toString(),
+                            report.totalTests.toString(),
+                            MoneyUtils.paiseToEditableRupees(report.totalBilledPaise),
+                            MoneyUtils.paiseToEditableRupees(report.totalCommissionPaise),
+                            MoneyUtils.paiseToEditableRupees(report.totalPaidInRangePaise),
+                            MoneyUtils.paiseToEditableRupees(report.totalPendingOverallPaise)
                         )
                     )
                 )

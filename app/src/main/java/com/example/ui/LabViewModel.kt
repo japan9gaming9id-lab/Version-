@@ -36,9 +36,11 @@ import com.example.data.repository.EntrySaveRequest
 import com.example.data.repository.EntrySaveResult
 import com.example.data.repository.MonthLockedException
 import com.example.data.repository.OverpaymentException
+import com.example.domain.AllDoctorsCommissionReport
 import com.example.domain.DateUtils
 import com.example.domain.DoctorCommissionReport
 import com.example.domain.MoneyUtils
+import com.example.pdf.AllDoctorsPdfGenerator
 import com.example.pdf.DoctorStatementPdfGenerator
 import com.example.pdf.ReportPdfGenerator
 import com.example.security.PinHasher
@@ -127,6 +129,7 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
     val isAppLocked: StateFlow<Boolean> = _isAppLocked.asStateFlow()
 
     private val _isInitialDataLoaded = MutableStateFlow(false)
+    val isInitialDataLoaded: StateFlow<Boolean> = _isInitialDataLoaded.asStateFlow()
     private val _isDoctorsLoaded = MutableStateFlow(false)
     val isDoctorsLoaded: StateFlow<Boolean> = _isDoctorsLoaded.asStateFlow()
 
@@ -158,6 +161,7 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
     private var ignoreNextLock: Boolean = false
 
     private var pendingCommissionReport: DoctorCommissionReport? = null
+    private var pendingAllDoctorsReport: Pair<AllDoctorsCommissionReport, Boolean>? = null
 
     val preferences: StateFlow<AppPreferences> = settingsStore.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppPreferences())
@@ -1050,6 +1054,227 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
         } catch (e: Exception) {
             runCatching { resolver.delete(itemUri, null, null) }
             throw e
+        }
+    }
+
+    fun setPendingAllDoctorsReport(report: AllDoctorsCommissionReport, detailed: Boolean) {
+        pendingAllDoctorsReport = report to detailed
+    }
+
+    fun consumePendingAllDoctorsReport(): Pair<AllDoctorsCommissionReport, Boolean>? =
+        pendingAllDoctorsReport.also { pendingAllDoctorsReport = null }
+
+    fun suggestedAllDoctorsCommissionFileName(
+        report: AllDoctorsCommissionReport,
+        extension: String,
+        detailed: Boolean = false
+    ): String {
+        val kind = if (extension == "pdf" && detailed) "Detailed" else "Summary"
+        return "AllDoctors_${kind}_${report.fromDate}_to_${report.toDate}.$extension"
+    }
+
+    fun generateAllDoctorsPdf(
+        report: AllDoctorsCommissionReport,
+        detailed: Boolean,
+        onPdfReady: (File) -> Unit
+    ) {
+        viewModelScope.launch {
+            _isGeneratingPdf.value = true
+            try {
+                val file = withContext(Dispatchers.IO) {
+                    if (detailed) {
+                        AllDoctorsPdfGenerator.generateAllDoctorsDetailedPdf(app, report)
+                    } else {
+                        AllDoctorsPdfGenerator.generateAllDoctorsSummaryPdf(app, report)
+                    }
+                }
+                onPdfReady(file)
+            } catch (e: Exception) {
+                val msg = "PDF error: ${e.message ?: "Unable to generate PDF"}"
+                emitMessage(msg)
+                Toast.makeText(app, msg, Toast.LENGTH_LONG).show()
+            } finally {
+                _isGeneratingPdf.value = false
+            }
+        }
+    }
+
+    fun saveAllDoctorsPdfToUri(uri: Uri?, report: AllDoctorsCommissionReport?, detailed: Boolean) {
+        if (uri == null) return
+        if (report == null) {
+            val msg = "Save failed: No All Doctors report available"
+            emitMessage(msg)
+            Toast.makeText(app, msg, Toast.LENGTH_LONG).show()
+            return
+        }
+        viewModelScope.launch {
+            _isGeneratingPdf.value = true
+            try {
+                withContext(Dispatchers.IO) {
+                    val tempPdf = if (detailed) {
+                        AllDoctorsPdfGenerator.generateAllDoctorsDetailedPdf(app, report)
+                    } else {
+                        AllDoctorsPdfGenerator.generateAllDoctorsSummaryPdf(app, report)
+                    }
+                    try {
+                        val stream = app.contentResolver.openOutputStream(uri, "w")
+                            ?: throw IllegalStateException("Cannot open destination file")
+                        stream.use { out ->
+                            tempPdf.inputStream().use { input ->
+                                input.copyTo(out)
+                            }
+                            out.flush()
+                        }
+                    } finally {
+                        runCatching { tempPdf.delete() }
+                    }
+                }
+                emitMessage("Saved")
+                Toast.makeText(app, "Saved", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                val msg = "Save failed: ${e.message ?: "Write error"}"
+                emitMessage(msg)
+                Toast.makeText(app, msg, Toast.LENGTH_LONG).show()
+            } finally {
+                _isGeneratingPdf.value = false
+            }
+        }
+    }
+
+    fun saveAllDoctorsPdfToDownloads(report: AllDoctorsCommissionReport, detailed: Boolean) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            emitMessage("Save failed: MediaStore Downloads requires Android 10+")
+            return
+        }
+        viewModelScope.launch {
+            _isGeneratingPdf.value = true
+            try {
+                val savedUri = withContext(Dispatchers.IO) {
+                    val tempPdf = if (detailed) {
+                        AllDoctorsPdfGenerator.generateAllDoctorsDetailedPdf(app, report)
+                    } else {
+                        AllDoctorsPdfGenerator.generateAllDoctorsSummaryPdf(app, report)
+                    }
+                    val bytes = try {
+                        tempPdf.readBytes()
+                    } finally {
+                        runCatching { tempPdf.delete() }
+                    }
+                    if (bytes.isEmpty()) {
+                        throw IllegalStateException("Generated PDF was empty")
+                    }
+                    saveBytesToDownloadsFolder(
+                        displayName = suggestedAllDoctorsCommissionFileName(report, "pdf", detailed),
+                        mimeType = "application/pdf",
+                        bytes = bytes
+                    )
+                }
+                _actionEvents.emit(
+                    SnackbarActionEvent(
+                        message = "Saved to Downloads/MedicoCommission",
+                        actionLabel = "Open",
+                        openUri = savedUri,
+                        mimeType = "application/pdf"
+                    )
+                )
+            } catch (e: Exception) {
+                val msg = "Save failed: ${e.message ?: "Downloads write error"}"
+                emitMessage(msg)
+                Toast.makeText(app, msg, Toast.LENGTH_LONG).show()
+            } finally {
+                _isGeneratingPdf.value = false
+            }
+        }
+    }
+
+    fun prepareAllDoctorsCsvForShare(
+        report: AllDoctorsCommissionReport,
+        onCsvReady: (File) -> Unit
+    ) {
+        viewModelScope.launch {
+            _isGeneratingCsv.value = true
+            try {
+                val file = withContext(Dispatchers.IO) {
+                    val csv = CsvBackupManager.exportAllDoctorsCommissionCsv(report)
+                    val dir = File(app.cacheDir, "exports").apply { mkdirs() }
+                    val f = File(dir, "AllDoctors_Commission_${System.currentTimeMillis()}.csv")
+                    f.writeText(csv, Charsets.UTF_8)
+                    f
+                }
+                onCsvReady(file)
+            } catch (e: Exception) {
+                val msg = "CSV error: ${e.message ?: "Unable to generate CSV"}"
+                emitMessage(msg)
+                Toast.makeText(app, msg, Toast.LENGTH_LONG).show()
+            } finally {
+                _isGeneratingCsv.value = false
+            }
+        }
+    }
+
+    fun saveAllDoctorsCsvToUri(uri: Uri?, report: AllDoctorsCommissionReport?) {
+        if (uri == null) return
+        if (report == null) {
+            val msg = "Save failed: No All Doctors report available"
+            emitMessage(msg)
+            Toast.makeText(app, msg, Toast.LENGTH_LONG).show()
+            return
+        }
+        viewModelScope.launch {
+            _isGeneratingCsv.value = true
+            try {
+                withContext(Dispatchers.IO) {
+                    val bytes = CsvBackupManager.exportAllDoctorsCommissionCsv(report).toByteArray(Charsets.UTF_8)
+                    val stream = app.contentResolver.openOutputStream(uri, "w")
+                        ?: throw IllegalStateException("Cannot open destination file")
+                    stream.use { out ->
+                        out.write(bytes)
+                        out.flush()
+                    }
+                }
+                emitMessage("Saved")
+                Toast.makeText(app, "Saved", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                val msg = "Save failed: ${e.message ?: "Write error"}"
+                emitMessage(msg)
+                Toast.makeText(app, msg, Toast.LENGTH_LONG).show()
+            } finally {
+                _isGeneratingCsv.value = false
+            }
+        }
+    }
+
+    fun saveAllDoctorsCsvToDownloads(report: AllDoctorsCommissionReport) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            emitMessage("Save failed: MediaStore Downloads requires Android 10+")
+            return
+        }
+        viewModelScope.launch {
+            _isGeneratingCsv.value = true
+            try {
+                val savedUri = withContext(Dispatchers.IO) {
+                    val bytes = CsvBackupManager.exportAllDoctorsCommissionCsv(report).toByteArray(Charsets.UTF_8)
+                    saveBytesToDownloadsFolder(
+                        displayName = suggestedAllDoctorsCommissionFileName(report, "csv"),
+                        mimeType = "text/csv",
+                        bytes = bytes
+                    )
+                }
+                _actionEvents.emit(
+                    SnackbarActionEvent(
+                        message = "Saved to Downloads/MedicoCommission",
+                        actionLabel = "Open",
+                        openUri = savedUri,
+                        mimeType = "text/csv"
+                    )
+                )
+            } catch (e: Exception) {
+                val msg = "Save failed: ${e.message ?: "Downloads write error"}"
+                emitMessage(msg)
+                Toast.makeText(app, msg, Toast.LENGTH_LONG).show()
+            } finally {
+                _isGeneratingCsv.value = false
+            }
         }
     }
 
