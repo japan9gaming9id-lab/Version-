@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,14 +26,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.CloudDownload
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.NetworkCheck
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -54,8 +59,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -68,11 +75,13 @@ import com.example.R
 import com.example.data.model.PaymentMethod
 import com.example.domain.DateUtils
 import com.example.domain.MoneyUtils
+import com.example.scan.GeminiConnectionTestState
 import com.example.ui.LabViewModel
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.PinConfirmDialog
 import com.example.ui.theme.AppLanguage
 import com.example.ui.theme.JetBrainsMono
+import com.example.ui.theme.MedicoEmerald
 import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.str
 import java.text.SimpleDateFormat
@@ -88,6 +97,10 @@ fun SettingsScreen(
     BackHandler(onBack = onBack)
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val commSettings by viewModel.commissionSettings.collectAsStateWithLifecycle()
+    val testConnState by viewModel.geminiTestConnectionState.collectAsStateWithLifecycle()
+    val availableModelsState by viewModel.availableModelsState.collectAsStateWithLifecycle()
+    val clipboard = LocalClipboardManager.current
+    val copiedToastText = str(R.string.scan_copied_details)
 
     var normalPct by remember(commSettings) { mutableStateOf(MoneyUtils.bpsToEditablePercent(commSettings.normalPercentBps)) }
     var level2Pct by remember(commSettings) { mutableStateOf(MoneyUtils.bpsToEditablePercent(commSettings.level2PercentBps)) }
@@ -96,6 +109,7 @@ fun SettingsScreen(
     var globalPct by remember(commSettings) { mutableStateOf(MoneyUtils.bpsToEditablePercent(commSettings.globalPercentBps)) }
     var geminiApiKeyInput by remember(prefs.geminiApiKey) { mutableStateOf(prefs.geminiApiKey) }
     var geminiModelInput by remember(prefs.geminiModel) { mutableStateOf(prefs.geminiModel) }
+    var geminiFallbackModelInput by remember(prefs.geminiFallbackModel) { mutableStateOf(prefs.geminiFallbackModel) }
     var showGeminiApiKey by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -299,7 +313,10 @@ fun SettingsScreen(
                         )
                         OutlinedTextField(
                             value = geminiApiKeyInput,
-                            onValueChange = { geminiApiKeyInput = it },
+                            onValueChange = {
+                                geminiApiKeyInput = it
+                                viewModel.resetGeminiConnectionTest()
+                            },
                             label = { Text(str(R.string.gemini_api_key)) },
                             visualTransformation = if (showGeminiApiKey) VisualTransformation.None else PasswordVisualTransformation(),
                             trailingIcon = {
@@ -318,26 +335,199 @@ fun SettingsScreen(
                         )
                         OutlinedTextField(
                             value = geminiModelInput,
-                            onValueChange = { geminiModelInput = it },
+                            onValueChange = {
+                                geminiModelInput = it
+                                viewModel.resetGeminiConnectionTest()
+                            },
                             label = { Text(str(R.string.gemini_model_name)) },
                             singleLine = true,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("settings_gemini_model_input")
                         )
-                        Button(
-                            onClick = { viewModel.setGeminiSettings(geminiApiKeyInput, geminiModelInput) },
+                        OutlinedTextField(
+                            value = geminiFallbackModelInput,
+                            onValueChange = { geminiFallbackModelInput = it },
+                            label = { Text(str(R.string.gemini_fallback_model_name)) },
+                            singleLine = true,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .testTag("settings_gemini_fallback_model_input")
+                        )
+                        Button(
+                            onClick = {
+                                viewModel.setGeminiSettings(
+                                    geminiApiKeyInput,
+                                    geminiModelInput,
+                                    geminiFallbackModelInput
+                                )
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                                 .testTag("settings_save_gemini_btn")
                         ) {
                             Text(str(R.string.save))
+                        }
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.testGeminiConnection(geminiApiKeyInput, geminiModelInput)
+                                },
+                                enabled = testConnState !is GeminiConnectionTestState.Testing,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_test_gemini_connection_btn")
+                            ) {
+                                if (testConnState is GeminiConnectionTestState.Testing) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(str(R.string.gemini_testing_connection))
+                                } else {
+                                    Icon(Icons.Outlined.NetworkCheck, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(str(R.string.gemini_test_connection))
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { viewModel.loadAvailableGeminiModels(geminiApiKeyInput) },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_load_gemini_models_btn")
+                            ) {
+                                Icon(Icons.Outlined.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(str(R.string.gemini_load_models))
+                            }
+                        }
+
+                        when (val conn = testConnState) {
+                            GeminiConnectionTestState.Idle,
+                            GeminiConnectionTestState.Testing -> Unit
+                            is GeminiConnectionTestState.Success -> {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MedicoEmerald.copy(alpha = 0.14f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("settings_gemini_test_success")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = "HTTP 200 • ${conn.modelUsed}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontFamily = JetBrainsMono,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MedicoEmerald
+                                        )
+                                        Text(
+                                            text = conn.replyText,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
+                            is GeminiConnectionTestState.Failure -> {
+                                val detail = conn.errorDetail
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("settings_gemini_test_failure")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = detail.summary,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                        if (detail.httpStatus != null || detail.errorStatus.isNotBlank()) {
+                                            Text(
+                                                text = listOfNotNull(
+                                                    detail.httpStatus?.let { "HTTP $it" },
+                                                    detail.errorStatus.takeIf { it.isNotBlank() }
+                                                ).joinToString(" • "),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = JetBrainsMono,
+                                                color = MaterialTheme.colorScheme.onErrorContainer
+                                            )
+                                        }
+                                        if (detail.modelUsed.isNotBlank()) {
+                                            Text(
+                                                text = str(R.string.scan_model_used_fmt, detail.modelUsed),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = JetBrainsMono,
+                                                color = MaterialTheme.colorScheme.onErrorContainer
+                                            )
+                                        }
+                                        if (!detail.retryDelay.isNullOrBlank()) {
+                                            Text(
+                                                text = "retryDelay: ${detail.retryDelay}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = JetBrainsMono,
+                                                color = MaterialTheme.colorScheme.onErrorContainer
+                                            )
+                                        }
+                                        if (detail.errorMessage.isNotBlank()) {
+                                            Text(
+                                                text = detail.errorMessage,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onErrorContainer
+                                            )
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            TextButton(
+                                                onClick = {
+                                                    clipboard.setText(AnnotatedString(detail.toCopyableText()))
+                                                    viewModel.emitMessage(copiedToastText)
+                                                }
+                                            ) {
+                                                Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(str(R.string.scan_copy_details))
+                                            }
+                                            if (detail.isModelNotFoundError) {
+                                                OutlinedButton(
+                                                    onClick = { viewModel.loadAvailableGeminiModels(geminiApiKeyInput) }
+                                                ) {
+                                                    Text(str(R.string.gemini_load_models))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
         }
     }
+
+    AvailableGeminiModelsDialog(
+        state = availableModelsState,
+        currentModel = geminiModelInput,
+        onSelectModel = { picked ->
+            geminiModelInput = picked
+            viewModel.selectAvailableGeminiModel(picked)
+        },
+        onCopiedDetails = { viewModel.emitMessage(copiedToastText) },
+        onDismiss = { viewModel.dismissAvailableGeminiModels() }
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

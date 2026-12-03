@@ -323,9 +323,21 @@
     <string name="scan_err_format_unsupported">Format not supported</string>
     <string name="scan_err_image_too_large">Image too large</string>
     <string name="scan_err_permission_denied">Permission denied</string>
-    <string name="scan_retrying_busy_fmt">Google is busy, retrying (%1$d of %2$d)...</string>
-    <string name="scan_trying_fallback_model">Google is busy, trying backup model...</string>
-    <string name="scan_server_busy_error">Google server is busy. Try again in a few minutes.</string>
+    <string name="scan_retrying_busy_fmt">Retrying (%1$d of %2$d)...</string>
+    <string name="scan_trying_fallback_fmt">Trying fallback model (%1$s)...</string>
+    <string name="scan_server_busy_error">Google server unavailable or overloaded.</string>
+    <string name="gemini_fallback_model_name">Fallback model name (optional)</string>
+    <string name="gemini_test_connection">Test connection</string>
+    <string name="gemini_testing_connection">Testing connection...</string>
+    <string name="gemini_load_models">Load available models</string>
+    <string name="gemini_loading_models">Loading available models...</string>
+    <string name="gemini_available_models_title">Available Gemini Models</string>
+    <string name="gemini_no_models_found">No compatible generateContent models found.</string>
+    <string name="scan_split_page">Split page</string>
+    <string name="scan_copy_details">Copy details</string>
+    <string name="scan_copied_details">Error details copied</string>
+    <string name="scan_model_used_fmt">Model: %1$s</string>
+    <string name="scan_image_size_fmt">Image: %1$d KB</string>
 
     <!-- General -->
     <string name="ok">OK</string>

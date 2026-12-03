@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Merge
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -64,8 +66,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,8 +83,8 @@ import com.example.domain.MatchedTestLine
 import com.example.domain.MergedPatientEntry
 import com.example.domain.MoneyUtils
 import com.example.domain.RegisterPageType
+import com.example.scan.GeminiAvailableModelsState
 import com.example.scan.GeminiRegisterScanner
-import com.example.scan.GeminiRetryPolicy
 import com.example.scan.PageReadStatus
 import com.example.scan.RegisterImageUtils
 import com.example.scan.RegisterPagePhoto
@@ -100,8 +104,11 @@ fun ScanPageSectionCard(
     onCameraClick: () -> Unit,
     onGalleryClick: () -> Unit,
     onRotate90: (String) -> Unit,
+    onToggleSplitPage: (String) -> Unit,
     onRemovePage: (String) -> Unit,
     onRetryPage: (String) -> Unit,
+    onLoadAvailableModels: () -> Unit,
+    onCopiedDetails: () -> Unit,
     tagPrefix: String
 ) {
     Surface(
@@ -168,8 +175,11 @@ fun ScanPageSectionCard(
                             pageType = pageType,
                             isReading = isReading,
                             onRotate90 = { onRotate90(photo.id) },
+                            onToggleSplitPage = { onToggleSplitPage(photo.id) },
                             onRemove = { onRemovePage(photo.id) },
-                            onRetry = { onRetryPage(photo.id) }
+                            onRetry = { onRetryPage(photo.id) },
+                            onLoadAvailableModels = onLoadAvailableModels,
+                            onCopiedDetails = onCopiedDetails
                         )
                     }
                 }
@@ -184,10 +194,14 @@ private fun RegisterPhotoThumbnailCard(
     pageType: RegisterPageType,
     isReading: Boolean,
     onRotate90: () -> Unit,
+    onToggleSplitPage: () -> Unit,
     onRemove: () -> Unit,
-    onRetry: () -> Unit
+    onRetry: () -> Unit,
+    onLoadAvailableModels: () -> Unit,
+    onCopiedDetails: () -> Unit
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     var thumbRetryNonce by remember(photo.id) { mutableIntStateOf(0) }
     var thumbBitmap by remember(photo.id, photo.uriString, photo.rotationDegrees, thumbRetryNonce) {
         mutableStateOf<Bitmap?>(null)
@@ -252,14 +266,14 @@ private fun RegisterPhotoThumbnailCard(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
         modifier = Modifier
-            .width(156.dp)
+            .width(196.dp)
             .border(1.5.dp, borderColor, RoundedCornerShape(12.dp))
     ) {
-        Column(modifier = Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(112.dp)
+                    .height(118.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center
@@ -358,25 +372,173 @@ private fun RegisterPhotoThumbnailCard(
                 }
             }
 
-            if (activeThumbError != null) {
+            // Split page toggle (default ON for tall portrait register pages with many rows)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 36.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(enabled = !isReading) { onToggleSplitPage() }
+                    .padding(horizontal = 2.dp)
+                    .testTag("scan_split_page_toggle_${photo.id}")
+            ) {
+                Checkbox(
+                    checked = photo.splitPage,
+                    onCheckedChange = { onToggleSplitPage() },
+                    enabled = !isReading,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = activeThumbError.technicalReason,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
+                    text = str(R.string.scan_split_page),
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-            } else if (!photo.errorMessage.isNullOrBlank()) {
-                val localizedPageErr = if (photo.errorMessage == GeminiRetryPolicy.SERVER_BUSY_ERROR_MESSAGE) {
-                    str(R.string.scan_server_busy_error)
-                } else {
-                    photo.errorMessage
+            }
+
+            val errDetail = photo.errorDetail
+            if (activeThumbError != null) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = localizedThumbErrorTitle.ifBlank { activeThumbError.userMessage },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        Text(
+                            text = activeThumbError.technicalReason,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        TextButton(
+                            onClick = {
+                                val text = "${activeThumbError.userMessage}\n${activeThumbError.technicalReason}"
+                                clipboard.setText(AnnotatedString(text))
+                                onCopiedDetails()
+                            },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                            modifier = Modifier.heightIn(min = 32.dp)
+                        ) {
+                            Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(13.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(str(R.string.scan_copy_details), style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
                 }
+            } else if (errDetail != null) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("scan_thumb_error_box_${photo.id}")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(7.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = errDetail.summary,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        if (errDetail.httpStatus != null || errDetail.errorStatus.isNotBlank()) {
+                            Text(
+                                text = listOfNotNull(
+                                    errDetail.httpStatus?.let { "HTTP $it" },
+                                    errDetail.errorStatus.takeIf { it.isNotBlank() }
+                                ).joinToString(" • "),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMono,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                        if (errDetail.modelUsed.isNotBlank()) {
+                            Text(
+                                text = str(R.string.scan_model_used_fmt, errDetail.modelUsed),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMono,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (errDetail.imageSizeKb > 0) {
+                            Text(
+                                text = str(R.string.scan_image_size_fmt, errDetail.imageSizeKb),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMono,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                        if (!errDetail.retryDelay.isNullOrBlank()) {
+                            Text(
+                                text = "retryDelay: ${errDetail.retryDelay}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMono,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                        if (errDetail.errorMessage.isNotBlank()) {
+                            Text(
+                                text = errDetail.errorMessage,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(errDetail.toCopyableText()))
+                                onCopiedDetails()
+                            },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                            modifier = Modifier
+                                .heightIn(min = 32.dp)
+                                .testTag("scan_copy_details_btn_${photo.id}")
+                        ) {
+                            Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(13.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(str(R.string.scan_copy_details), style = MaterialTheme.typography.labelSmall)
+                        }
+                        if (errDetail.isModelNotFoundError) {
+                            OutlinedButton(
+                                onClick = onLoadAvailableModels,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 34.dp)
+                            ) {
+                                Text(
+                                    text = str(R.string.gemini_load_models),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            } else if (!photo.errorMessage.isNullOrBlank()) {
                 Text(
-                    text = localizedPageErr,
+                    text = photo.errorMessage,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.error,
-                    maxLines = 3,
+                    maxLines = 4,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -389,7 +551,7 @@ private fun RegisterPhotoThumbnailCard(
                 IconButton(
                     onClick = onRotate90,
                     enabled = !isReading,
-                    modifier = Modifier.size(40.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
                         Icons.AutoMirrored.Outlined.RotateRight,
@@ -400,7 +562,7 @@ private fun RegisterPhotoThumbnailCard(
                 IconButton(
                     onClick = onRemove,
                     enabled = !isReading,
-                    modifier = Modifier.size(40.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
                         Icons.Outlined.Close,
@@ -455,6 +617,152 @@ private fun RegisterPhotoThumbnailCard(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+fun AvailableGeminiModelsDialog(
+    state: GeminiAvailableModelsState,
+    currentModel: String,
+    onSelectModel: (String) -> Unit,
+    onCopiedDetails: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val clipboard = LocalClipboardManager.current
+    when (state) {
+        GeminiAvailableModelsState.Idle -> Unit
+        GeminiAvailableModelsState.Loading -> {
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                title = { Text(str(R.string.gemini_available_models_title)) },
+                text = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
+                        Text(str(R.string.gemini_loading_models))
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = onDismiss) { Text(str(R.string.cancel)) }
+                }
+            )
+        }
+        is GeminiAvailableModelsState.Error -> {
+            val detail = state.errorDetail
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                title = { Text(str(R.string.gemini_available_models_title)) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = detail.summary,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        if (detail.httpStatus != null || detail.errorStatus.isNotBlank()) {
+                            Text(
+                                text = listOfNotNull(
+                                    detail.httpStatus?.let { "HTTP $it" },
+                                    detail.errorStatus.takeIf { it.isNotBlank() }
+                                ).joinToString(" • "),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = JetBrainsMono
+                            )
+                        }
+                        if (detail.errorMessage.isNotBlank()) {
+                            Text(
+                                text = detail.errorMessage,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(detail.toCopyableText()))
+                                onCopiedDetails()
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(str(R.string.scan_copy_details))
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = onDismiss) { Text(str(R.string.close)) }
+                }
+            )
+        }
+        is GeminiAvailableModelsState.Loaded -> {
+            val models = state.models
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                title = { Text(str(R.string.gemini_available_models_title)) },
+                text = {
+                    if (models.isEmpty()) {
+                        Text(str(R.string.gemini_no_models_found))
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 360.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(models, key = { it.id }) { option ->
+                                val isCurrent = option.id.equals(currentModel.trim(), ignoreCase = true)
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isCurrent) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                    },
+                                    onClick = { onSelectModel(option.id) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("gemini_model_option_${option.id}")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = option.id,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontFamily = JetBrainsMono,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isCurrent) {
+                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            }
+                                        )
+                                        if (option.displayName.isNotBlank() &&
+                                            !option.displayName.equals(option.id, ignoreCase = true)
+                                        ) {
+                                            Text(
+                                                text = option.displayName,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = onDismiss) { Text(str(R.string.close)) }
+                }
+            )
         }
     }
 }

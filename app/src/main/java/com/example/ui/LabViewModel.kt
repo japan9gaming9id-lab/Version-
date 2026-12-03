@@ -56,6 +56,8 @@ import com.example.domain.TestMatchResult
 import com.example.pdf.AllDoctorsPdfGenerator
 import com.example.pdf.DoctorStatementPdfGenerator
 import com.example.pdf.ReportPdfGenerator
+import com.example.scan.GeminiAvailableModelsState
+import com.example.scan.GeminiConnectionTestState
 import com.example.scan.GeminiRegisterScanner
 import com.example.scan.GeminiRetryPolicy
 import com.example.scan.PageReadStatus
@@ -186,6 +188,16 @@ class LabViewModel(
     private val _scanState = MutableStateFlow(ScanRegisterUiState())
     val scanState: StateFlow<ScanRegisterUiState> = _scanState.asStateFlow()
     private var scanPagesJob: Job? = null
+
+    private val _geminiTestConnectionState =
+        MutableStateFlow<GeminiConnectionTestState>(GeminiConnectionTestState.Idle)
+    val geminiTestConnectionState: StateFlow<GeminiConnectionTestState> =
+        _geminiTestConnectionState.asStateFlow()
+
+    private val _availableModelsState =
+        MutableStateFlow<GeminiAvailableModelsState>(GeminiAvailableModelsState.Idle)
+    val availableModelsState: StateFlow<GeminiAvailableModelsState> =
+        _availableModelsState.asStateFlow()
 
     @Volatile
     private var ignoreNextLock: Boolean = false
@@ -420,11 +432,53 @@ class LabViewModel(
         viewModelScope.launch { settingsStore.setLanguage(language) }
     }
 
-    fun setGeminiSettings(apiKey: String, model: String) {
+    fun setGeminiSettings(apiKey: String, model: String, fallbackModel: String = "") {
         viewModelScope.launch {
-            settingsStore.setGeminiSettings(apiKey, model)
+            settingsStore.setGeminiSettings(apiKey, model, fallbackModel)
             emitMessage("Gemini settings saved")
         }
+    }
+
+    fun selectAvailableGeminiModel(modelId: String) {
+        viewModelScope.launch {
+            val cleaned = modelId.trim()
+            if (cleaned.isNotEmpty()) {
+                settingsStore.setGeminiModel(cleaned)
+                _availableModelsState.value = GeminiAvailableModelsState.Idle
+                _geminiTestConnectionState.value = GeminiConnectionTestState.Idle
+                emitMessage("Model set to $cleaned")
+            }
+        }
+    }
+
+    fun testGeminiConnection(apiKey: String, model: String) {
+        if (_geminiTestConnectionState.value is GeminiConnectionTestState.Testing) return
+        viewModelScope.launch {
+            _geminiTestConnectionState.value = GeminiConnectionTestState.Testing
+            val result = GeminiRegisterScanner.testConnection(
+                apiKey = apiKey,
+                model = model.trim().ifBlank { AppPreferences.DEFAULT_GEMINI_MODEL }
+            )
+            _geminiTestConnectionState.value = result
+        }
+    }
+
+    fun resetGeminiConnectionTest() {
+        if (_geminiTestConnectionState.value !is GeminiConnectionTestState.Idle) {
+            _geminiTestConnectionState.value = GeminiConnectionTestState.Idle
+        }
+    }
+
+    fun loadAvailableGeminiModels(apiKey: String = preferences.value.geminiApiKey) {
+        if (_availableModelsState.value is GeminiAvailableModelsState.Loading) return
+        viewModelScope.launch {
+            _availableModelsState.value = GeminiAvailableModelsState.Loading
+            _availableModelsState.value = GeminiRegisterScanner.fetchAvailableModels(apiKey)
+        }
+    }
+
+    fun dismissAvailableGeminiModels() {
+        _availableModelsState.value = GeminiAvailableModelsState.Idle
     }
 
     fun updateCommissionSettings(
@@ -1461,6 +1515,50 @@ class LabViewModel(
             }
         }
         persistScanUrisToSavedState()
+        added.forEach { photo ->
+            viewModelScope.launch {
+                val shouldSplit = GeminiRegisterScanner.detectDefaultSplitPage(
+                    context = app,
+                    uri = Uri.parse(photo.uriString)
+                )
+                if (shouldSplit) {
+                    _scanState.update { state ->
+                        val updater: (RegisterPagePhoto) -> RegisterPagePhoto = { p ->
+                            if (p.id == photo.id && p.status == PageReadStatus.PENDING && !p.splitPage) {
+                                p.copy(splitPage = true)
+                            } else {
+                                p
+                            }
+                        }
+                        state.copy(
+                            usgPages = state.usgPages.map(updater),
+                            pathologyPages = state.pathologyPages.map(updater)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun toggleScanPhotoSplitPage(pageId: String) {
+        _scanState.update { state ->
+            val updater: (RegisterPagePhoto) -> RegisterPagePhoto = { p ->
+                if (p.id == pageId) {
+                    p.copy(
+                        splitPage = !p.splitPage,
+                        status = if (p.status == PageReadStatus.ERROR) PageReadStatus.PENDING else p.status,
+                        errorMessage = null,
+                        errorDetail = null
+                    )
+                } else {
+                    p
+                }
+            }
+            state.copy(
+                usgPages = state.usgPages.map(updater),
+                pathologyPages = state.pathologyPages.map(updater)
+            )
+        }
     }
 
     fun rotateScanPhoto90(pageId: String) {
@@ -1470,7 +1568,8 @@ class LabViewModel(
                     p.copy(
                         rotationDegrees = (p.rotationDegrees + 90) % 360,
                         status = PageReadStatus.PENDING,
-                        errorMessage = null
+                        errorMessage = null,
+                        errorDetail = null
                     )
                 } else {
                     p
@@ -1502,6 +1601,7 @@ class LabViewModel(
         val prefs = preferences.value
         val apiKey = prefs.geminiApiKey.trim()
         val model = prefs.geminiModel.trim().ifBlank { AppPreferences.DEFAULT_GEMINI_MODEL }
+        val fallbackModel = prefs.geminiFallbackModel.trim()
         if (apiKey.isBlank()) {
             emitMessage("Add API key in Settings")
             return
@@ -1524,7 +1624,12 @@ class LabViewModel(
             _scanState.update { state ->
                 val resetStatus: (RegisterPagePhoto) -> RegisterPagePhoto = { p ->
                     if (p.id in targetIds) {
-                        p.copy(status = PageReadStatus.PENDING, errorMessage = null, extractedRows = emptyList())
+                        p.copy(
+                            status = PageReadStatus.PENDING,
+                            errorMessage = null,
+                            errorDetail = null,
+                            extractedRows = emptyList()
+                        )
                     } else {
                         p
                     }
@@ -1550,7 +1655,15 @@ class LabViewModel(
 
                     _scanState.update { state ->
                         val markReading: (RegisterPagePhoto) -> RegisterPagePhoto = { p ->
-                            if (p.id == page.id) p.copy(status = PageReadStatus.READING, errorMessage = null) else p
+                            if (p.id == page.id) {
+                                p.copy(
+                                    status = PageReadStatus.READING,
+                                    errorMessage = null,
+                                    errorDetail = null
+                                )
+                            } else {
+                                p
+                            }
                         }
                         state.copy(
                             usgPages = state.usgPages.map(markReading),
@@ -1565,8 +1678,10 @@ class LabViewModel(
                         context = app,
                         uri = Uri.parse(page.uriString),
                         extraRotationDegrees = page.rotationDegrees,
+                        splitPage = page.splitPage,
                         apiKey = apiKey,
                         model = model,
+                        fallbackModel = fallbackModel,
                         onStatus = { attemptStatus ->
                             _scanState.update { it.copy(readingAttemptStatus = attemptStatus) }
                         }
@@ -1579,12 +1694,16 @@ class LabViewModel(
                                     p.copy(
                                         status = PageReadStatus.DONE,
                                         errorMessage = null,
+                                        errorDetail = null,
                                         extractedRows = result.rows
                                     )
                                 } else {
                                     p.copy(
                                         status = PageReadStatus.ERROR,
-                                        errorMessage = result.errorMessage ?: "Scan failed",
+                                        errorMessage = result.errorDetail?.summary
+                                            ?: result.errorMessage
+                                            ?: "Scan failed",
+                                        errorDetail = result.errorDetail,
                                         extractedRows = emptyList()
                                     )
                                 }

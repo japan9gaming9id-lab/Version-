@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -48,8 +49,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -63,7 +66,6 @@ import com.example.domain.DoctorMatchResult
 import com.example.domain.MergedPatientEntry
 import com.example.domain.MoneyUtils
 import com.example.domain.RegisterPageType
-import com.example.scan.GeminiRetryPolicy
 import com.example.scan.ScanAttemptStatus
 import com.example.ui.LabViewModel
 import com.example.ui.components.DateInputField
@@ -83,7 +85,10 @@ fun ScanRegisterScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val copiedToastText = str(R.string.scan_copied_details)
     val scanState by viewModel.scanState.collectAsStateWithLifecycle()
+    val availableModelsState by viewModel.availableModelsState.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val activeDoctors by viewModel.activeDoctors.collectAsStateWithLifecycle()
     val allDoctors by viewModel.doctors.collectAsStateWithLifecycle()
@@ -394,8 +399,11 @@ fun ScanRegisterScreen(
                     onCameraClick = { launchCamera(RegisterPageType.USG) },
                     onGalleryClick = { launchGallery(RegisterPageType.USG) },
                     onRotate90 = { viewModel.rotateScanPhoto90(it) },
+                    onToggleSplitPage = { viewModel.toggleScanPhotoSplitPage(it) },
                     onRemovePage = { viewModel.removeScanPhoto(it) },
                     onRetryPage = { viewModel.startReadScanPages(retryOnlyPageId = it) },
+                    onLoadAvailableModels = { viewModel.loadAvailableGeminiModels() },
+                    onCopiedDetails = { viewModel.emitMessage(copiedToastText) },
                     tagPrefix = "scan_usg"
                 )
             }
@@ -410,8 +418,11 @@ fun ScanRegisterScreen(
                     onCameraClick = { launchCamera(RegisterPageType.PATHOLOGY) },
                     onGalleryClick = { launchGallery(RegisterPageType.PATHOLOGY) },
                     onRotate90 = { viewModel.rotateScanPhoto90(it) },
+                    onToggleSplitPage = { viewModel.toggleScanPhotoSplitPage(it) },
                     onRemovePage = { viewModel.removeScanPhoto(it) },
                     onRetryPage = { viewModel.startReadScanPages(retryOnlyPageId = it) },
+                    onLoadAvailableModels = { viewModel.loadAvailableGeminiModels() },
+                    onCopiedDetails = { viewModel.emitMessage(copiedToastText) },
                     tagPrefix = "scan_path"
                 )
             }
@@ -420,12 +431,12 @@ fun ScanRegisterScreen(
             item {
                 if (scanState.isReading) {
                     val statusSubtitle = when (val status = scanState.readingAttemptStatus) {
-                        is ScanAttemptStatus.Retrying -> str(
-                            R.string.scan_retrying_busy_fmt,
-                            status.attempt,
-                            status.maxRetries
-                        )
-                        is ScanAttemptStatus.TryingFallback -> str(R.string.scan_trying_fallback_model)
+                        is ScanAttemptStatus.Retrying ->
+                            "${str(R.string.scan_retrying_busy_fmt, status.attempt, status.maxAttempts)} (${status.model})"
+                        is ScanAttemptStatus.TryingFallback ->
+                            str(R.string.scan_trying_fallback_fmt, status.fallbackModel)
+                        is ScanAttemptStatus.SplitPart ->
+                            "Split page part ${status.partIndex} of ${status.partTotal}..."
                         null -> null
                     }
                     Surface(
@@ -508,44 +519,90 @@ fun ScanRegisterScreen(
                     ) {
                         Column(
                             modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             scanState.failedPages.forEach { failed ->
                                 val pageNumber = when (failed.pageType) {
                                     RegisterPageType.USG -> scanState.usgPages.indexOfFirst { it.id == failed.id } + 1
                                     RegisterPageType.PATHOLOGY -> scanState.pathologyPages.indexOfFirst { it.id == failed.id } + 1
                                 }.coerceAtLeast(1)
-                                val displayError = if (failed.errorMessage == GeminiRetryPolicy.SERVER_BUSY_ERROR_MESSAGE) {
-                                    str(R.string.scan_server_busy_error)
-                                } else {
-                                    failed.errorMessage ?: "Failed"
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
+                                val detail = failed.errorDetail
+                                val displayError = detail?.summary ?: failed.errorMessage ?: "Failed"
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Row(
-                                        modifier = Modifier.weight(1f),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(
-                                            Icons.Outlined.WarningAmber,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.error,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Text(
-                                            text = "${failed.pageType.name} #$pageNumber: $displayError",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onErrorContainer
-                                        )
+                                        Row(
+                                            modifier = Modifier.weight(1f),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.WarningAmber,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = "${failed.pageType.name} #$pageNumber: $displayError",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onErrorContainer
+                                            )
+                                        }
+                                        TextButton(
+                                            onClick = { viewModel.startReadScanPages(retryOnlyPageId = failed.id) }
+                                        ) {
+                                            Text(str(R.string.scan_retry_page))
+                                        }
                                     }
-                                    TextButton(
-                                        onClick = { viewModel.startReadScanPages(retryOnlyPageId = failed.id) }
-                                    ) {
-                                        Text(str(R.string.scan_retry_page))
+                                    if (detail != null) {
+                                        val metaLine = listOfNotNull(
+                                            detail.modelUsed.takeIf { it.isNotBlank() }?.let { str(R.string.scan_model_used_fmt, it) },
+                                            detail.imageSizeKb.takeIf { it > 0 }?.let { str(R.string.scan_image_size_fmt, it) },
+                                            detail.retryDelay?.takeIf { it.isNotBlank() }?.let { "retryDelay: $it" }
+                                        ).joinToString(" • ")
+                                        if (metaLine.isNotBlank()) {
+                                            Text(
+                                                text = metaLine,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = JetBrainsMono,
+                                                color = MaterialTheme.colorScheme.onErrorContainer
+                                            )
+                                        }
+                                        if (detail.errorMessage.isNotBlank()) {
+                                            Text(
+                                                text = detail.errorMessage,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onErrorContainer
+                                            )
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            TextButton(
+                                                onClick = {
+                                                    clipboard.setText(AnnotatedString(detail.toCopyableText()))
+                                                    viewModel.emitMessage(copiedToastText)
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Outlined.ContentCopy,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(str(R.string.scan_copy_details))
+                                            }
+                                            if (detail.isModelNotFoundError) {
+                                                OutlinedButton(
+                                                    onClick = { viewModel.loadAvailableGeminiModels() }
+                                                ) {
+                                                    Text(str(R.string.gemini_load_models))
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -784,4 +841,12 @@ fun ScanRegisterScreen(
             }
         )
     }
+
+    AvailableGeminiModelsDialog(
+        state = availableModelsState,
+        currentModel = prefs.geminiModel,
+        onSelectModel = { picked -> viewModel.selectAvailableGeminiModel(picked) },
+        onCopiedDetails = { viewModel.emitMessage(copiedToastText) },
+        onDismiss = { viewModel.dismissAvailableGeminiModels() }
+    )
 }

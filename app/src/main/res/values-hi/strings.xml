@@ -323,9 +323,21 @@
     <string name="scan_err_format_unsupported">फ़ॉर्मेट समर्थित नहीं है</string>
     <string name="scan_err_image_too_large">छवि बहुत बड़ी है</string>
     <string name="scan_err_permission_denied">अनुमति अस्वीकृत</string>
-    <string name="scan_retrying_busy_fmt">Google व्यस्त है, पुनः प्रयास (%1$d / %2$d)...</string>
-    <string name="scan_trying_fallback_model">Google व्यस्त है, बैकअप मॉडल आज़माया जा रहा है...</string>
-    <string name="scan_server_busy_error">Google सर्वर व्यस्त है। कुछ मिनट बाद पुनः प्रयास करें।</string>
+    <string name="scan_retrying_busy_fmt">पुनः प्रयास (%1$d / %2$d)...</string>
+    <string name="scan_trying_fallback_fmt">फ़ॉलबैक मॉडल (%1$s) आज़माया जा रहा है...</string>
+    <string name="scan_server_busy_error">Google सर्वर अभी उपलब्ध नहीं है।</string>
+    <string name="gemini_fallback_model_name">फ़ॉलबैक मॉडल नाम (वैकल्पिक)</string>
+    <string name="gemini_test_connection">कनेक्शन जांचें</string>
+    <string name="gemini_testing_connection">कनेक्शन जांचा जा रहा है...</string>
+    <string name="gemini_load_models">उपलब्ध मॉडल लोड करें</string>
+    <string name="gemini_loading_models">उपलब्ध मॉडल लोड हो रहे हैं...</string>
+    <string name="gemini_available_models_title">उपलब्ध Gemini मॉडल</string>
+    <string name="gemini_no_models_found">कोई संगत generateContent मॉडल नहीं मिला।</string>
+    <string name="scan_split_page">पेज विभाजित करें</string>
+    <string name="scan_copy_details">विवरण कॉपी करें</string>
+    <string name="scan_copied_details">त्रुटि विवरण कॉपी किया गया</string>
+    <string name="scan_model_used_fmt">मॉडल: %1$s</string>
+    <string name="scan_image_size_fmt">छवि: %1$d KB</string>
 
     <!-- General -->
     <string name="ok">ठीक है</string>

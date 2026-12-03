@@ -36,7 +36,8 @@ data class AppPreferences(
     val autoPayOnEntrySave: Boolean = true,
     val autoPayMethod: PaymentMethod = PaymentMethod.CASH,
     val geminiApiKey: String = "",
-    val geminiModel: String = DEFAULT_GEMINI_MODEL
+    val geminiModel: String = DEFAULT_GEMINI_MODEL,
+    val geminiFallbackModel: String = ""
 ) {
     val hasPinConfigured: Boolean
         get() = pinSaltBase64.isNotBlank() && pinHashBase64.isNotBlank()
@@ -68,6 +69,7 @@ class SettingsDataStore(private val context: Context) {
         val AUTO_PAY_METHOD = stringPreferencesKey("auto_pay_method")
         val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
         val GEMINI_MODEL = stringPreferencesKey("gemini_model")
+        val GEMINI_FALLBACK_MODEL = stringPreferencesKey("gemini_fallback_model")
     }
 
     val preferencesFlow: Flow<AppPreferences> = context.settingsDataStore.data.map { prefs ->
@@ -92,7 +94,8 @@ class SettingsDataStore(private val context: Context) {
                 runCatching { PaymentMethod.valueOf(raw) }.getOrDefault(PaymentMethod.CASH)
             } ?: PaymentMethod.CASH,
             geminiApiKey = prefs[Keys.GEMINI_API_KEY] ?: "",
-            geminiModel = prefs[Keys.GEMINI_MODEL]?.takeIf { it.isNotBlank() } ?: AppPreferences.DEFAULT_GEMINI_MODEL
+            geminiModel = prefs[Keys.GEMINI_MODEL]?.takeIf { it.isNotBlank() } ?: AppPreferences.DEFAULT_GEMINI_MODEL,
+            geminiFallbackModel = prefs[Keys.GEMINI_FALLBACK_MODEL]?.trim() ?: ""
         )
     }
 
@@ -172,10 +175,19 @@ class SettingsDataStore(private val context: Context) {
         }
     }
 
-    suspend fun setGeminiSettings(apiKey: String, model: String) {
+    suspend fun setGeminiSettings(apiKey: String, model: String, fallbackModel: String = "") {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.GEMINI_API_KEY] = apiKey.trim()
             prefs[Keys.GEMINI_MODEL] = model.trim().ifBlank { AppPreferences.DEFAULT_GEMINI_MODEL }
+            prefs[Keys.GEMINI_FALLBACK_MODEL] = fallbackModel.trim()
+        }
+    }
+
+    suspend fun setGeminiModel(model: String) {
+        val cleaned = model.trim()
+        if (cleaned.isEmpty()) return
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.GEMINI_MODEL] = cleaned
         }
     }
 }

@@ -16,10 +16,32 @@ data class RegisterPagePhoto(
     val uriString: String,
     val pageType: RegisterPageType,
     val rotationDegrees: Int = 0,
+    val splitPage: Boolean = false,
     val status: PageReadStatus = PageReadStatus.PENDING,
     val errorMessage: String? = null,
+    val errorDetail: GeminiScanErrorDetail? = null,
     val extractedRows: List<GeminiRegisterRow> = emptyList()
 )
+
+data class GeminiModelOption(
+    val id: String,
+    val displayName: String,
+    val description: String = ""
+)
+
+sealed class GeminiConnectionTestState {
+    data object Idle : GeminiConnectionTestState()
+    data object Testing : GeminiConnectionTestState()
+    data class Success(val modelUsed: String, val replyText: String) : GeminiConnectionTestState()
+    data class Failure(val errorDetail: GeminiScanErrorDetail) : GeminiConnectionTestState()
+}
+
+sealed class GeminiAvailableModelsState {
+    data object Idle : GeminiAvailableModelsState()
+    data object Loading : GeminiAvailableModelsState()
+    data class Loaded(val models: List<GeminiModelOption>) : GeminiAvailableModelsState()
+    data class Error(val errorDetail: GeminiScanErrorDetail) : GeminiAvailableModelsState()
+}
 
 data class ScanRegisterUiState(
     val entryDate: String = DateUtils.todayIso(),
