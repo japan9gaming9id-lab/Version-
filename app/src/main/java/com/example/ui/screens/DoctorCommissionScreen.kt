@@ -76,6 +76,7 @@ import com.example.ui.components.DateInputField
 import com.example.ui.components.DepartmentBadge
 import com.example.ui.components.DepartmentSplitCard
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.ManualCommissionBadge
 import com.example.ui.components.PdfPreviewDialog
 import com.example.ui.components.SearchableDoctorPickerDialog
 import com.example.ui.components.shareFileViaProvider
@@ -991,6 +992,10 @@ private fun DateCommissionGroupCard(
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.primary
                                 )
+                                if (row.hasManualCommission) {
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    ManualCommissionBadge()
+                                }
                             }
                         }
                         if (idx < group.rows.lastIndex) {

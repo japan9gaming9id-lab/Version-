@@ -5,9 +5,12 @@ import com.example.data.local.entity.DoctorEntity
 import com.example.data.local.entity.DoctorTestRateEntity
 import com.example.data.model.CommissionRateType
 import com.example.data.model.CommissionRuleSource
+import com.example.data.model.CommissionSource
+import com.example.data.model.TestDepartment
 import com.example.data.model.TestLevel
 import com.example.domain.CommissionEngine
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -176,7 +179,7 @@ class CommissionEngineTest {
             tempLineId = "p1",
             testId = "cbc1",
             testName = "CBC",
-            department = com.example.data.model.TestDepartment.PATHOLOGY,
+            department = TestDepartment.PATHOLOGY,
             level = TestLevel.NORMAL,
             originalPricePaise = 400_00L
         )
@@ -184,7 +187,7 @@ class CommissionEngineTest {
             tempLineId = "x1",
             testId = "chest1",
             testName = "CHEST AP/PA",
-            department = com.example.data.model.TestDepartment.XRAY,
+            department = TestDepartment.XRAY,
             level = TestLevel.NORMAL,
             originalPricePaise = 400_00L
         )
@@ -220,5 +223,214 @@ class CommissionEngineTest {
         )
         assertEquals(120_00L, defaultMixed.lineResults[0].commissionPaise) // 30% of 400
         assertEquals(120_00L, defaultMixed.lineResults[1].commissionPaise) // 30% of 400
+    }
+
+    @Test
+    fun `per-test manual commission beats entry override special rate and doctor default while preserving auto amount`() {
+        val specialRates = mapOf(
+            "t1" to DoctorTestRateEntity(
+                doctorId = "d1",
+                testId = "t1",
+                commissionType = CommissionRateType.FIXED,
+                commissionValue = 250_00L
+            )
+        )
+        val docWithDefault = plainDoctor.copy(
+            defaultCommissionType = CommissionRateType.PERCENT,
+            defaultCommissionValue = 4000L
+        )
+        val manualLine1 = CommissionEngine.TestLineInput(
+            tempLineId = "m1",
+            testId = "t1",
+            testName = "USG Whole Abdomen",
+            level = TestLevel.NORMAL,
+            originalPricePaise = 500_00L,
+            manualCommissionType = CommissionRateType.FIXED,
+            manualCommissionValue = 100_00L
+        )
+        val autoLine2 = CommissionEngine.TestLineInput(
+            tempLineId = "m2",
+            testId = "t2",
+            testName = "USG Anomaly Scan",
+            level = TestLevel.LEVEL_2,
+            originalPricePaise = 1000_00L
+        )
+
+        val result = CommissionEngine.calculateEntryCommissions(
+            doctor = docWithDefault,
+            lines = listOf(manualLine1, autoLine2),
+            discountPaise = 0L,
+            manualOverrideType = CommissionRateType.PERCENT,
+            manualOverrideValue = 6000L, // entry override = 60% -> 300 on line1, 600 on line2
+            doctorTestRates = specialRates,
+            settings = defaultSettings
+        )
+
+        assertEquals(100_00L, result.lineResults[0].commissionPaise)
+        assertEquals(CommissionRuleSource.MANUAL_LINE, result.lineResults[0].sourceRule)
+        assertEquals(CommissionSource.MANUAL, result.lineResults[0].commissionSource)
+        assertEquals(300_00L, result.lineResults[0].autoCommissionPaise)
+
+        assertEquals(600_00L, result.lineResults[1].commissionPaise)
+        assertEquals(CommissionRuleSource.MANUAL_OVERRIDE, result.lineResults[1].sourceRule)
+        assertEquals(CommissionSource.AUTO, result.lineResults[1].commissionSource)
+
+        assertEquals(700_00L, result.totalCommissionPaise)
+    }
+
+    @Test
+    fun `per-test manual percent recalculates with price change whereas fixed rupees stays constant`() {
+        val percentLine = testNormal.copy(
+            originalPricePaise = 500_00L,
+            manualCommissionType = CommissionRateType.PERCENT,
+            manualCommissionValue = 2000L // 20%
+        )
+        val fixedLine = testLevel2.copy(
+            originalPricePaise = 500_00L,
+            manualCommissionType = CommissionRateType.FIXED,
+            manualCommissionValue = 100_00L // Rs 100
+        )
+
+        val initial = CommissionEngine.calculateEntryCommissions(
+            doctor = plainDoctor,
+            lines = listOf(percentLine, fixedLine),
+            discountPaise = 0L,
+            manualOverrideType = CommissionRateType.NONE,
+            manualOverrideValue = 0L,
+            doctorTestRates = emptyMap(),
+            settings = defaultSettings
+        )
+        assertEquals(100_00L, initial.lineResults[0].commissionPaise)
+        assertEquals(100_00L, initial.lineResults[1].commissionPaise)
+
+        val updatedPrice = CommissionEngine.calculateEntryCommissions(
+            doctor = plainDoctor,
+            lines = listOf(
+                percentLine.copy(originalPricePaise = 800_00L),
+                fixedLine.copy(originalPricePaise = 800_00L)
+            ),
+            discountPaise = 0L,
+            manualOverrideType = CommissionRateType.NONE,
+            manualOverrideValue = 0L,
+            doctorTestRates = emptyMap(),
+            settings = defaultSettings
+        )
+        assertEquals(160_00L, updatedPrice.lineResults[0].commissionPaise) // 20% of 800
+        assertEquals(100_00L, updatedPrice.lineResults[1].commissionPaise) // stays Rs 100
+    }
+
+    @Test
+    fun `validateLineManualCommission and parseManualRateInput reject negative and over-price values`() {
+        val negativeBps = CommissionEngine.parseManualRateInput("-5", CommissionRateType.PERCENT)
+        assertEquals(-500L, negativeBps)
+        assertEquals(
+            CommissionEngine.LineCommissionValidation.Negative,
+            CommissionEngine.validateLineManualCommission(500_00L, CommissionRateType.PERCENT, negativeBps!!)
+        )
+
+        val overPct = CommissionEngine.parseManualRateInput("110", CommissionRateType.PERCENT)
+        assertEquals(11000L, overPct)
+        assertTrue(
+            CommissionEngine.validateLineManualCommission(500_00L, CommissionRateType.PERCENT, overPct!!)
+                is CommissionEngine.LineCommissionValidation.ExceedsPrice
+        )
+
+        assertEquals(
+            CommissionEngine.LineCommissionValidation.Negative,
+            CommissionEngine.validateLineManualCommission(500_00L, CommissionRateType.FIXED, -100L)
+        )
+        assertTrue(
+            CommissionEngine.validateLineManualCommission(500_00L, CommissionRateType.FIXED, 501_00L)
+                is CommissionEngine.LineCommissionValidation.ExceedsPrice
+        )
+        assertEquals(
+            CommissionEngine.LineCommissionValidation.Valid,
+            CommissionEngine.validateLineManualCommission(500_00L, CommissionRateType.FIXED, 500_00L)
+        )
+        assertEquals(
+            CommissionEngine.LineCommissionValidation.Valid,
+            CommissionEngine.validateLineManualCommission(500_00L, CommissionRateType.FIXED, 0L)
+        )
+        assertNull(CommissionEngine.parseManualRateInput("abc", CommissionRateType.PERCENT))
+    }
+
+    @Test
+    fun `settings fixed rupee mode works for all 5 commission rules and clamps to line price`() {
+        val fixedSettings = CommissionSettingsEntity(
+            normalCommissionType = CommissionRateType.FIXED,
+            normalFixedPaise = 250_00L,
+            level2CommissionType = CommissionRateType.FIXED,
+            level2FixedPaise = 550_00L,
+            pathologyCommissionType = CommissionRateType.FIXED,
+            pathologyFixedPaise = 120_00L,
+            xrayCommissionType = CommissionRateType.FIXED,
+            xrayFixedPaise = 600_00L // > 400 price -> clamps to 400
+        )
+        val pathLine = testNormal.copy(
+            tempLineId = "p1",
+            testId = "cbc",
+            department = TestDepartment.PATHOLOGY,
+            originalPricePaise = 400_00L
+        )
+        val xrayLine = testNormal.copy(
+            tempLineId = "x1",
+            testId = "cxr",
+            department = TestDepartment.XRAY,
+            originalPricePaise = 400_00L
+        )
+        val res = CommissionEngine.calculateEntryCommissions(
+            doctor = plainDoctor,
+            lines = listOf(testNormal, testLevel2, pathLine, xrayLine),
+            discountPaise = 0L,
+            manualOverrideType = CommissionRateType.NONE,
+            manualOverrideValue = 0L,
+            doctorTestRates = emptyMap(),
+            settings = fixedSettings
+        )
+        assertEquals(250_00L, res.lineResults[0].commissionPaise)
+        assertEquals(550_00L, res.lineResults[1].commissionPaise)
+        assertEquals(120_00L, res.lineResults[2].commissionPaise)
+        assertEquals(400_00L, res.lineResults[3].commissionPaise) // clamped to 400
+
+        // Global fixed fallback when dept/level % is 0
+        val globalFixedSettings = CommissionSettingsEntity(
+            normalPercentBps = 0,
+            level2PercentBps = 0,
+            pathologyPercentBps = 0,
+            xrayPercentBps = 0,
+            globalCommissionType = CommissionRateType.FIXED,
+            globalFixedPaise = 175_00L
+        )
+        val globalRes = CommissionEngine.calculateEntryCommissions(
+            doctor = plainDoctor,
+            lines = listOf(testNormal),
+            discountPaise = 0L,
+            manualOverrideType = CommissionRateType.NONE,
+            manualOverrideValue = 0L,
+            doctorTestRates = emptyMap(),
+            settings = globalFixedSettings
+        )
+        assertEquals(175_00L, globalRes.totalCommissionPaise)
+        assertEquals(CommissionRuleSource.GLOBAL_DEFAULT, globalRes.lineResults[0].sourceRule)
+    }
+
+    @Test
+    fun `self doctor ignores per-test manual commission and yields zero`() {
+        val manualLine = testNormal.copy(
+            manualCommissionType = CommissionRateType.FIXED,
+            manualCommissionValue = 150_00L
+        )
+        val res = CommissionEngine.calculateEntryCommissions(
+            doctor = null,
+            lines = listOf(manualLine),
+            discountPaise = 0L,
+            manualOverrideType = CommissionRateType.NONE,
+            manualOverrideValue = 0L,
+            doctorTestRates = emptyMap(),
+            settings = defaultSettings
+        )
+        assertEquals(0L, res.totalCommissionPaise)
+        assertEquals(CommissionRuleSource.SELF_ZERO, res.lineResults[0].sourceRule)
+        assertEquals(CommissionSource.AUTO, res.lineResults[0].commissionSource)
     }
 }

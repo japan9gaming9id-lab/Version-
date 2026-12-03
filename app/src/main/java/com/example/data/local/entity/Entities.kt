@@ -9,6 +9,7 @@ import androidx.room.Relation
 import com.example.data.model.AuditAction
 import com.example.data.model.CommissionRateType
 import com.example.data.model.CommissionRuleSource
+import com.example.data.model.CommissionSource
 import com.example.data.model.Gender
 import com.example.data.model.PaymentMethod
 import com.example.data.model.PaymentSource
@@ -159,7 +160,8 @@ data class EntryCommissionEntity(
     val rateValue: Long, // bps or paise
     val basePricePaise: Long,
     val commissionPaise: Long,
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val commissionSource: CommissionSource = CommissionSource.AUTO
 )
 
 @Entity(
@@ -238,7 +240,17 @@ data class CommissionSettingsEntity(
     val xrayPercentBps: Int = 3000, // 30.00%
     val autoPayOnEntrySave: Boolean = true,
     val autoPayMethod: PaymentMethod = PaymentMethod.CASH,
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val normalCommissionType: CommissionRateType = CommissionRateType.PERCENT,
+    val normalFixedPaise: Long = 0L,
+    val level2CommissionType: CommissionRateType = CommissionRateType.PERCENT,
+    val level2FixedPaise: Long = 0L,
+    val globalCommissionType: CommissionRateType = CommissionRateType.PERCENT,
+    val globalFixedPaise: Long = 0L,
+    val pathologyCommissionType: CommissionRateType = CommissionRateType.PERCENT,
+    val pathologyFixedPaise: Long = 0L,
+    val xrayCommissionType: CommissionRateType = CommissionRateType.PERCENT,
+    val xrayFixedPaise: Long = 0L
 )
 
 data class PatientEntryWithDetails(

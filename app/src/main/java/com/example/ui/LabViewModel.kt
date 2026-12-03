@@ -42,6 +42,7 @@ import com.example.data.repository.EntryTestDraft
 import com.example.data.repository.MonthLockedException
 import com.example.data.repository.OverpaymentException
 import com.example.domain.AllDoctorsCommissionReport
+import com.example.domain.CommissionEngine
 import com.example.domain.DateUtils
 import com.example.domain.DoctorCommissionReport
 import com.example.domain.DoctorMatchResult
@@ -62,6 +63,7 @@ import com.example.scan.GeminiRegisterScanner
 import com.example.scan.GeminiRetryPolicy
 import com.example.scan.PageReadStatus
 import com.example.scan.RegisterPagePhoto
+import com.example.scan.ScanDraftCodec
 import com.example.scan.ScanRegisterUiState
 import com.example.security.PinHasher
 import com.example.ui.theme.AppLanguage
@@ -322,8 +324,10 @@ class LabViewModel(
             _isAppLocked.value = initialPrefs.appLockEnabled && initialPrefs.hasPinConfigured
             val roomSettings = repository.getSettings()
             settingsStore.setAutoPaySettings(roomSettings.autoPayOnEntrySave, roomSettings.autoPayMethod)
+            val savedDraft = ScanDraftCodec.decodeDraft(initialPrefs.scanDraftJson)
             _scanState.update { state ->
-                if (state.payCheckboxTouched) state else state.copy(payCommissionNow = roomSettings.autoPayOnEntrySave)
+                val withPay = if (state.payCheckboxTouched) state else state.copy(payCommissionNow = roomSettings.autoPayOnEntrySave)
+                withPay.copy(savedDraftRowCount = savedDraft?.rows?.size ?: 0)
             }
             repository.seedStandardTestsOnFreshInstallIfEmpty(initialPrefs.standardCatalogSeeded) {
                 settingsStore.markStandardCatalogSeeded()
@@ -334,6 +338,19 @@ class LabViewModel(
                 }
             } catch (e: Exception) {
                 emitMessage("Doctor seed error: ${e.message ?: e::class.java.simpleName}")
+            }
+        }
+        viewModelScope.launch {
+            entries.collect { savedList ->
+                val current = _scanState.value
+                if (current.reviewEntries.isNotEmpty()) {
+                    val refreshed = ScanDraftCodec.flagPossibleDuplicates(
+                        reviewEntries = current.reviewEntries,
+                        existingEntries = savedList,
+                        entryDate = current.entryDate
+                    )
+                    _scanState.update { it.copy(reviewEntries = refreshed) }
+                }
             }
         }
     }
@@ -486,11 +503,44 @@ class LabViewModel(
         level2Bps: Int,
         globalBps: Int,
         pathologyBps: Int = 3000,
-        xrayBps: Int = 3000
+        xrayBps: Int = 3000,
+        normalCommissionType: CommissionRateType = CommissionRateType.PERCENT,
+        normalFixedPaise: Long = 0L,
+        level2CommissionType: CommissionRateType = CommissionRateType.PERCENT,
+        level2FixedPaise: Long = 0L,
+        globalCommissionType: CommissionRateType = CommissionRateType.PERCENT,
+        globalFixedPaise: Long = 0L,
+        pathologyCommissionType: CommissionRateType = CommissionRateType.PERCENT,
+        pathologyFixedPaise: Long = 0L,
+        xrayCommissionType: CommissionRateType = CommissionRateType.PERCENT,
+        xrayFixedPaise: Long = 0L
     ) {
         viewModelScope.launch {
-            repository.updateCommissionSettings(normalBps, level2Bps, globalBps, pathologyBps, xrayBps)
+            repository.updateCommissionSettings(
+                normalPercentBps = normalBps,
+                level2PercentBps = level2Bps,
+                globalPercentBps = globalBps,
+                pathologyPercentBps = pathologyBps,
+                xrayPercentBps = xrayBps,
+                normalCommissionType = normalCommissionType,
+                normalFixedPaise = normalFixedPaise,
+                level2CommissionType = level2CommissionType,
+                level2FixedPaise = level2FixedPaise,
+                globalCommissionType = globalCommissionType,
+                globalFixedPaise = globalFixedPaise,
+                pathologyCommissionType = pathologyCommissionType,
+                pathologyFixedPaise = pathologyFixedPaise,
+                xrayCommissionType = xrayCommissionType,
+                xrayFixedPaise = xrayFixedPaise
+            )
             emitMessage("Commission settings updated")
+        }
+    }
+
+    fun clearScanMemory() {
+        viewModelScope.launch {
+            settingsStore.clearScanMemory()
+            emitMessage("Scan memory cleared")
         }
     }
 
@@ -1434,7 +1484,19 @@ class LabViewModel(
     // ---- Scan Register Pages Workflow ----
 
     fun setScanEntryDate(dateIso: String) {
-        _scanState.update { it.copy(entryDate = dateIso, saveError = null) }
+        _scanState.update { state ->
+            val flagged = if (state.reviewEntries.isNotEmpty()) {
+                ScanDraftCodec.flagPossibleDuplicates(
+                    reviewEntries = state.reviewEntries,
+                    existingEntries = entries.value,
+                    entryDate = dateIso
+                )
+            } else {
+                state.reviewEntries
+            }
+            state.copy(entryDate = dateIso, reviewEntries = flagged, saveError = null)
+        }
+        persistScanDraft()
     }
 
     fun setScanDateValid(valid: Boolean) {
@@ -1443,6 +1505,7 @@ class LabViewModel(
 
     fun setScanPayCommissionNow(enabled: Boolean) {
         _scanState.update { it.copy(payCommissionNow = enabled, payCheckboxTouched = true) }
+        persistScanDraft()
     }
 
     fun prepareCameraCapture(pageType: RegisterPageType): Uri? {
@@ -1791,17 +1854,71 @@ class LabViewModel(
         }
     }
 
+    private fun persistScanDraft() {
+        val current = _scanState.value
+        val rows = current.reviewEntries
+        if (rows.isEmpty()) return
+        val payload = ScanDraftCodec.fromReviewEntries(
+            entryDate = current.entryDate,
+            payCommissionNow = current.payCommissionNow,
+            entries = rows
+        )
+        val json = ScanDraftCodec.encodeDraft(payload)
+        _scanState.update { it.copy(savedDraftRowCount = rows.size) }
+        viewModelScope.launch {
+            settingsStore.saveScanDraft(json)
+        }
+    }
+
+    fun resumeSavedScanDraft() {
+        val draft = ScanDraftCodec.decodeDraft(preferences.value.scanDraftJson)
+        if (draft == null || draft.rows.isEmpty()) {
+            _scanState.update { it.copy(savedDraftRowCount = 0) }
+            viewModelScope.launch { settingsStore.clearScanDraft() }
+            return
+        }
+        val docsList = doctors.value.ifEmpty { activeDoctors.value }
+        val testsList = tests.value.ifEmpty { activeTests.value }
+        val restored = ScanDraftCodec.toReviewEntries(draft, docsList, testsList)
+        val flagged = ScanDraftCodec.flagPossibleDuplicates(
+            reviewEntries = restored,
+            existingEntries = entries.value,
+            entryDate = draft.entryDate
+        )
+        _scanState.update {
+            it.copy(
+                entryDate = draft.entryDate,
+                payCommissionNow = draft.payCommissionNow,
+                payCheckboxTouched = true,
+                reviewEntries = flagged,
+                hasReadAtLeastOnce = true,
+                savedDraftRowCount = flagged.size,
+                saveError = null
+            )
+        }
+    }
+
+    fun discardSavedScanDraft() {
+        _scanState.update { it.copy(savedDraftRowCount = 0) }
+        viewModelScope.launch {
+            settingsStore.clearScanDraft()
+        }
+    }
+
     private fun rebuildMergedReviewRows() {
         val state = _scanState.value
         val activeDocs = activeDoctors.value.ifEmpty { doctors.value }
         val activeCatalog = activeTests.value.ifEmpty { tests.value }
+        val prefsSnapshot = preferences.value
+        val docAliases = prefsSnapshot.scanDoctorAliases
+        val testAliases = prefsSnapshot.scanTestAliases
 
         fun convertPage(pages: List<RegisterPagePhoto>, pageType: RegisterPageType): List<SourcePatientRow> {
             return pages.filter { it.status == PageReadStatus.DONE }.flatMapIndexed { pageIdx, page ->
                 page.extractedRows.map { rawRow ->
-                    val docMatch = RegisterMatcher.matchDoctor(rawRow.doctorName, activeDocs)
+                    val docMatch = RegisterMatcher.matchDoctor(rawRow.doctorName, activeDocs, docAliases)
                     val matchedTests = rawRow.tests.map { rawTest ->
-                        val testMatch = RegisterMatcher.matchTest(rawTest, pageType, activeCatalog)
+                        val testMatch = RegisterMatcher.matchTest(rawTest, pageType, activeCatalog, testAliases)
                         MatchedTestLine(
                             pageType = pageType,
                             rawTestName = rawTest,
@@ -1825,24 +1942,34 @@ class LabViewModel(
         val usgSources = convertPage(state.usgPages, RegisterPageType.USG)
         val pathSources = convertPage(state.pathologyPages, RegisterPageType.PATHOLOGY)
         val merged = RegisterMerger.mergeRegisterRows(usgSources, pathSources)
+        val flagged = ScanDraftCodec.flagPossibleDuplicates(
+            reviewEntries = merged,
+            existingEntries = entries.value,
+            entryDate = state.entryDate
+        )
 
         _scanState.update {
             it.copy(
-                reviewEntries = merged,
+                reviewEntries = flagged,
                 hasReadAtLeastOnce = true
             )
         }
+        persistScanDraft()
     }
 
     fun updateScannedPatientName(entryId: String, name: String) {
         _scanState.update { state ->
-            state.copy(
-                reviewEntries = state.reviewEntries.map { entry ->
-                    if (entry.id == entryId) entry.copy(patientName = name) else entry
-                },
-                saveError = null
+            val updated = state.reviewEntries.map { entry ->
+                if (entry.id == entryId) entry.copy(patientName = name) else entry
+            }
+            val flagged = ScanDraftCodec.flagPossibleDuplicates(
+                reviewEntries = updated,
+                existingEntries = entries.value,
+                entryDate = state.entryDate
             )
+            state.copy(reviewEntries = flagged, saveError = null)
         }
+        persistScanDraft()
     }
 
     fun updateScannedPatientAge(entryId: String, age: String) {
@@ -1855,6 +1982,7 @@ class LabViewModel(
                 saveError = null
             )
         }
+        persistScanDraft()
     }
 
     fun updateScannedPatientGender(entryId: String, gender: Gender?) {
@@ -1865,21 +1993,63 @@ class LabViewModel(
                 }
             )
         }
+        persistScanDraft()
     }
 
-    fun setScannedDoctor(entryId: String, doctor: DoctorEntity?) {
-        val nextMatch = if (doctor == null) DoctorMatchResult.Self else DoctorMatchResult.Matched(doctor)
+    fun updateScannedPatientMobile(entryId: String, mobile: String) {
+        val cleaned = mobile.take(15)
         _scanState.update { state ->
             state.copy(
                 reviewEntries = state.reviewEntries.map { entry ->
-                    if (entry.id == entryId) entry.copy(doctorMatch = nextMatch) else entry
+                    if (entry.id == entryId) entry.copy(patientMobile = cleaned) else entry
                 },
                 saveError = null
             )
         }
+        persistScanDraft()
+    }
+
+    fun dismissScanDuplicateWarning(entryId: String) {
+        _scanState.update { state ->
+            state.copy(
+                reviewEntries = state.reviewEntries.map { entry ->
+                    if (entry.id == entryId) entry.copy(duplicateDismissed = true) else entry
+                }
+            )
+        }
+        persistScanDraft()
+    }
+
+    fun setScannedDoctor(entryId: String, doctor: DoctorEntity?) {
+        val nextMatch = if (doctor == null) DoctorMatchResult.Self else DoctorMatchResult.Matched(doctor)
+        val rawNameForAlias = _scanState.value.reviewEntries.firstOrNull { it.id == entryId }?.rawDoctorName.orEmpty()
+        _scanState.update { state ->
+            val updated = state.reviewEntries.map { entry ->
+                if (entry.id == entryId) entry.copy(doctorMatch = nextMatch) else entry
+            }
+            val flagged = ScanDraftCodec.flagPossibleDuplicates(
+                reviewEntries = updated,
+                existingEntries = entries.value,
+                entryDate = state.entryDate
+            )
+            state.copy(reviewEntries = flagged, saveError = null)
+        }
+        if (rawNameForAlias.isNotBlank()) {
+            viewModelScope.launch {
+                settingsStore.saveScanDoctorAlias(
+                    rawDoctorName = rawNameForAlias,
+                    doctorIdOrSelf = doctor?.id ?: ScanDraftCodec.SELF_ALIAS_SENTINEL
+                )
+            }
+        }
+        persistScanDraft()
     }
 
     fun updateScannedTestMatch(entryId: String, lineId: String, test: TestCatalogEntity) {
+        val rawNameForAlias = _scanState.value.reviewEntries
+            .firstOrNull { it.id == entryId }
+            ?.tests?.firstOrNull { it.lineId == lineId }
+            ?.rawTestName.orEmpty()
         _scanState.update { state ->
             state.copy(
                 reviewEntries = state.reviewEntries.map { entry ->
@@ -1891,7 +2061,11 @@ class LabViewModel(
                                         matchResult = TestMatchResult.Matched(test),
                                         matchedTest = test,
                                         catalogPricePaise = test.defaultPricePaise,
-                                        entryPricePaise = test.defaultPricePaise
+                                        entryPricePaise = test.defaultPricePaise,
+                                        manualCommissionType = CommissionRateType.NONE,
+                                        manualCommissionValue = 0L,
+                                        manualCommissionInputText = "",
+                                        hasCommissionInputError = false
                                     )
                                 }
                             }
@@ -1901,21 +2075,157 @@ class LabViewModel(
                 saveError = null
             )
         }
+        if (rawNameForAlias.isNotBlank()) {
+            viewModelScope.launch {
+                settingsStore.saveScanTestAlias(rawNameForAlias, test.id)
+            }
+        }
+        persistScanDraft()
     }
 
     fun updateScannedTestPrice(entryId: String, lineId: String, pricePaise: Long) {
+        val safePrice = pricePaise.coerceAtLeast(0L)
         _scanState.update { state ->
             state.copy(
                 reviewEntries = state.reviewEntries.map { entry ->
                     if (entry.id != entryId) entry else {
                         entry.copy(
                             tests = entry.tests.map { line ->
-                                if (line.lineId != lineId) line else line.copy(entryPricePaise = pricePaise.coerceAtLeast(0L))
+                                if (line.lineId != lineId) line else {
+                                    val newHasError = when {
+                                        line.manualCommissionType == CommissionRateType.NONE &&
+                                            line.manualCommissionInputText.isBlank() -> false
+                                        line.manualCommissionInputText.isNotBlank() -> {
+                                            val unit = if (line.manualCommissionType == CommissionRateType.NONE) {
+                                                CommissionRateType.FIXED
+                                            } else {
+                                                line.manualCommissionType
+                                            }
+                                            val parsed = CommissionEngine.parseManualRateInput(
+                                                line.manualCommissionInputText,
+                                                unit
+                                            )
+                                            parsed == null || CommissionEngine.validateLineManualCommission(
+                                                pricePaise = safePrice,
+                                                manualType = unit,
+                                                manualValue = parsed
+                                            ) != CommissionEngine.LineCommissionValidation.Valid
+                                        }
+                                        else -> CommissionEngine.validateLineManualCommission(
+                                            pricePaise = safePrice,
+                                            manualType = line.manualCommissionType,
+                                            manualValue = line.manualCommissionValue
+                                        ) != CommissionEngine.LineCommissionValidation.Valid
+                                    }
+                                    line.copy(
+                                        entryPricePaise = safePrice,
+                                        hasCommissionInputError = newHasError
+                                    )
+                                }
                             }
                         )
                     }
-                }
+                },
+                saveError = null
             )
+        }
+        persistScanDraft()
+    }
+
+    fun updateScannedTestCommission(
+        entryId: String,
+        lineId: String,
+        manualType: CommissionRateType,
+        manualValue: Long,
+        inputText: String,
+        hasInputError: Boolean
+    ) {
+        _scanState.update { state ->
+            state.copy(
+                reviewEntries = state.reviewEntries.map { entry ->
+                    if (entry.id != entryId) entry else {
+                        entry.copy(
+                            tests = entry.tests.map { line ->
+                                if (line.lineId != lineId) line else {
+                                    line.copy(
+                                        manualCommissionType = manualType,
+                                        manualCommissionValue = manualValue,
+                                        manualCommissionInputText = inputText,
+                                        hasCommissionInputError = hasInputError
+                                    )
+                                }
+                            }
+                        )
+                    }
+                },
+                saveError = null
+            )
+        }
+        persistScanDraft()
+    }
+
+    fun resetScannedTestCommission(entryId: String, lineId: String) {
+        updateScannedTestCommission(
+            entryId = entryId,
+            lineId = lineId,
+            manualType = CommissionRateType.NONE,
+            manualValue = 0L,
+            inputText = "",
+            hasInputError = false
+        )
+    }
+
+    fun applyDoctorBulkCommission(
+        doctorId: String,
+        manualType: CommissionRateType,
+        manualValue: Long,
+        inputText: String
+    ) {
+        var updatedLineCount = 0
+        _scanState.update { state ->
+            state.copy(
+                reviewEntries = state.reviewEntries.map { entry ->
+                    val matchedDoc = (entry.doctorMatch as? DoctorMatchResult.Matched)?.doctor
+                    if (matchedDoc?.id != doctorId) {
+                        entry
+                    } else {
+                        entry.copy(
+                            tests = entry.tests.map { line ->
+                                if (line.matchedTest == null) {
+                                    line
+                                } else {
+                                    updatedLineCount++
+                                    if (manualType == CommissionRateType.NONE) {
+                                        line.copy(
+                                            manualCommissionType = CommissionRateType.NONE,
+                                            manualCommissionValue = 0L,
+                                            manualCommissionInputText = "",
+                                            hasCommissionInputError = false
+                                        )
+                                    } else {
+                                        val isValid = CommissionEngine.validateLineManualCommission(
+                                            pricePaise = line.entryPricePaise,
+                                            manualType = manualType,
+                                            manualValue = manualValue
+                                        ) == CommissionEngine.LineCommissionValidation.Valid
+                                        line.copy(
+                                            manualCommissionType = manualType,
+                                            manualCommissionValue = manualValue,
+                                            manualCommissionInputText = inputText,
+                                            hasCommissionInputError = !isValid
+                                        )
+                                    }
+                                }
+                            }
+                        )
+                    }
+                },
+                saveError = null
+            )
+        }
+        persistScanDraft()
+        if (updatedLineCount > 0) {
+            emitMessage("Updated $updatedLineCount test line(s)")
         }
     }
 
@@ -1941,6 +2251,7 @@ class LabViewModel(
                 saveError = null
             )
         }
+        persistScanDraft()
     }
 
     fun removeScannedTest(entryId: String, lineId: String) {
@@ -1955,14 +2266,22 @@ class LabViewModel(
                 }
             )
         }
+        persistScanDraft()
     }
 
     fun removeScannedEntry(entryId: String) {
         _scanState.update { state ->
+            val remaining = state.reviewEntries.filterNot { it.id == entryId }
             state.copy(
-                reviewEntries = state.reviewEntries.filterNot { it.id == entryId },
+                reviewEntries = remaining,
+                savedDraftRowCount = remaining.size,
                 saveError = null
             )
+        }
+        if (_scanState.value.reviewEntries.isEmpty()) {
+            viewModelScope.launch { settingsStore.clearScanDraft() }
+        } else {
+            persistScanDraft()
         }
     }
 
@@ -1976,8 +2295,14 @@ class LabViewModel(
                     updated.add(entry)
                 }
             }
-            state.copy(reviewEntries = updated)
+            val flagged = ScanDraftCodec.flagPossibleDuplicates(
+                reviewEntries = updated,
+                existingEntries = entries.value,
+                entryDate = state.entryDate
+            )
+            state.copy(reviewEntries = flagged)
         }
+        persistScanDraft()
     }
 
     fun mergeScannedEntries(sourceId: String, targetId: String) {
@@ -1993,8 +2318,14 @@ class LabViewModel(
                     else -> entry
                 }
             }
-            state.copy(reviewEntries = nextList, saveError = null)
+            val flagged = ScanDraftCodec.flagPossibleDuplicates(
+                reviewEntries = nextList,
+                existingEntries = entries.value,
+                entryDate = state.entryDate
+            )
+            state.copy(reviewEntries = flagged, saveError = null)
         }
+        persistScanDraft()
     }
 
     fun saveAllScannedEntries() {
@@ -2012,6 +2343,11 @@ class LabViewModel(
                 }
                 val testDrafts = row.tests.map { line ->
                     val matched = line.matchedTest ?: throw IllegalStateException("Resolve all tests first")
+                    if (doctorId != null && line.hasInvalidCommission) {
+                        throw IllegalStateException("Fix invalid commission on ${matched.name}")
+                    }
+                    val effectiveType = if (doctorId == null) CommissionRateType.NONE else line.manualCommissionType
+                    val effectiveValue = if (doctorId == null) 0L else line.manualCommissionValue
                     EntryTestDraft(
                         draftId = line.lineId,
                         testId = matched.id,
@@ -2020,7 +2356,9 @@ class LabViewModel(
                         level = matched.level,
                         department = matched.department,
                         catalogPricePaise = line.catalogPricePaise,
-                        entryPricePaise = line.entryPricePaise.coerceAtLeast(0L)
+                        entryPricePaise = line.entryPricePaise.coerceAtLeast(0L),
+                        manualCommissionType = effectiveType,
+                        manualCommissionValue = effectiveValue
                     )
                 }
                 EntrySaveRequest(
@@ -2029,7 +2367,7 @@ class LabViewModel(
                     patientName = row.patientName.trim(),
                     patientAge = RegisterMerger.parseAgeInt(row.age),
                     patientGender = row.gender ?: Gender.OTHER,
-                    patientMobile = "",
+                    patientMobile = row.patientMobile.trim(),
                     doctorId = doctorId,
                     tests = testDrafts,
                     discountPaise = 0L,
@@ -2050,12 +2388,14 @@ class LabViewModel(
             try {
                 val results = repository.savePatientEntriesAtomic(requests)
                 state.allPages.forEach { deleteTempScanUriIfOwned(it.uriString) }
+                settingsStore.clearScanDraft()
                 _scanState.update {
                     ScanRegisterUiState(
                         entryDate = it.entryDate,
                         isDateValid = it.isDateValid,
                         savedCount = results.size,
-                        payCommissionNow = commSettingsSnapshot.autoPayOnEntrySave
+                        payCommissionNow = commSettingsSnapshot.autoPayOnEntrySave,
+                        savedDraftRowCount = 0
                     )
                 }
                 persistScanUrisToSavedState()
@@ -2086,8 +2426,9 @@ class LabViewModel(
         scanPagesJob?.cancel()
         _scanState.value.allPages.forEach { deleteTempScanUriIfOwned(it.uriString) }
         val autoPayDefault = commissionSettings.value.autoPayOnEntrySave
-        _scanState.value = ScanRegisterUiState(payCommissionNow = autoPayDefault)
+        _scanState.value = ScanRegisterUiState(payCommissionNow = autoPayDefault, savedDraftRowCount = 0)
         persistScanUrisToSavedState()
+        viewModelScope.launch { settingsStore.clearScanDraft() }
     }
 
     private fun restoreSavedScanPhotosIfNeeded() {

@@ -1,6 +1,7 @@
 package com.example.domain
 
 import com.example.data.local.entity.TestCatalogEntity
+import com.example.data.model.CommissionRateType
 import com.example.data.model.Gender
 import java.util.UUID
 import kotlin.math.abs
@@ -12,9 +13,22 @@ data class MatchedTestLine(
     val matchResult: TestMatchResult,
     val matchedTest: TestCatalogEntity? = (matchResult as? TestMatchResult.Matched)?.test,
     val catalogPricePaise: Long = matchedTest?.defaultPricePaise ?: 0L,
-    val entryPricePaise: Long = matchedTest?.defaultPricePaise ?: 0L
+    val entryPricePaise: Long = matchedTest?.defaultPricePaise ?: 0L,
+    val manualCommissionType: CommissionRateType = CommissionRateType.NONE,
+    val manualCommissionValue: Long = 0L,
+    val manualCommissionInputText: String = "",
+    val hasCommissionInputError: Boolean = false
 ) {
     val isMatched: Boolean get() = matchedTest != null
+    val hasInvalidCommission: Boolean
+        get() = hasCommissionInputError || (
+            manualCommissionType != CommissionRateType.NONE &&
+                CommissionEngine.validateLineManualCommission(
+                    pricePaise = entryPricePaise,
+                    manualType = manualCommissionType,
+                    manualValue = manualCommissionValue
+                ) !is CommissionEngine.LineCommissionValidation.Valid
+            )
 }
 
 data class SourcePatientRow(
@@ -34,19 +48,26 @@ data class MergedPatientEntry(
     val patientName: String,
     val age: String,
     val gender: Gender? = null,
+    val patientMobile: String = "",
     val rawDoctorName: String,
     val doctorMatch: DoctorMatchResult,
     val tests: List<MatchedTestLine>,
     val needsCheck: Boolean = false,
     val checkReason: String? = null,
+    val isPossibleDuplicate: Boolean = false,
+    val duplicateDismissed: Boolean = false,
     val sourceRows: List<SourcePatientRow> = emptyList()
 ) {
     val canSplit: Boolean get() = sourceRows.size > 1
+
+    val showDuplicateWarning: Boolean get() = isPossibleDuplicate && !duplicateDismissed
 
     val hasProblem: Boolean
         get() {
             if (patientName.isBlank() || tests.isEmpty()) return true
             if (tests.any { !it.isMatched }) return true
+            val doctorResolved = doctorMatch is DoctorMatchResult.Matched
+            if (doctorResolved && tests.any { it.hasInvalidCommission }) return true
             return when (doctorMatch) {
                 is DoctorMatchResult.Matched -> false
                 DoctorMatchResult.Self -> false

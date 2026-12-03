@@ -9,6 +9,8 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.PaymentMethod
+import com.example.domain.RegisterMatcher
+import com.example.scan.ScanDraftCodec
 import com.example.ui.theme.AppLanguage
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
@@ -37,10 +39,16 @@ data class AppPreferences(
     val autoPayMethod: PaymentMethod = PaymentMethod.CASH,
     val geminiApiKey: String = "",
     val geminiModel: String = DEFAULT_GEMINI_MODEL,
-    val geminiFallbackModel: String = ""
+    val geminiFallbackModel: String = "",
+    val scanDraftJson: String = "",
+    val scanDoctorAliases: Map<String, String> = emptyMap(),
+    val scanTestAliases: Map<String, String> = emptyMap()
 ) {
     val hasPinConfigured: Boolean
         get() = pinSaltBase64.isNotBlank() && pinHashBase64.isNotBlank()
+
+    val learnedAliasCount: Int
+        get() = scanDoctorAliases.size + scanTestAliases.size
 
     companion object {
         const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
@@ -70,6 +78,9 @@ class SettingsDataStore(private val context: Context) {
         val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
         val GEMINI_MODEL = stringPreferencesKey("gemini_model")
         val GEMINI_FALLBACK_MODEL = stringPreferencesKey("gemini_fallback_model")
+        val SCAN_DRAFT_JSON = stringPreferencesKey("scan_draft_json")
+        val SCAN_DOCTOR_ALIASES = stringPreferencesKey("scan_doctor_aliases")
+        val SCAN_TEST_ALIASES = stringPreferencesKey("scan_test_aliases")
     }
 
     val preferencesFlow: Flow<AppPreferences> = context.settingsDataStore.data.map { prefs ->
@@ -95,7 +106,10 @@ class SettingsDataStore(private val context: Context) {
             } ?: PaymentMethod.CASH,
             geminiApiKey = prefs[Keys.GEMINI_API_KEY] ?: "",
             geminiModel = prefs[Keys.GEMINI_MODEL]?.takeIf { it.isNotBlank() } ?: AppPreferences.DEFAULT_GEMINI_MODEL,
-            geminiFallbackModel = prefs[Keys.GEMINI_FALLBACK_MODEL]?.trim() ?: ""
+            geminiFallbackModel = prefs[Keys.GEMINI_FALLBACK_MODEL]?.trim() ?: "",
+            scanDraftJson = prefs[Keys.SCAN_DRAFT_JSON] ?: "",
+            scanDoctorAliases = ScanDraftCodec.decodeAliases(prefs[Keys.SCAN_DOCTOR_ALIASES]),
+            scanTestAliases = ScanDraftCodec.decodeAliases(prefs[Keys.SCAN_TEST_ALIASES])
         )
     }
 
@@ -188,6 +202,47 @@ class SettingsDataStore(private val context: Context) {
         if (cleaned.isEmpty()) return
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.GEMINI_MODEL] = cleaned
+        }
+    }
+
+    suspend fun saveScanDraft(json: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.SCAN_DRAFT_JSON] = json
+        }
+    }
+
+    suspend fun clearScanDraft() {
+        context.settingsDataStore.edit { prefs ->
+            prefs.remove(Keys.SCAN_DRAFT_JSON)
+        }
+    }
+
+    suspend fun saveScanDoctorAlias(rawDoctorName: String, doctorIdOrSelf: String) {
+        val norm = RegisterMatcher.normalizeToken(RegisterMatcher.stripDoctorPrefix(rawDoctorName))
+        val rawNorm = RegisterMatcher.normalizeToken(rawDoctorName)
+        val key = norm.ifBlank { rawNorm }
+        if (key.isBlank() || doctorIdOrSelf.isBlank()) return
+        context.settingsDataStore.edit { prefs ->
+            val current = ScanDraftCodec.decodeAliases(prefs[Keys.SCAN_DOCTOR_ALIASES]).toMutableMap()
+            current[key] = doctorIdOrSelf
+            prefs[Keys.SCAN_DOCTOR_ALIASES] = ScanDraftCodec.encodeAliases(current)
+        }
+    }
+
+    suspend fun saveScanTestAlias(rawTestName: String, testId: String) {
+        val key = RegisterMatcher.normalizeToken(rawTestName)
+        if (key.isBlank() || testId.isBlank()) return
+        context.settingsDataStore.edit { prefs ->
+            val current = ScanDraftCodec.decodeAliases(prefs[Keys.SCAN_TEST_ALIASES]).toMutableMap()
+            current[key] = testId
+            prefs[Keys.SCAN_TEST_ALIASES] = ScanDraftCodec.encodeAliases(current)
+        }
+    }
+
+    suspend fun clearScanMemory() {
+        context.settingsDataStore.edit { prefs ->
+            prefs.remove(Keys.SCAN_DOCTOR_ALIASES)
+            prefs.remove(Keys.SCAN_TEST_ALIASES)
         }
     }
 }

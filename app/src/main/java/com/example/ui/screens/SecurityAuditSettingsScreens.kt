@@ -72,11 +72,13 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.model.CommissionRateType
 import com.example.data.model.PaymentMethod
 import com.example.domain.DateUtils
 import com.example.domain.MoneyUtils
 import com.example.scan.GeminiConnectionTestState
 import com.example.ui.LabViewModel
+import com.example.ui.components.CommissionUnitToggle
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.PinConfirmDialog
 import com.example.ui.theme.AppLanguage
@@ -102,11 +104,61 @@ fun SettingsScreen(
     val clipboard = LocalClipboardManager.current
     val copiedToastText = str(R.string.scan_copied_details)
 
+    var normalUnit by remember(commSettings) {
+        mutableStateOf(
+            if (commSettings.normalCommissionType == CommissionRateType.FIXED) CommissionRateType.FIXED
+            else CommissionRateType.PERCENT
+        )
+    }
     var normalPct by remember(commSettings) { mutableStateOf(MoneyUtils.bpsToEditablePercent(commSettings.normalPercentBps)) }
+    var normalFixed by remember(commSettings) {
+        mutableStateOf(if (commSettings.normalFixedPaise > 0L) MoneyUtils.paiseToEditableRupees(commSettings.normalFixedPaise) else "0")
+    }
+
+    var level2Unit by remember(commSettings) {
+        mutableStateOf(
+            if (commSettings.level2CommissionType == CommissionRateType.FIXED) CommissionRateType.FIXED
+            else CommissionRateType.PERCENT
+        )
+    }
     var level2Pct by remember(commSettings) { mutableStateOf(MoneyUtils.bpsToEditablePercent(commSettings.level2PercentBps)) }
+    var level2Fixed by remember(commSettings) {
+        mutableStateOf(if (commSettings.level2FixedPaise > 0L) MoneyUtils.paiseToEditableRupees(commSettings.level2FixedPaise) else "0")
+    }
+
+    var pathologyUnit by remember(commSettings) {
+        mutableStateOf(
+            if (commSettings.pathologyCommissionType == CommissionRateType.FIXED) CommissionRateType.FIXED
+            else CommissionRateType.PERCENT
+        )
+    }
     var pathologyPct by remember(commSettings) { mutableStateOf(MoneyUtils.bpsToEditablePercent(commSettings.pathologyPercentBps)) }
+    var pathologyFixed by remember(commSettings) {
+        mutableStateOf(if (commSettings.pathologyFixedPaise > 0L) MoneyUtils.paiseToEditableRupees(commSettings.pathologyFixedPaise) else "0")
+    }
+
+    var xrayUnit by remember(commSettings) {
+        mutableStateOf(
+            if (commSettings.xrayCommissionType == CommissionRateType.FIXED) CommissionRateType.FIXED
+            else CommissionRateType.PERCENT
+        )
+    }
     var xrayPct by remember(commSettings) { mutableStateOf(MoneyUtils.bpsToEditablePercent(commSettings.xrayPercentBps)) }
+    var xrayFixed by remember(commSettings) {
+        mutableStateOf(if (commSettings.xrayFixedPaise > 0L) MoneyUtils.paiseToEditableRupees(commSettings.xrayFixedPaise) else "0")
+    }
+
+    var globalUnit by remember(commSettings) {
+        mutableStateOf(
+            if (commSettings.globalCommissionType == CommissionRateType.FIXED) CommissionRateType.FIXED
+            else CommissionRateType.PERCENT
+        )
+    }
     var globalPct by remember(commSettings) { mutableStateOf(MoneyUtils.bpsToEditablePercent(commSettings.globalPercentBps)) }
+    var globalFixed by remember(commSettings) {
+        mutableStateOf(if (commSettings.globalFixedPaise > 0L) MoneyUtils.paiseToEditableRupees(commSettings.globalFixedPaise) else "0")
+    }
+
     var geminiApiKeyInput by remember(prefs.geminiApiKey) { mutableStateOf(prefs.geminiApiKey) }
     var geminiModelInput by remember(prefs.geminiModel) { mutableStateOf(prefs.geminiModel) }
     var geminiFallbackModelInput by remember(prefs.geminiFallbackModel) { mutableStateOf(prefs.geminiFallbackModel) }
@@ -140,60 +192,96 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Default Commission Rates", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        OutlinedTextField(
-                            value = normalPct,
-                            onValueChange = { normalPct = it },
-                            label = { Text(str(R.string.normal_level_pct)) },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                        SettingsCommissionRateRow(
+                            title = str(R.string.normal_level_pct),
+                            unit = normalUnit,
+                            value = if (normalUnit == CommissionRateType.FIXED) normalFixed else normalPct,
+                            onValueChange = { txt ->
+                                if (normalUnit == CommissionRateType.FIXED) normalFixed = txt else normalPct = txt
+                            },
+                            onUnitChange = { normalUnit = it },
+                            inputTag = "settings_normal_input",
+                            unitTagPrefix = "settings_normal_unit"
                         )
-                        OutlinedTextField(
-                            value = level2Pct,
-                            onValueChange = { level2Pct = it },
-                            label = { Text(str(R.string.level2_pct)) },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                        SettingsCommissionRateRow(
+                            title = str(R.string.level2_pct),
+                            unit = level2Unit,
+                            value = if (level2Unit == CommissionRateType.FIXED) level2Fixed else level2Pct,
+                            onValueChange = { txt ->
+                                if (level2Unit == CommissionRateType.FIXED) level2Fixed = txt else level2Pct = txt
+                            },
+                            onUnitChange = { level2Unit = it },
+                            inputTag = "settings_level2_input",
+                            unitTagPrefix = "settings_level2_unit"
                         )
-                        OutlinedTextField(
-                            value = pathologyPct,
-                            onValueChange = { pathologyPct = it },
-                            label = { Text(str(R.string.pathology_pct)) },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("settings_pathology_pct_input")
+                        SettingsCommissionRateRow(
+                            title = str(R.string.pathology_pct),
+                            unit = pathologyUnit,
+                            value = if (pathologyUnit == CommissionRateType.FIXED) pathologyFixed else pathologyPct,
+                            onValueChange = { txt ->
+                                if (pathologyUnit == CommissionRateType.FIXED) pathologyFixed = txt else pathologyPct = txt
+                            },
+                            onUnitChange = { pathologyUnit = it },
+                            inputTag = "settings_pathology_pct_input",
+                            unitTagPrefix = "settings_pathology_unit"
                         )
-                        OutlinedTextField(
-                            value = xrayPct,
-                            onValueChange = { xrayPct = it },
-                            label = { Text(str(R.string.xray_pct)) },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("settings_xray_pct_input")
+                        SettingsCommissionRateRow(
+                            title = str(R.string.xray_pct),
+                            unit = xrayUnit,
+                            value = if (xrayUnit == CommissionRateType.FIXED) xrayFixed else xrayPct,
+                            onValueChange = { txt ->
+                                if (xrayUnit == CommissionRateType.FIXED) xrayFixed = txt else xrayPct = txt
+                            },
+                            onUnitChange = { xrayUnit = it },
+                            inputTag = "settings_xray_pct_input",
+                            unitTagPrefix = "settings_xray_unit"
                         )
-                        OutlinedTextField(
-                            value = globalPct,
-                            onValueChange = { globalPct = it },
-                            label = { Text(str(R.string.global_pct)) },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                        SettingsCommissionRateRow(
+                            title = str(R.string.global_pct),
+                            unit = globalUnit,
+                            value = if (globalUnit == CommissionRateType.FIXED) globalFixed else globalPct,
+                            onValueChange = { txt ->
+                                if (globalUnit == CommissionRateType.FIXED) globalFixed = txt else globalPct = txt
+                            },
+                            onUnitChange = { globalUnit = it },
+                            inputTag = "settings_global_input",
+                            unitTagPrefix = "settings_global_unit"
                         )
                         Button(
                             onClick = {
-                                val n = MoneyUtils.parsePercentToBps(normalPct) ?: 5000
-                                val l2 = MoneyUtils.parsePercentToBps(level2Pct) ?: 3000
-                                val p = MoneyUtils.parsePercentToBps(pathologyPct) ?: 3000
-                                val x = MoneyUtils.parsePercentToBps(xrayPct) ?: 3000
-                                val g = MoneyUtils.parsePercentToBps(globalPct) ?: 4000
-                                viewModel.updateCommissionSettings(n, l2, g, p, x)
+                                val nBps = MoneyUtils.parsePercentToBps(normalPct) ?: 5000
+                                val l2Bps = MoneyUtils.parsePercentToBps(level2Pct) ?: 3000
+                                val pBps = MoneyUtils.parsePercentToBps(pathologyPct) ?: 3000
+                                val xBps = MoneyUtils.parsePercentToBps(xrayPct) ?: 3000
+                                val gBps = MoneyUtils.parsePercentToBps(globalPct) ?: 4000
+
+                                val nFix = (MoneyUtils.parseRupeesToPaise(normalFixed) ?: 0L).coerceAtLeast(0L)
+                                val l2Fix = (MoneyUtils.parseRupeesToPaise(level2Fixed) ?: 0L).coerceAtLeast(0L)
+                                val pFix = (MoneyUtils.parseRupeesToPaise(pathologyFixed) ?: 0L).coerceAtLeast(0L)
+                                val xFix = (MoneyUtils.parseRupeesToPaise(xrayFixed) ?: 0L).coerceAtLeast(0L)
+                                val gFix = (MoneyUtils.parseRupeesToPaise(globalFixed) ?: 0L).coerceAtLeast(0L)
+
+                                viewModel.updateCommissionSettings(
+                                    normalBps = nBps,
+                                    level2Bps = l2Bps,
+                                    globalBps = gBps,
+                                    pathologyBps = pBps,
+                                    xrayBps = xBps,
+                                    normalCommissionType = normalUnit,
+                                    normalFixedPaise = nFix,
+                                    level2CommissionType = level2Unit,
+                                    level2FixedPaise = l2Fix,
+                                    globalCommissionType = globalUnit,
+                                    globalFixedPaise = gFix,
+                                    pathologyCommissionType = pathologyUnit,
+                                    pathologyFixedPaise = pFix,
+                                    xrayCommissionType = xrayUnit,
+                                    xrayFixedPaise = xFix
+                                )
                             },
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_save_comm_rates_btn")
                         ) { Text(str(R.string.save)) }
                     }
                 }
@@ -515,6 +603,46 @@ fun SettingsScreen(
                     }
                 }
             }
+
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 1.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = str(R.string.scan_memory_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = str(
+                                R.string.scan_memory_count_fmt,
+                                prefs.scanDoctorAliases.size,
+                                prefs.scanTestAliases.size
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("settings_scan_memory_count")
+                        )
+                        OutlinedButton(
+                            onClick = { viewModel.clearScanMemory() },
+                            enabled = prefs.learnedAliasCount > 0,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_clear_scan_memory_btn")
+                        ) {
+                            Text(str(R.string.scan_clear_memory))
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -528,6 +656,47 @@ fun SettingsScreen(
         onCopiedDetails = { viewModel.emitMessage(copiedToastText) },
         onDismiss = { viewModel.dismissAvailableGeminiModels() }
     )
+}
+
+@Composable
+private fun SettingsCommissionRateRow(
+    title: String,
+    unit: CommissionRateType,
+    value: String,
+    onValueChange: (String) -> Unit,
+    onUnitChange: (CommissionRateType) -> Unit,
+    inputTag: String,
+    unitTagPrefix: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            label = {
+                Text(
+                    text = if (unit == CommissionRateType.FIXED) {
+                        "$title — ${str(R.string.settings_fixed_rs_label)}"
+                    } else {
+                        "$title — ${str(R.string.settings_percent_label)}"
+                    }
+                )
+            },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            singleLine = true,
+            modifier = Modifier
+                .weight(1f)
+                .testTag(inputTag)
+        )
+        CommissionUnitToggle(
+            selectedType = unit,
+            onSelectType = onUnitChange,
+            testTagPrefix = unitTagPrefix
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

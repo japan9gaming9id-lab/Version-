@@ -41,6 +41,7 @@ import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -76,8 +77,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.entity.DoctorEntity
+import com.example.data.model.CommissionRateType
+import com.example.data.model.CommissionSource
 import com.example.data.model.Gender
 import com.example.domain.CommissionEngine
+import com.example.ui.components.CommissionUnitToggle
+import com.example.ui.components.ManualCommissionBadge
 import com.example.domain.DoctorMatchResult
 import com.example.domain.MatchedTestLine
 import com.example.domain.MergedPatientEntry
@@ -1003,11 +1008,16 @@ fun ScanPatientReviewCard(
     previewResult: CommissionEngine.EntryCommissionResult,
     onNameChange: (String) -> Unit,
     onAgeChange: (String) -> Unit,
+    onMobileChange: (String) -> Unit,
     onGenderChange: (Gender?) -> Unit,
     onSelectCandidateDoctor: (DoctorEntity) -> Unit,
     onOpenDoctorPicker: () -> Unit,
+    onSetBulkCommissionForDoctor: (DoctorEntity) -> Unit,
+    onDismissDuplicateWarning: () -> Unit,
     onPickTestForLine: (String) -> Unit,
     onTestPriceChange: (String, Long) -> Unit,
+    onManualCommissionChange: (String, CommissionRateType, Long, String, Boolean) -> Unit,
+    onResetCommissionToAuto: (String) -> Unit,
     onRemoveTestLine: (String) -> Unit,
     onAddTestClick: () -> Unit,
     onSplitClick: () -> Unit,
@@ -1015,13 +1025,16 @@ fun ScanPatientReviewCard(
     onRemoveRowClick: () -> Unit
 ) {
     val hasIssue = entry.hasProblem
-    val cardBorderColor = if (hasIssue) {
-        MaterialTheme.colorScheme.error
-    } else if (entry.needsCheck) {
-        MedicoAmberTertiary
-    } else {
-        MaterialTheme.colorScheme.outlineVariant
+    val cardBorderColor = when {
+        hasIssue -> MaterialTheme.colorScheme.error
+        entry.needsCheck || entry.showDuplicateWarning -> MedicoAmberTertiary
+        else -> MaterialTheme.colorScheme.outlineVariant
     }
+    val lineResultById = remember(previewResult) {
+        previewResult.lineResults.associateBy { it.tempLineId }
+    }
+    val matchedDoctor = (entry.doctorMatch as? DoctorMatchResult.Matched)?.doctor
+    val isSelfDoctor = entry.doctorMatch is DoctorMatchResult.Self
 
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -1145,6 +1158,58 @@ fun ScanPatientReviewCard(
                 }
             }
 
+            if (entry.showDuplicateWarning) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MedicoAmberTertiary.copy(alpha = 0.16f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("scan_duplicate_warning_${entry.id}")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                Icons.Outlined.WarningAmber,
+                                contentDescription = null,
+                                tint = MedicoAmberTertiary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = str(R.string.scan_possible_duplicate),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MedicoAmberTertiary
+                            )
+                        }
+                        Text(
+                            text = str(R.string.scan_possible_duplicate_msg),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = onDismissDuplicateWarning,
+                                modifier = Modifier.testTag("scan_duplicate_keep_${entry.id}")
+                            ) {
+                                Text(str(R.string.scan_keep_row))
+                            }
+                            TextButton(
+                                onClick = onRemoveRowClick,
+                                modifier = Modifier.testTag("scan_duplicate_remove_${entry.id}")
+                            ) {
+                                Text(str(R.string.scan_remove_row), color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+
             if (!entry.checkReason.isNullOrBlank()) {
                 Text(
                     text = entry.checkReason,
@@ -1192,6 +1257,18 @@ fun ScanPatientReviewCard(
                 )
             }
 
+            // Optional Patient Mobile
+            OutlinedTextField(
+                value = entry.patientMobile,
+                onValueChange = onMobileChange,
+                label = { Text(str(R.string.patient_mobile)) },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("scan_mobile_input_${entry.id}")
+            )
+
             // Optional Gender pills (default empty / null)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -1220,6 +1297,17 @@ fun ScanPatientReviewCard(
                 onSelectCandidate = onSelectCandidateDoctor,
                 onOpenDoctorPicker = onOpenDoctorPicker
             )
+
+            if (matchedDoctor != null) {
+                OutlinedButton(
+                    onClick = { onSetBulkCommissionForDoctor(matchedDoctor) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("scan_bulk_doctor_comm_btn_${entry.id}")
+                ) {
+                    Text(str(R.string.scan_set_doctor_comm_btn))
+                }
+            }
 
             HorizontalDivider()
 
@@ -1255,8 +1343,14 @@ fun ScanPatientReviewCard(
                     entry.tests.forEach { line ->
                         ScannedTestLineEditor(
                             line = line,
+                            linePreview = lineResultById[line.lineId],
+                            isSelfDoctor = isSelfDoctor,
                             onPickTest = { onPickTestForLine(line.lineId) },
                             onPriceChange = { newPaise -> onTestPriceChange(line.lineId, newPaise) },
+                            onManualCommissionChange = { mType, mVal, rawTxt, hasErr ->
+                                onManualCommissionChange(line.lineId, mType, mVal, rawTxt, hasErr)
+                            },
+                            onResetCommissionToAuto = { onResetCommissionToAuto(line.lineId) },
                             onRemove = { onRemoveTestLine(line.lineId) }
                         )
                     }
@@ -1409,16 +1503,53 @@ private fun DoctorResolutionBlock(
 @Composable
 private fun ScannedTestLineEditor(
     line: MatchedTestLine,
+    linePreview: CommissionEngine.TestLineCommissionResult?,
+    isSelfDoctor: Boolean,
     onPickTest: () -> Unit,
     onPriceChange: (Long) -> Unit,
+    onManualCommissionChange: (CommissionRateType, Long, String, Boolean) -> Unit,
+    onResetCommissionToAuto: () -> Unit,
     onRemove: () -> Unit
 ) {
     var priceText by remember(line.lineId, line.matchedTest?.id) {
         mutableStateOf(MoneyUtils.paiseToEditableRupees(line.entryPricePaise))
     }
+    var selectedUnit by remember(line.lineId) {
+        mutableStateOf(
+            if (line.manualCommissionType == CommissionRateType.PERCENT) CommissionRateType.PERCENT
+            else CommissionRateType.FIXED
+        )
+    }
+    LaunchedEffect(line.manualCommissionType) {
+        if (line.manualCommissionType != CommissionRateType.NONE) {
+            selectedUnit = line.manualCommissionType
+        }
+    }
 
     val matchedTest = line.matchedTest
-    Row(
+    val autoHintPaise = linePreview?.autoCommissionPaise ?: 0L
+    val isManualActive = !isSelfDoctor && linePreview?.commissionSource == CommissionSource.MANUAL
+    val errExceeds = str(R.string.commission_exceeds_price_error)
+    val errNegative = str(R.string.commission_negative_error)
+    val errInvalid = str(R.string.commission_invalid_error)
+    val commErrorText: String? = when {
+        isSelfDoctor || matchedTest == null -> null
+        line.manualCommissionInputText.isBlank() && !line.hasCommissionInputError -> null
+        else -> {
+            val parsed = CommissionEngine.parseManualRateInput(line.manualCommissionInputText, selectedUnit)
+            if (parsed == null) {
+                errInvalid
+            } else {
+                when (CommissionEngine.validateLineManualCommission(line.entryPricePaise, selectedUnit, parsed)) {
+                    CommissionEngine.LineCommissionValidation.Valid -> null
+                    CommissionEngine.LineCommissionValidation.Negative -> errNegative
+                    is CommissionEngine.LineCommissionValidation.ExceedsPrice -> errExceeds
+                }
+            }
+        }
+    }
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(
@@ -1430,77 +1561,313 @@ private fun ScannedTestLineEditor(
                 shape = RoundedCornerShape(10.dp)
             )
             .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .clickable(onClick = onPickTest),
-            verticalArrangement = Arrangement.spacedBy(3.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (matchedTest != null) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    DepartmentBadge(department = matchedTest.department)
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(onClick = onPickTest),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                if (matchedTest != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        DepartmentBadge(department = matchedTest.department)
+                        Text(
+                            text = matchedTest.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (isManualActive) {
+                            ManualCommissionBadge()
+                        }
+                    }
+                    if (!line.rawTestName.equals(matchedTest.name, ignoreCase = true)) {
+                        Text(
+                            text = line.rawTestName,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                } else {
                     Text(
-                        text = matchedTest.name,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        text = "${str(R.string.scan_not_matched)}: ${line.rawTestName}",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.error
                     )
-                }
-                if (!line.rawTestName.equals(matchedTest.name, ignoreCase = true)) {
                     Text(
-                        text = line.rawTestName,
+                        text = str(R.string.pick_test),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        color = MaterialTheme.colorScheme.primary
                     )
                 }
-            } else {
-                Text(
-                    text = "${str(R.string.scan_not_matched)}: ${line.rawTestName}",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.error
-                )
-                Text(
-                    text = str(R.string.pick_test),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
+            }
+
+            IconButton(onClick = onRemove, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    Icons.Outlined.Close,
+                    contentDescription = str(R.string.delete_action),
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }
 
         if (matchedTest != null) {
-            OutlinedTextField(
-                value = priceText,
-                onValueChange = { raw ->
-                    priceText = raw
-                    val parsed = MoneyUtils.parseRupeesToPaise(raw) ?: 0L
-                    onPriceChange(parsed)
-                },
-                label = { Text("₹") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                singleLine = true,
-                modifier = Modifier.width(86.dp)
-            )
-        }
-
-        IconButton(onClick = onRemove, modifier = Modifier.size(36.dp)) {
-            Icon(
-                Icons.Outlined.Close,
-                contentDescription = str(R.string.delete_action),
-                tint = MaterialTheme.colorScheme.error,
-                modifier = Modifier.size(18.dp)
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OutlinedTextField(
+                    value = priceText,
+                    onValueChange = { raw ->
+                        priceText = raw
+                        val parsed = MoneyUtils.parseRupeesToPaise(raw) ?: 0L
+                        onPriceChange(parsed)
+                    },
+                    label = { Text(str(R.string.price_rs)) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier
+                        .weight(0.9f)
+                        .testTag("scan_line_price_${line.lineId}")
+                )
+                OutlinedTextField(
+                    value = if (isSelfDoctor) "" else line.manualCommissionInputText,
+                    onValueChange = { raw ->
+                        if (raw.isBlank()) {
+                            onManualCommissionChange(CommissionRateType.NONE, 0L, "", false)
+                        } else {
+                            val parsed = CommissionEngine.parseManualRateInput(raw, selectedUnit)
+                            if (parsed == null) {
+                                onManualCommissionChange(selectedUnit, 0L, raw, true)
+                            } else {
+                                val valid = CommissionEngine.validateLineManualCommission(
+                                    pricePaise = line.entryPricePaise,
+                                    manualType = selectedUnit,
+                                    manualValue = parsed
+                                ) == CommissionEngine.LineCommissionValidation.Valid
+                                onManualCommissionChange(selectedUnit, parsed, raw, !valid)
+                            }
+                        }
+                    },
+                    enabled = !isSelfDoctor,
+                    isError = commErrorText != null,
+                    label = {
+                        Text(
+                            if (selectedUnit == CommissionRateType.PERCENT) "${str(R.string.commission_label)} (%)"
+                            else "${str(R.string.commission_label)} (₹)"
+                        )
+                    },
+                    placeholder = {
+                        Text(
+                            text = if (isSelfDoctor) {
+                                "₹0"
+                            } else {
+                                str(R.string.auto_commission_hint_fmt, MoneyUtils.formatPaise(autoHintPaise))
+                            },
+                            maxLines = 1
+                        )
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier
+                        .weight(1.1f)
+                        .testTag("scan_line_comm_${line.lineId}")
+                )
+                CommissionUnitToggle(
+                    selectedType = selectedUnit,
+                    enabled = !isSelfDoctor,
+                    onSelectType = { newUnit ->
+                        if (newUnit == selectedUnit) return@CommissionUnitToggle
+                        val oldUnit = selectedUnit
+                        selectedUnit = newUnit
+                        val curText = line.manualCommissionInputText
+                        if (curText.isBlank()) {
+                            return@CommissionUnitToggle
+                        }
+                        val oldParsed = CommissionEngine.parseManualRateInput(curText, oldUnit)
+                        val curPaise = if (oldParsed != null && oldParsed >= 0L) {
+                            CommissionEngine.computeManualLineCommissionPaise(line.entryPricePaise, oldUnit, oldParsed)
+                        } else null
+                        val convertedText = when {
+                            curPaise == null -> ""
+                            newUnit == CommissionRateType.FIXED -> MoneyUtils.paiseToEditableRupees(curPaise)
+                            newUnit == CommissionRateType.PERCENT -> {
+                                if (line.entryPricePaise > 0L) {
+                                    val bps = ((curPaise * 10000L + line.entryPricePaise / 2L) / line.entryPricePaise).toInt()
+                                    MoneyUtils.bpsToEditablePercent(bps)
+                                } else "0"
+                            }
+                            else -> ""
+                        }
+                        if (convertedText.isBlank()) {
+                            onManualCommissionChange(CommissionRateType.NONE, 0L, "", false)
+                        } else {
+                            val newParsed = CommissionEngine.parseManualRateInput(convertedText, newUnit) ?: 0L
+                            val valid = CommissionEngine.validateLineManualCommission(
+                                pricePaise = line.entryPricePaise,
+                                manualType = newUnit,
+                                manualValue = newParsed
+                            ) == CommissionEngine.LineCommissionValidation.Valid
+                            onManualCommissionChange(newUnit, newParsed, convertedText, !valid)
+                        }
+                    },
+                    testTagPrefix = "scan_line_unit_${line.lineId}",
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+            if (commErrorText != null) {
+                Text(
+                    text = commErrorText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.testTag("scan_line_comm_error_${line.lineId}")
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val effectiveComm = linePreview?.commissionPaise ?: 0L
+                val infoText = if (isSelfDoctor) {
+                    "${str(R.string.commission_label)}: ₹0"
+                } else {
+                    "${str(R.string.commission_label)}: ${MoneyUtils.formatPaise(effectiveComm)} • ${
+                        str(R.string.auto_commission_hint_fmt, MoneyUtils.formatPaise(autoHintPaise))
+                    }"
+                }
+                Text(
+                    text = infoText,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = JetBrainsMono,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                if (!isSelfDoctor && (line.manualCommissionInputText.isNotBlank() || line.manualCommissionType != CommissionRateType.NONE)) {
+                    TextButton(
+                        onClick = onResetCommissionToAuto,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier.testTag("scan_line_reset_auto_${line.lineId}")
+                    ) {
+                        Text(str(R.string.reset_to_auto), style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
         }
     }
+}
+
+@Composable
+fun SetDoctorBulkCommissionDialog(
+    doctor: DoctorEntity,
+    onApply: (CommissionRateType, Long, String) -> Unit,
+    onResetAllToAuto: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var selectedUnit by remember(doctor.id) { mutableStateOf(CommissionRateType.FIXED) }
+    var valueText by remember(doctor.id) { mutableStateOf("") }
+    var localError by remember(doctor.id) { mutableStateOf<String?>(null) }
+    val errNegative = str(R.string.commission_negative_error)
+    val errInvalid = str(R.string.commission_invalid_error)
+    val errPercentMax = str(R.string.commission_exceeds_price_error)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(str(R.string.scan_set_doctor_comm_title_fmt, doctor.name)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = valueText,
+                        onValueChange = {
+                            valueText = it
+                            localError = null
+                        },
+                        label = {
+                            Text(
+                                if (selectedUnit == CommissionRateType.PERCENT) "${str(R.string.commission_label)} (%)"
+                                else "${str(R.string.commission_label)} (₹)"
+                            )
+                        },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        isError = localError != null,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("scan_bulk_comm_input")
+                    )
+                    CommissionUnitToggle(
+                        selectedType = selectedUnit,
+                        onSelectType = {
+                            selectedUnit = it
+                            localError = null
+                        },
+                        testTagPrefix = "scan_bulk_comm_unit"
+                    )
+                }
+                if (localError != null) {
+                    Text(
+                        text = localError!!,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        onResetAllToAuto()
+                        onDismiss()
+                    },
+                    modifier = Modifier.testTag("scan_bulk_reset_auto_btn")
+                ) {
+                    Text(str(R.string.scan_reset_all_manual_btn))
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val parsed = CommissionEngine.parseManualRateInput(valueText, selectedUnit)
+                    when {
+                        parsed == null || valueText.isBlank() -> localError = errInvalid
+                        parsed < 0L -> localError = errNegative
+                        selectedUnit == CommissionRateType.PERCENT && parsed > 10000L -> localError = errPercentMax
+                        else -> {
+                            onApply(selectedUnit, parsed, valueText.trim())
+                            onDismiss()
+                        }
+                    }
+                },
+                modifier = Modifier.testTag("scan_bulk_apply_btn")
+            ) {
+                Text(str(R.string.scan_apply_all_btn))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(str(R.string.cancel))
+            }
+        }
+    )
 }
 
 @Composable

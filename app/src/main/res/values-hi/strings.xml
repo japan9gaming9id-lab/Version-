@@ -351,6 +351,31 @@
     <string name="scan_empty_name_reason">मरीज़ का नाम खाली है</string>
     <string name="scan_no_tests_reason">इस पंक्ति में कोई जांच नहीं है</string>
 
+    <!-- Per-test Manual Commission & Scan Improvements -->
+    <string name="badge_manual">मैनुअल</string>
+    <string name="commission_label">कमीशन</string>
+    <string name="reset_to_auto">स्वतः पर रीसेट</string>
+    <string name="auto_commission_hint_fmt">स्वतः: %1$s</string>
+    <string name="commission_exceeds_price_error">कमीशन जांच शुल्क से अधिक नहीं हो सकता</string>
+    <string name="commission_negative_error">कमीशन नकारात्मक नहीं हो सकता</string>
+    <string name="commission_invalid_error">मान्य कमीशन दर्ज करें</string>
+    <string name="scan_resume_draft_fmt">पिछला स्कैन पुनः खोलें (%1$d पंक्तियाँ)</string>
+    <string name="scan_resume_btn">खोलें</string>
+    <string name="scan_possible_duplicate">संभावित डुप्लीकेट</string>
+    <string name="scan_possible_duplicate_msg">इसी दिनांक, मरीज़ और डॉक्टर की प्रविष्टि पहले से मौजूद है।</string>
+    <string name="scan_keep_row">रखें</string>
+    <string name="scan_remove_row">हटाएँ</string>
+    <string name="scan_memory_title">स्कैन मेमोरी</string>
+    <string name="scan_memory_count_fmt">सीखे गए: %1$d डॉक्टर, %2$d जांचें</string>
+    <string name="scan_clear_memory">स्कैन मेमोरी साफ़ करें</string>
+    <string name="scan_memory_cleared">स्कैन मेमोरी साफ़ की गई</string>
+    <string name="scan_set_doctor_comm_btn">इस डॉक्टर की सभी जांचों का कमीशन सेट करें</string>
+    <string name="scan_set_doctor_comm_title_fmt">%1$s की सभी जांचों का कमीशन सेट करें</string>
+    <string name="scan_apply_all_btn">लागू करें</string>
+    <string name="scan_reset_all_manual_btn">सभी स्वतः पर रीसेट करें</string>
+    <string name="settings_fixed_rs_label">निश्चित (₹ / जांच)</string>
+    <string name="settings_percent_label">प्रतिशत (%)</string>
+
     <!-- General -->
     <string name="ok">ठीक है</string>
     <string name="confirm">पुष्टि करें</string>

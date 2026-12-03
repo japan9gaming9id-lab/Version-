@@ -70,6 +70,7 @@ import com.example.domain.DateUtils
 import com.example.domain.DoctorCommissionCalculator
 import com.example.domain.MoneyUtils
 import com.example.ui.LabViewModel
+import com.example.ui.components.CommissionUnitToggle
 import com.example.ui.components.DateInputField
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.LoadingStateBox
@@ -911,33 +912,57 @@ fun DoctorEditorDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
                 Text(str(R.string.default_commission), style = MaterialTheme.typography.labelMedium)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(
-                        CommissionRateType.NONE to str(R.string.commission_none),
-                        CommissionRateType.PERCENT to str(R.string.override_percent),
-                        CommissionRateType.FIXED to str(R.string.override_fixed)
-                    ).forEach { (type, label) ->
-                        FilterChip(
-                            selected = commType == type,
-                            onClick = { commType = type },
-                            label = { Text(label) }
-                        )
-                    }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilterChip(
+                        selected = commType == CommissionRateType.NONE,
+                        onClick = { commType = CommissionRateType.NONE },
+                        label = { Text(str(R.string.commission_none)) }
+                    )
+                    FilterChip(
+                        selected = commType != CommissionRateType.NONE,
+                        onClick = {
+                            if (commType == CommissionRateType.NONE) {
+                                commType = CommissionRateType.PERCENT
+                            }
+                        },
+                        label = { Text(str(R.string.commission_label)) }
+                    )
                 }
                 if (commType != CommissionRateType.NONE) {
-                    OutlinedTextField(
-                        value = commValueText,
-                        onValueChange = { commValueText = it },
-                        label = {
-                            Text(if (commType == CommissionRateType.PERCENT) "Default %" else "Fixed (₹)")
-                        },
-                        suffix = if (commType == CommissionRateType.PERCENT) {
-                            { Text("%") }
-                        } else null,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = commValueText,
+                            onValueChange = { commValueText = it },
+                            label = {
+                                Text(if (commType == CommissionRateType.PERCENT) "Default %" else "Fixed (₹)")
+                            },
+                            suffix = if (commType == CommissionRateType.PERCENT) {
+                                { Text("%") }
+                            } else null,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("doctor_default_comm_input")
+                        )
+                        CommissionUnitToggle(
+                            selectedType = commType,
+                            onSelectType = { newUnit ->
+                                if (newUnit != commType) {
+                                    commType = newUnit
+                                }
+                            },
+                            testTagPrefix = "doctor_comm_unit"
+                        )
+                    }
                 }
             }
         },

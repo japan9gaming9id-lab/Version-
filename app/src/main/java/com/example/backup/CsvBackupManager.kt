@@ -551,7 +551,7 @@ class CsvBackupManager(
                 else -> throw CsvValidationException("Invalid boolean '$s' for $field")
             }
 
-            val (settingsHeader, settingsRows) = rowsWithAllowedCols("SETTINGS", 5, 6, 7, 9)
+            val (settingsHeader, settingsRows) = rowsWithAllowedCols("SETTINGS", 5, 6, 7, 9, 19)
             val settings = settingsRows.firstOrNull()?.let { r ->
                 when (settingsHeader.size) {
                     5 -> CommissionSettingsEntity(
@@ -587,7 +587,7 @@ class CsvBackupManager(
                         autoPayMethod = PaymentMethod.CASH,
                         updatedAt = parseLong(r[6], "settings.updatedAt")
                     )
-                    else -> CommissionSettingsEntity(
+                    9 -> CommissionSettingsEntity(
                         id = r[0].ifBlank { "default" },
                         normalPercentBps = parseInt(r[1], "normalPercentBps"),
                         level2PercentBps = parseInt(r[2], "level2PercentBps"),
@@ -597,6 +597,27 @@ class CsvBackupManager(
                         autoPayOnEntrySave = parseBool(r[6], "autoPayOnEntrySave"),
                         autoPayMethod = parseEnum<PaymentMethod>(r[7], "autoPayMethod"),
                         updatedAt = parseLong(r[8], "settings.updatedAt")
+                    )
+                    else -> CommissionSettingsEntity(
+                        id = r[0].ifBlank { "default" },
+                        normalPercentBps = parseInt(r[1], "normalPercentBps"),
+                        level2PercentBps = parseInt(r[2], "level2PercentBps"),
+                        globalPercentBps = parseInt(r[3], "globalPercentBps"),
+                        pathologyPercentBps = parseInt(r[4], "pathologyPercentBps"),
+                        xrayPercentBps = parseInt(r[5], "xrayPercentBps"),
+                        autoPayOnEntrySave = parseBool(r[6], "autoPayOnEntrySave"),
+                        autoPayMethod = parseEnum<PaymentMethod>(r[7], "autoPayMethod"),
+                        updatedAt = parseLong(r[8], "settings.updatedAt"),
+                        normalCommissionType = parseEnum<CommissionRateType>(r[9], "normalCommissionType"),
+                        normalFixedPaise = parseLong(r[10], "normalFixedPaise"),
+                        level2CommissionType = parseEnum<CommissionRateType>(r[11], "level2CommissionType"),
+                        level2FixedPaise = parseLong(r[12], "level2FixedPaise"),
+                        globalCommissionType = parseEnum<CommissionRateType>(r[13], "globalCommissionType"),
+                        globalFixedPaise = parseLong(r[14], "globalFixedPaise"),
+                        pathologyCommissionType = parseEnum<CommissionRateType>(r[15], "pathologyCommissionType"),
+                        pathologyFixedPaise = parseLong(r[16], "pathologyFixedPaise"),
+                        xrayCommissionType = parseEnum<CommissionRateType>(r[17], "xrayCommissionType"),
+                        xrayFixedPaise = parseLong(r[18], "xrayFixedPaise")
                     )
                 }
             }
@@ -710,18 +731,28 @@ class CsvBackupManager(
                 }
             }
 
-            val entryCommissions = rowsFor("ENTRY_COMMISSIONS", 10).map { r ->
+            val (entryCommHeader, entryCommRows) = rowsWithAllowedCols("ENTRY_COMMISSIONS", 10, 11)
+            val entryCommissions = entryCommRows.map { r ->
+                val rule = parseEnum<CommissionRuleSource>(r[4], "sourceRule")
+                val commSource = if (entryCommHeader.size >= 11) {
+                    parseEnum<com.example.data.model.CommissionSource>(r[10], "commissionSource")
+                } else if (rule == CommissionRuleSource.MANUAL_LINE || rule == CommissionRuleSource.MANUAL_OVERRIDE) {
+                    com.example.data.model.CommissionSource.MANUAL
+                } else {
+                    com.example.data.model.CommissionSource.AUTO
+                }
                 EntryCommissionEntity(
                     id = r[0].ifBlank { throw CsvValidationException("EntryCommission id cannot be blank") },
                     entryId = r[1],
                     entryTestId = r[2],
                     doctorId = r[3].takeIf { it.isNotBlank() },
-                    sourceRule = parseEnum<CommissionRuleSource>(r[4], "sourceRule"),
+                    sourceRule = rule,
                     rateType = parseEnum<CommissionRateType>(r[5], "rateType"),
                     rateValue = parseLong(r[6], "rateValue"),
                     basePricePaise = parseLong(r[7], "basePricePaise"),
                     commissionPaise = parseLong(r[8], "commissionPaise"),
-                    updatedAt = parseLong(r[9], "entryCommission.updatedAt")
+                    updatedAt = parseLong(r[9], "entryCommission.updatedAt"),
+                    commissionSource = commSource
                 )
             }
 
@@ -973,7 +1004,12 @@ class CsvBackupManager(
             name = "SETTINGS",
             header = listOf(
                 "id", "normalPercentBps", "level2PercentBps", "globalPercentBps",
-                "pathologyPercentBps", "xrayPercentBps", "autoPayOnEntrySave", "autoPayMethod", "updatedAt"
+                "pathologyPercentBps", "xrayPercentBps", "autoPayOnEntrySave", "autoPayMethod", "updatedAt",
+                "normalCommissionType", "normalFixedPaise",
+                "level2CommissionType", "level2FixedPaise",
+                "globalCommissionType", "globalFixedPaise",
+                "pathologyCommissionType", "pathologyFixedPaise",
+                "xrayCommissionType", "xrayFixedPaise"
             ),
             rows = listOf(
                 listOf(
@@ -985,7 +1021,17 @@ class CsvBackupManager(
                     settings.xrayPercentBps.toString(),
                     settings.autoPayOnEntrySave.toString(),
                     settings.autoPayMethod.name,
-                    settings.updatedAt.toString()
+                    settings.updatedAt.toString(),
+                    settings.normalCommissionType.name,
+                    settings.normalFixedPaise.toString(),
+                    settings.level2CommissionType.name,
+                    settings.level2FixedPaise.toString(),
+                    settings.globalCommissionType.name,
+                    settings.globalFixedPaise.toString(),
+                    settings.pathologyCommissionType.name,
+                    settings.pathologyFixedPaise.toString(),
+                    settings.xrayCommissionType.name,
+                    settings.xrayFixedPaise.toString()
                 )
             )
         )
@@ -1069,13 +1115,13 @@ class CsvBackupManager(
             name = "ENTRY_COMMISSIONS",
             header = listOf(
                 "id", "entryId", "entryTestId", "doctorId", "sourceRule",
-                "rateType", "rateValue", "basePricePaise", "commissionPaise", "updatedAt"
+                "rateType", "rateValue", "basePricePaise", "commissionPaise", "updatedAt", "commissionSource"
             ),
             rows = entryCommissions.map {
                 listOf(
                     it.id, it.entryId, it.entryTestId, it.doctorId ?: "", it.sourceRule.name,
                     it.rateType.name, it.rateValue.toString(), it.basePricePaise.toString(),
-                    it.commissionPaise.toString(), it.updatedAt.toString()
+                    it.commissionPaise.toString(), it.updatedAt.toString(), it.commissionSource.name
                 )
             }
         )

@@ -107,6 +107,7 @@ fun ScanRegisterScreen(
     var doctorPickerEntryId by remember { mutableStateOf<String?>(null) }
     var testPickerTarget by remember { mutableStateOf<Pair<String, String?>?>(null) } // (entryId, lineId or null for Add)
     var mergeSourceEntryId by remember { mutableStateOf<String?>(null) }
+    var bulkCommDoctor by remember { mutableStateOf<DoctorEntity?>(null) }
     var showSaveConfirmDialog by remember { mutableStateOf(false) }
     var showDiscardDialog by remember { mutableStateOf(false) }
     var viewingRawReply by remember { mutableStateOf<GeminiRawReplyInfo?>(null) }
@@ -196,7 +197,9 @@ fun ScanRegisterScreen(
                     testName = test.name,
                     level = test.level,
                     originalPricePaise = line.entryPricePaise,
-                    department = test.department
+                    department = test.department,
+                    manualCommissionType = line.manualCommissionType,
+                    manualCommissionValue = line.manualCommissionValue
                 )
             }
             entry.id to CommissionEngine.calculateEntryCommissions(
@@ -362,6 +365,45 @@ fun ScanRegisterScreen(
                                 modifier = Modifier.testTag("scan_open_settings_btn")
                             ) {
                                 Text(str(R.string.scan_open_settings))
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Resume previous draft banner
+            if (scanState.hasSavedDraft) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("scan_resume_draft_banner")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = str(R.string.scan_resume_draft_fmt, scanState.savedDraftRowCount),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = { viewModel.resumeSavedScanDraft() },
+                                    modifier = Modifier.testTag("scan_resume_draft_btn")
+                                ) {
+                                    Text(str(R.string.scan_resume_btn))
+                                }
+                                OutlinedButton(
+                                    onClick = { viewModel.discardSavedScanDraft() },
+                                    modifier = Modifier.testTag("scan_discard_draft_btn")
+                                ) {
+                                    Text(str(R.string.discard))
+                                }
                             }
                         }
                     }
@@ -734,12 +776,21 @@ fun ScanRegisterScreen(
                         ),
                         onNameChange = { viewModel.updateScannedPatientName(row.id, it) },
                         onAgeChange = { viewModel.updateScannedPatientAge(row.id, it) },
+                        onMobileChange = { viewModel.updateScannedPatientMobile(row.id, it) },
                         onGenderChange = { viewModel.updateScannedPatientGender(row.id, it) },
                         onSelectCandidateDoctor = { viewModel.setScannedDoctor(row.id, it) },
                         onOpenDoctorPicker = { doctorPickerEntryId = row.id },
+                        onSetBulkCommissionForDoctor = { doc -> bulkCommDoctor = doc },
+                        onDismissDuplicateWarning = { viewModel.dismissScanDuplicateWarning(row.id) },
                         onPickTestForLine = { lineId -> testPickerTarget = row.id to lineId },
                         onTestPriceChange = { lineId, paise ->
                             viewModel.updateScannedTestPrice(row.id, lineId, paise)
+                        },
+                        onManualCommissionChange = { lineId, mType, mVal, rawTxt, hasErr ->
+                            viewModel.updateScannedTestCommission(row.id, lineId, mType, mVal, rawTxt, hasErr)
+                        },
+                        onResetCommissionToAuto = { lineId ->
+                            viewModel.resetScannedTestCommission(row.id, lineId)
                         },
                         onRemoveTestLine = { lineId -> viewModel.removeScannedTest(row.id, lineId) },
                         onAddTestClick = { testPickerTarget = row.id to null },
@@ -901,4 +952,28 @@ fun ScanRegisterScreen(
         onCopiedDetails = { viewModel.emitMessage(copiedToastText) },
         onDismiss = { viewModel.dismissAvailableGeminiModels() }
     )
+
+    val activeBulkDoctor = bulkCommDoctor
+    if (activeBulkDoctor != null) {
+        SetDoctorBulkCommissionDialog(
+            doctor = activeBulkDoctor,
+            onApply = { mType, mVal, rawTxt ->
+                viewModel.applyDoctorBulkCommission(
+                    doctorId = activeBulkDoctor.id,
+                    manualType = mType,
+                    manualValue = mVal,
+                    inputText = rawTxt
+                )
+            },
+            onResetAllToAuto = {
+                viewModel.applyDoctorBulkCommission(
+                    doctorId = activeBulkDoctor.id,
+                    manualType = CommissionRateType.NONE,
+                    manualValue = 0L,
+                    inputText = ""
+                )
+            },
+            onDismiss = { bulkCommDoctor = null }
+        )
+    }
 }

@@ -351,6 +351,31 @@
     <string name="scan_empty_name_reason">Patient name is empty</string>
     <string name="scan_no_tests_reason">No tests found on this row</string>
 
+    <!-- Per-test Manual Commission & Scan Improvements -->
+    <string name="badge_manual">Manual</string>
+    <string name="commission_label">Commission</string>
+    <string name="reset_to_auto">Reset to auto</string>
+    <string name="auto_commission_hint_fmt">Auto: %1$s</string>
+    <string name="commission_exceeds_price_error">Commission cannot exceed price</string>
+    <string name="commission_negative_error">Commission cannot be negative</string>
+    <string name="commission_invalid_error">Invalid commission</string>
+    <string name="scan_resume_draft_fmt">Resume previous scan (%1$d rows)</string>
+    <string name="scan_resume_btn">Resume</string>
+    <string name="scan_possible_duplicate">Possible duplicate</string>
+    <string name="scan_possible_duplicate_msg">Matching patient, date &amp; doctor already saved.</string>
+    <string name="scan_keep_row">Keep</string>
+    <string name="scan_remove_row">Remove</string>
+    <string name="scan_memory_title">Scan memory</string>
+    <string name="scan_memory_count_fmt">Learned: %1$d doctors, %2$d tests</string>
+    <string name="scan_clear_memory">Clear scan memory</string>
+    <string name="scan_memory_cleared">Scan memory cleared</string>
+    <string name="scan_set_doctor_comm_btn">Set commission for all tests of this doctor</string>
+    <string name="scan_set_doctor_comm_title_fmt">Set commission for all tests of %1$s</string>
+    <string name="scan_apply_all_btn">Apply</string>
+    <string name="scan_reset_all_manual_btn">Reset all to auto</string>
+    <string name="settings_fixed_rs_label">Fixed (₹ / test)</string>
+    <string name="settings_percent_label">Percent (%)</string>
+
     <!-- General -->
     <string name="ok">OK</string>
     <string name="confirm">Confirm</string>

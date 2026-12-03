@@ -160,7 +160,8 @@ object RegisterMatcher {
     fun matchTest(
         rawTestName: String,
         pageType: RegisterPageType,
-        catalogTests: List<TestCatalogEntity>
+        catalogTests: List<TestCatalogEntity>,
+        testAliases: Map<String, String> = emptyMap()
     ): TestMatchResult {
         val trimmed = rawTestName.trim()
         val queryToken = normalizeToken(trimmed)
@@ -170,6 +171,17 @@ object RegisterMatcher {
             when (pageType) {
                 RegisterPageType.USG -> test.department == TestDepartment.USG
                 RegisterPageType.PATHOLOGY -> test.department == TestDepartment.PATHOLOGY || test.department == TestDepartment.XRAY
+            }
+        }
+        if (eligibleTests.isEmpty() && testAliases.isEmpty()) return TestMatchResult.NotMatched(rawTestName)
+
+        // 0. Learned alias override from user corrections
+        val learnedTestId = testAliases[queryToken]
+            ?: if (pageType == RegisterPageType.USG) testAliases[normalizeUsgCore(trimmed)] else null
+        if (learnedTestId != null) {
+            (eligibleTests.firstOrNull { it.id == learnedTestId }
+                ?: catalogTests.firstOrNull { it.id == learnedTestId })?.let {
+                return TestMatchResult.Matched(it)
             }
         }
         if (eligibleTests.isEmpty()) return TestMatchResult.NotMatched(rawTestName)
@@ -235,15 +247,28 @@ object RegisterMatcher {
 
     fun matchDoctor(
         rawDoctorName: String,
-        doctors: List<DoctorEntity>
+        doctors: List<DoctorEntity>,
+        doctorAliases: Map<String, String> = emptyMap()
     ): DoctorMatchResult {
+        val rawNorm = normalizeToken(rawDoctorName)
         val stripped = stripDoctorPrefix(rawDoctorName)
         val normQuery = normalizeToken(stripped)
-        if (normQuery.isEmpty()) {
+        if (normQuery.isEmpty() && rawNorm.isEmpty()) {
             return DoctorMatchResult.NotMatched(rawDoctorName)
         }
         if (isExplicitSelf(normQuery)) {
             return DoctorMatchResult.Self
+        }
+
+        // 0. Learned alias override from user corrections
+        val learnedDocId = doctorAliases[rawNorm] ?: doctorAliases[normQuery]
+        if (learnedDocId != null) {
+            if (learnedDocId == "__SELF__") {
+                return DoctorMatchResult.Self
+            }
+            doctors.firstOrNull { it.id == learnedDocId }?.let {
+                return DoctorMatchResult.Matched(it)
+            }
         }
         if (doctors.isEmpty()) {
             return DoctorMatchResult.NotMatched(rawDoctorName)

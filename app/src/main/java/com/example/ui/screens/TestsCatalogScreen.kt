@@ -69,6 +69,7 @@ import com.example.data.model.TestLevel
 import com.example.domain.DoctorCommissionCalculator
 import com.example.domain.MoneyUtils
 import com.example.ui.LabViewModel
+import com.example.ui.components.CommissionUnitToggle
 import com.example.ui.components.DepartmentBadge
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.SearchableDoctorPickerDialog
@@ -620,26 +621,27 @@ fun SpecialRatesScreen(
                                 .clickable { showTestPicker = true }
                         )
                     }
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = rateType == CommissionRateType.PERCENT,
-                            onClick = { rateType = CommissionRateType.PERCENT },
-                            label = { Text(str(R.string.override_percent)) }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = valText,
+                            onValueChange = { valText = it },
+                            label = { Text(if (rateType == CommissionRateType.PERCENT) "Percent %" else "Fixed ₹") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("special_rate_value_input")
                         )
-                        FilterChip(
-                            selected = rateType == CommissionRateType.FIXED,
-                            onClick = { rateType = CommissionRateType.FIXED },
-                            label = { Text(str(R.string.override_fixed)) }
+                        CommissionUnitToggle(
+                            selectedType = rateType,
+                            onSelectType = { rateType = it },
+                            testTagPrefix = "special_rate_unit"
                         )
                     }
-                    OutlinedTextField(
-                        value = valText,
-                        onValueChange = { valText = it },
-                        label = { Text(if (rateType == CommissionRateType.PERCENT) "Percent %" else "Fixed ₹") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
                 }
             },
             confirmButton = {

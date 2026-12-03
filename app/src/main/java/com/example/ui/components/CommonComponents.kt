@@ -89,6 +89,9 @@ import androidx.core.content.FileProvider
 import com.example.R
 import com.example.data.local.entity.DoctorEntity
 import com.example.data.local.entity.TestCatalogEntity
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.widthIn
+import com.example.data.model.CommissionRateType
 import com.example.data.model.DepartmentFilter
 import com.example.data.model.TestDepartment
 import com.example.domain.DateInputError
@@ -1119,4 +1122,87 @@ fun PinConfirmDialog(
             TextButton(onClick = onDismiss) { Text(str(R.string.cancel)) }
         }
     )
+}
+
+@Composable
+fun CommissionUnitToggle(
+    selectedType: CommissionRateType,
+    onSelectType: (CommissionRateType) -> Unit,
+    enabled: Boolean = true,
+    testTagPrefix: String = "comm_unit",
+    modifier: Modifier = Modifier
+) {
+    val activeType = if (selectedType == CommissionRateType.PERCENT) {
+        CommissionRateType.PERCENT
+    } else {
+        CommissionRateType.FIXED
+    }
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        listOf(
+            CommissionRateType.FIXED to "₹",
+            CommissionRateType.PERCENT to "%"
+        ).forEach { (type, label) ->
+            val selected = activeType == type
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = when {
+                    !enabled -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                    selected -> MaterialTheme.colorScheme.primaryContainer
+                    else -> MaterialTheme.colorScheme.surface
+                },
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = when {
+                        !enabled -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                        selected -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.outlineVariant
+                    }
+                ),
+                onClick = { if (enabled) onSelectType(type) },
+                enabled = enabled,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .widthIn(min = 44.dp)
+                    .testTag("${testTagPrefix}_${type.name}")
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontFamily = JetBrainsMono,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = when {
+                            !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                            selected -> MaterialTheme.colorScheme.onPrimaryContainer
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ManualCommissionBadge(modifier: Modifier = Modifier) {
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = MedicoAmberTertiary.copy(alpha = 0.18f),
+        modifier = modifier.testTag("manual_commission_badge")
+    ) {
+        Text(
+            text = str(R.string.badge_manual),
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = MedicoAmberTertiary,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+        )
+    }
 }

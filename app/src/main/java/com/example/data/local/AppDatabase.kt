@@ -31,6 +31,7 @@ import com.example.data.local.entity.TestCatalogEntity
 import com.example.data.model.AuditAction
 import com.example.data.model.CommissionRateType
 import com.example.data.model.CommissionRuleSource
+import com.example.data.model.CommissionSource
 import com.example.data.model.Gender
 import com.example.data.model.PaymentMethod
 import com.example.data.model.PaymentSource
@@ -59,10 +60,16 @@ class RoomEnumConverters {
         runCatching { PaymentSource.valueOf(value) }.getOrDefault(PaymentSource.MANUAL)
 
     @TypeConverter fun fromRuleSource(value: CommissionRuleSource): String = value.name
-    @TypeConverter fun toRuleSource(value: String): CommissionRuleSource = CommissionRuleSource.valueOf(value)
+    @TypeConverter fun toRuleSource(value: String): CommissionRuleSource =
+        runCatching { CommissionRuleSource.valueOf(value) }.getOrDefault(CommissionRuleSource.GLOBAL_DEFAULT)
+
+    @TypeConverter fun fromCommissionSource(value: CommissionSource): String = value.name
+    @TypeConverter fun toCommissionSource(value: String): CommissionSource =
+        runCatching { CommissionSource.valueOf(value) }.getOrDefault(CommissionSource.AUTO)
 
     @TypeConverter fun fromAuditAction(value: AuditAction): String = value.name
-    @TypeConverter fun toAuditAction(value: String): AuditAction = AuditAction.valueOf(value)
+    @TypeConverter fun toAuditAction(value: String): AuditAction =
+        runCatching { AuditAction.valueOf(value) }.getOrDefault(AuditAction.ENTRY_EDIT)
 }
 
 @Database(
@@ -79,7 +86,7 @@ class RoomEnumConverters {
         AuditLogEntity::class,
         CommissionSettingsEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 @TypeConverters(RoomEnumConverters::class)
@@ -125,6 +132,23 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE entry_commissions ADD COLUMN commissionSource TEXT NOT NULL DEFAULT 'AUTO'")
+                db.execSQL("UPDATE entry_commissions SET commissionSource = 'MANUAL' WHERE sourceRule IN ('MANUAL_LINE', 'MANUAL_OVERRIDE')")
+                db.execSQL("ALTER TABLE commission_settings ADD COLUMN normalCommissionType TEXT NOT NULL DEFAULT 'PERCENT'")
+                db.execSQL("ALTER TABLE commission_settings ADD COLUMN normalFixedPaise INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE commission_settings ADD COLUMN level2CommissionType TEXT NOT NULL DEFAULT 'PERCENT'")
+                db.execSQL("ALTER TABLE commission_settings ADD COLUMN level2FixedPaise INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE commission_settings ADD COLUMN globalCommissionType TEXT NOT NULL DEFAULT 'PERCENT'")
+                db.execSQL("ALTER TABLE commission_settings ADD COLUMN globalFixedPaise INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE commission_settings ADD COLUMN pathologyCommissionType TEXT NOT NULL DEFAULT 'PERCENT'")
+                db.execSQL("ALTER TABLE commission_settings ADD COLUMN pathologyFixedPaise INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE commission_settings ADD COLUMN xrayCommissionType TEXT NOT NULL DEFAULT 'PERCENT'")
+                db.execSQL("ALTER TABLE commission_settings ADD COLUMN xrayFixedPaise INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -132,7 +156,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "medico_lab_commission.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { INSTANCE = it }
             }

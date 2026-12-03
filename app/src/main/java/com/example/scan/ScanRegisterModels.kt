@@ -60,14 +60,17 @@ data class ScanRegisterUiState(
     val savedCount: Int? = null,
     val saveError: String? = null,
     val payCommissionNow: Boolean = true,
-    val payCheckboxTouched: Boolean = false
+    val payCheckboxTouched: Boolean = false,
+    val savedDraftRowCount: Int = 0
 ) {
+    val hasSavedDraft: Boolean get() = savedDraftRowCount > 0 && reviewEntries.isEmpty()
     val allPages: List<RegisterPagePhoto> get() = usgPages + pathologyPages
     val failedPages: List<RegisterPagePhoto> get() = allPages.filter { it.status == PageReadStatus.ERROR }
     val readDonePageCount: Int get() = allPages.count { it.status == PageReadStatus.DONE }
     val totalReadRows: Int get() = allPages.filter { it.status == PageReadStatus.DONE }.sumOf { it.extractedRows.size }
     val hasPages: Boolean get() = usgPages.isNotEmpty() || pathologyPages.isNotEmpty()
     val problemRowCount: Int get() = reviewEntries.count { it.hasProblem }
+    val duplicateWarningCount: Int get() = reviewEntries.count { it.showDuplicateWarning }
     val hasUnsavedReviewData: Boolean get() = reviewEntries.isNotEmpty() && savedCount == null
     val canSaveAll: Boolean
         get() = reviewEntries.isNotEmpty() &&

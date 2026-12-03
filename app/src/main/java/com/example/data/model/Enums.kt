@@ -42,8 +42,14 @@ enum class PaymentSource {
     AUTO
 }
 
+enum class CommissionSource {
+    AUTO,
+    MANUAL
+}
+
 enum class CommissionRuleSource {
     SELF_ZERO,
+    MANUAL_LINE,
     MANUAL_OVERRIDE,
     DOCTOR_TEST_RATE,
     DOCTOR_DEFAULT,
@@ -58,6 +64,7 @@ enum class AuditAction {
     MONTH_UNLOCK,
     PRICE_CHANGE,
     RATE_CHANGE,
+    MANUAL_COMMISSION,
     PAYMENT_ADDED,
     PAYMENT_REVERSAL,
     BACKUP_RESTORE,

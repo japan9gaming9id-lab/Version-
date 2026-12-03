@@ -19,6 +19,7 @@ import com.example.data.local.entity.SerialCounterEntity
 import com.example.data.local.entity.TestCatalogEntity
 import com.example.data.model.AuditAction
 import com.example.data.model.CommissionRateType
+import com.example.data.model.CommissionSource
 import com.example.data.model.Gender
 import com.example.data.model.PaymentMethod
 import com.example.data.model.PaymentSource
@@ -115,7 +116,9 @@ data class EntryTestDraft(
     val level: TestLevel,
     val department: TestDepartment = TestDepartment.USG,
     val catalogPricePaise: Long,
-    val entryPricePaise: Long
+    val entryPricePaise: Long,
+    val manualCommissionType: CommissionRateType = CommissionRateType.NONE,
+    val manualCommissionValue: Long = 0L
 )
 
 class MonthLockedException(val monthKey: String) :
@@ -203,9 +206,22 @@ class LabRepository(private val db: AppDatabase) {
         level2PercentBps: Int,
         globalPercentBps: Int,
         pathologyPercentBps: Int = 3000,
-        xrayPercentBps: Int = 3000
+        xrayPercentBps: Int = 3000,
+        normalCommissionType: CommissionRateType = CommissionRateType.PERCENT,
+        normalFixedPaise: Long = 0L,
+        level2CommissionType: CommissionRateType = CommissionRateType.PERCENT,
+        level2FixedPaise: Long = 0L,
+        globalCommissionType: CommissionRateType = CommissionRateType.PERCENT,
+        globalFixedPaise: Long = 0L,
+        pathologyCommissionType: CommissionRateType = CommissionRateType.PERCENT,
+        pathologyFixedPaise: Long = 0L,
+        xrayCommissionType: CommissionRateType = CommissionRateType.PERCENT,
+        xrayFixedPaise: Long = 0L
     ) {
         val current = getSettings()
+        fun sanitizeType(t: CommissionRateType): CommissionRateType =
+            if (t == CommissionRateType.FIXED) CommissionRateType.FIXED else CommissionRateType.PERCENT
+
         val updated = CommissionSettingsEntity(
             id = "default",
             normalPercentBps = normalPercentBps.coerceIn(0, 10000),
@@ -215,28 +231,61 @@ class LabRepository(private val db: AppDatabase) {
             xrayPercentBps = xrayPercentBps.coerceIn(0, 10000),
             autoPayOnEntrySave = current.autoPayOnEntrySave,
             autoPayMethod = current.autoPayMethod,
-            updatedAt = System.currentTimeMillis()
+            updatedAt = System.currentTimeMillis(),
+            normalCommissionType = sanitizeType(normalCommissionType),
+            normalFixedPaise = normalFixedPaise.coerceAtLeast(0L),
+            level2CommissionType = sanitizeType(level2CommissionType),
+            level2FixedPaise = level2FixedPaise.coerceAtLeast(0L),
+            globalCommissionType = sanitizeType(globalCommissionType),
+            globalFixedPaise = globalFixedPaise.coerceAtLeast(0L),
+            pathologyCommissionType = sanitizeType(pathologyCommissionType),
+            pathologyFixedPaise = pathologyFixedPaise.coerceAtLeast(0L),
+            xrayCommissionType = sanitizeType(xrayCommissionType),
+            xrayFixedPaise = xrayFixedPaise.coerceAtLeast(0L)
         )
+        fun formatRate(type: CommissionRateType, bps: Int, fixed: Long): String =
+            if (type == CommissionRateType.FIXED) MoneyUtils.formatPaise(fixed) else MoneyUtils.bpsToPercentString(bps)
+
         db.withTransaction {
             settingsDao.upsert(updated)
             if (current.normalPercentBps != updated.normalPercentBps ||
                 current.level2PercentBps != updated.level2PercentBps ||
                 current.globalPercentBps != updated.globalPercentBps ||
                 current.pathologyPercentBps != updated.pathologyPercentBps ||
-                current.xrayPercentBps != updated.xrayPercentBps
+                current.xrayPercentBps != updated.xrayPercentBps ||
+                current.normalCommissionType != updated.normalCommissionType ||
+                current.normalFixedPaise != updated.normalFixedPaise ||
+                current.level2CommissionType != updated.level2CommissionType ||
+                current.level2FixedPaise != updated.level2FixedPaise ||
+                current.globalCommissionType != updated.globalCommissionType ||
+                current.globalFixedPaise != updated.globalFixedPaise ||
+                current.pathologyCommissionType != updated.pathologyCommissionType ||
+                current.pathologyFixedPaise != updated.pathologyFixedPaise ||
+                current.xrayCommissionType != updated.xrayCommissionType ||
+                current.xrayFixedPaise != updated.xrayFixedPaise
             ) {
                 auditDao.insert(
                     AuditLogEntity(
                         action = AuditAction.RATE_CHANGE,
                         entityType = "SETTINGS",
                         entityId = "default",
-                        summary = "Updated commission rates: USG Normal ${MoneyUtils.bpsToPercentString(updated.normalPercentBps)}, USG L2 ${MoneyUtils.bpsToPercentString(updated.level2PercentBps)}, Pathology ${MoneyUtils.bpsToPercentString(updated.pathologyPercentBps)}, X-Ray ${MoneyUtils.bpsToPercentString(updated.xrayPercentBps)}, Global ${MoneyUtils.bpsToPercentString(updated.globalPercentBps)}",
+                        summary = "Updated commission rates: USG Normal ${formatRate(updated.normalCommissionType, updated.normalPercentBps, updated.normalFixedPaise)}, USG L2 ${formatRate(updated.level2CommissionType, updated.level2PercentBps, updated.level2FixedPaise)}, Pathology ${formatRate(updated.pathologyCommissionType, updated.pathologyPercentBps, updated.pathologyFixedPaise)}, X-Ray ${formatRate(updated.xrayCommissionType, updated.xrayPercentBps, updated.xrayFixedPaise)}, Global ${formatRate(updated.globalCommissionType, updated.globalPercentBps, updated.globalFixedPaise)}",
                         snapshotJson = JSONObject().apply {
                             put("normalPercentBps", updated.normalPercentBps)
+                            put("normalCommissionType", updated.normalCommissionType.name)
+                            put("normalFixedPaise", updated.normalFixedPaise)
                             put("level2PercentBps", updated.level2PercentBps)
+                            put("level2CommissionType", updated.level2CommissionType.name)
+                            put("level2FixedPaise", updated.level2FixedPaise)
                             put("pathologyPercentBps", updated.pathologyPercentBps)
+                            put("pathologyCommissionType", updated.pathologyCommissionType.name)
+                            put("pathologyFixedPaise", updated.pathologyFixedPaise)
                             put("xrayPercentBps", updated.xrayPercentBps)
+                            put("xrayCommissionType", updated.xrayCommissionType.name)
+                            put("xrayFixedPaise", updated.xrayFixedPaise)
                             put("globalPercentBps", updated.globalPercentBps)
+                            put("globalCommissionType", updated.globalCommissionType.name)
+                            put("globalFixedPaise", updated.globalFixedPaise)
                         }.toString()
                     )
                 )
@@ -304,6 +353,21 @@ class LabRepository(private val db: AppDatabase) {
         }
 
         val doctor = request.doctorId?.let { doctorDao.getById(it) }
+        if (doctor != null) {
+            request.tests.forEach { draft ->
+                when (CommissionEngine.validateLineManualCommission(
+                    pricePaise = draft.entryPricePaise,
+                    manualType = draft.manualCommissionType,
+                    manualValue = draft.manualCommissionValue
+                )) {
+                    CommissionEngine.LineCommissionValidation.Negative ->
+                        throw IllegalArgumentException("Commission for ${draft.testName} cannot be negative")
+                    is CommissionEngine.LineCommissionValidation.ExceedsPrice ->
+                        throw IllegalArgumentException("Commission for ${draft.testName} cannot exceed test price")
+                    CommissionEngine.LineCommissionValidation.Valid -> Unit
+                }
+            }
+        }
         val settings = getSettings()
         val ratesMap = if (doctor != null) {
             rateDao.getRatesForDoctor(doctor.id).associateBy { it.testId }
@@ -320,7 +384,9 @@ class LabRepository(private val db: AppDatabase) {
                     testName = it.testName,
                     level = it.level,
                     originalPricePaise = it.entryPricePaise,
-                    department = it.department
+                    department = it.department,
+                    manualCommissionType = it.manualCommissionType,
+                    manualCommissionValue = it.manualCommissionValue
                 )
             },
             discountPaise = request.discountPaise,
@@ -388,7 +454,8 @@ class LabRepository(private val db: AppDatabase) {
                 rateValue = lineComm.rateValue,
                 basePricePaise = lineComm.basePricePaise,
                 commissionPaise = lineComm.commissionPaise,
-                updatedAt = now
+                updatedAt = now,
+                commissionSource = lineComm.commissionSource
             )
         }
 
@@ -410,6 +477,28 @@ class LabRepository(private val db: AppDatabase) {
         }
         entryDao.insertEntryTests(entryTestEntities)
         entryDao.insertEntryCommissions(commissionEntities)
+
+        request.tests.forEach { draft ->
+            val lineComm = resultByDraft[draft.draftId] ?: return@forEach
+            if (lineComm.commissionSource == CommissionSource.MANUAL) {
+                auditDao.insert(
+                    AuditLogEntity(
+                        action = AuditAction.MANUAL_COMMISSION,
+                        entityType = "PATIENT_ENTRY",
+                        entityId = entryId,
+                        summary = "Manual commission for ${draft.testName} (#${entryEntity.serialNo} ${entryEntity.patientName}): Auto ${MoneyUtils.formatPaise(lineComm.autoCommissionPaise)} -> Manual ${MoneyUtils.formatPaise(lineComm.commissionPaise)}",
+                        snapshotJson = JSONObject().apply {
+                            put("entryId", entryId)
+                            put("testName", draft.testName)
+                            put("autoValue", lineComm.autoCommissionPaise)
+                            put("manualValue", lineComm.commissionPaise)
+                            put("rateType", lineComm.rateType.name)
+                            put("rateValue", lineComm.rateValue)
+                        }.toString()
+                    )
+                )
+            }
+        }
 
         val existingCounter = serialCounterDao.getForDate(request.entryDate)
         val maxSerial = maxOf(existingCounter?.highestSerial ?: 0, serialNo)

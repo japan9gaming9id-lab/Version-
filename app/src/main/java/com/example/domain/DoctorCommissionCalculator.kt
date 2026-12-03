@@ -4,6 +4,7 @@ import com.example.data.local.entity.DoctorEntity
 import com.example.data.local.entity.PatientEntryWithDetails
 import com.example.data.local.entity.PaymentEntity
 import com.example.data.local.entity.TestCatalogEntity
+import com.example.data.model.CommissionSource
 import com.example.data.model.DepartmentFilter
 import com.example.data.model.Gender
 import com.example.data.model.TestDepartment
@@ -33,7 +34,8 @@ data class DoctorCommissionPatientRow(
     val runningSerialNo: Int = 0,
     val doctorId: String? = null,
     val doctorName: String = "",
-    val doctorAddress: String = ""
+    val doctorAddress: String = "",
+    val hasManualCommission: Boolean = false
 )
 
 data class DoctorCommissionDateGroup(
@@ -273,7 +275,8 @@ object DoctorCommissionCalculator {
                         testCount = item.tests.size,
                         departments = item.tests.map { it.departmentSnapshot }.toSet(),
                         billedPaise = item.entry.finalCollectedPaise,
-                        commissionPaise = item.entry.totalCommissionPaise
+                        commissionPaise = item.entry.totalCommissionPaise,
+                        hasManualCommission = item.commissions.any { it.commissionSource == CommissionSource.MANUAL }
                     )
                 }
                 DepartmentFilter.USG, DepartmentFilter.PATHOLOGY, DepartmentFilter.XRAY -> {
@@ -296,7 +299,8 @@ object DoctorCommissionCalculator {
                             testCount = matchingTests.size,
                             departments = setOf(targetDept),
                             billedPaise = matchingTests.sumOf { it.entryPricePaise },
-                            commissionPaise = matchingTests.sumOf { commByTest[it.id]?.commissionPaise ?: 0L }
+                            commissionPaise = matchingTests.sumOf { commByTest[it.id]?.commissionPaise ?: 0L },
+                            hasManualCommission = matchingTests.any { commByTest[it.id]?.commissionSource == CommissionSource.MANUAL }
                         )
                     }
                 }
@@ -404,7 +408,8 @@ object DoctorCommissionCalculator {
                     commissionPaise = item.entry.totalCommissionPaise,
                     doctorId = doc.id,
                     doctorName = doc.name,
-                    doctorAddress = doc.clinic
+                    doctorAddress = doc.clinic,
+                    hasManualCommission = item.commissions.any { it.commissionSource == CommissionSource.MANUAL }
                 )
             } else {
                 val matchingTests = item.tests.filter { it.departmentSnapshot == targetDept }
@@ -424,7 +429,8 @@ object DoctorCommissionCalculator {
                         commissionPaise = matchingTests.sumOf { commByTest[it.id]?.commissionPaise ?: 0L },
                         doctorId = doc.id,
                         doctorName = doc.name,
-                        doctorAddress = doc.clinic
+                        doctorAddress = doc.clinic,
+                        hasManualCommission = matchingTests.any { commByTest[it.id]?.commissionSource == CommissionSource.MANUAL }
                     )
                 }
             }

@@ -273,4 +273,54 @@ class CsvBackupValidationTest {
         assertEquals(5000, MoneyUtils.parsePercentToBps("50"))
         assertEquals("50%", MoneyUtils.bpsToPercentString(5000))
     }
+
+    @Test
+    fun `parseAndValidate supports 19-col settings fixed rates and 11-col entry commissions source`() {
+        val v5Csv = """
+            ${CsvBackupManager.HEADER_VERSION}
+            ## SECTION:SETTINGS
+            id,normalPercentBps,level2PercentBps,globalPercentBps,pathologyPercentBps,xrayPercentBps,autoPayOnEntrySave,autoPayMethod,updatedAt,normalCommissionType,normalFixedPaise,level2CommissionType,level2FixedPaise,globalCommissionType,globalFixedPaise,pathologyCommissionType,pathologyFixedPaise,xrayCommissionType,xrayFixedPaise
+            default,5000,3000,4000,3000,3000,true,CASH,1700000000000,FIXED,25000,PERCENT,0,FIXED,15000,FIXED,10000,PERCENT,0
+            ## SECTION:DOCTORS
+            id,name,phone,clinic,defaultCommissionType,defaultCommissionValue,openingBalancePaise,isActive,createdAt,updatedAt
+            d1,Dr. Gupta,9876543210,City Clinic,NONE,0,0,true,1700000000000,1700000000000
+            ## SECTION:TESTS
+            id,name,category,defaultPricePaise,level,department,isActive,createdAt,updatedAt
+            t1,USG Whole Abdomen,Abdomen,100000,NORMAL,USG,true,1700000000000,1700000000000
+            ## SECTION:DOCTOR_TEST_RATES
+            id,doctorId,testId,commissionType,commissionValue,updatedAt
+            ## SECTION:ENTRIES
+            id,entryDate,serialNo,patientName,patientAge,patientGender,patientMobile,doctorId,doctorNameSnapshot,totalOriginalPricePaise,discountPaise,finalCollectedPaise,totalCommissionPaise,manualOverrideType,manualOverrideValue,notes,createdAt,updatedAt
+            e1,2026-12-01,1,Ramesh,30,MALE,,d1,Dr. Gupta,50000,0,50000,10000,NONE,0,,1700000000000,1700000000000
+            ## SECTION:ENTRY_TESTS
+            id,entryId,testId,testNameSnapshot,categorySnapshot,levelSnapshot,departmentSnapshot,catalogPricePaise,entryPricePaise,updatedAt
+            et1,e1,t1,USG Whole Abdomen,Abdomen,NORMAL,USG,100000,50000,1700000000000
+            ## SECTION:ENTRY_COMMISSIONS
+            id,entryId,entryTestId,doctorId,sourceRule,rateType,rateValue,basePricePaise,commissionPaise,updatedAt,commissionSource
+            ec1,e1,et1,d1,MANUAL_LINE,FIXED,10000,50000,10000,1700000000000,MANUAL
+            ## SECTION:PAYMENTS
+            id,doctorId,paymentDate,amountPaise,method,reference,notes,isReversal,reversedPaymentId,entryId,source,createdAt,updatedAt
+            ## SECTION:LOCKED_MONTHS
+            id,monthKey,lockedAt,updatedAt
+            ## SECTION:SERIAL_COUNTERS
+            id,entryDate,highestSerial,updatedAt
+        """.trimIndent()
+
+        val (counts, payload) = CsvBackupManager.parseAndValidate(v5Csv)
+        assertEquals(1, counts.entriesCount)
+        val settings = payload.settings!!
+        assertEquals(com.example.data.model.CommissionRateType.FIXED, settings.normalCommissionType)
+        assertEquals(250_00L, settings.normalFixedPaise)
+        assertEquals(com.example.data.model.CommissionRateType.PERCENT, settings.level2CommissionType)
+        assertEquals(com.example.data.model.CommissionRateType.FIXED, settings.globalCommissionType)
+        assertEquals(150_00L, settings.globalFixedPaise)
+        assertEquals(com.example.data.model.CommissionRateType.FIXED, settings.pathologyCommissionType)
+        assertEquals(100_00L, settings.pathologyFixedPaise)
+
+        assertEquals(1, payload.entryCommissions.size)
+        val ec = payload.entryCommissions[0]
+        assertEquals(com.example.data.model.CommissionRuleSource.MANUAL_LINE, ec.sourceRule)
+        assertEquals(com.example.data.model.CommissionSource.MANUAL, ec.commissionSource)
+        assertEquals(100_00L, ec.commissionPaise)
+    }
 }

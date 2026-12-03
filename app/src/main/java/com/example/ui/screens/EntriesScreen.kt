@@ -54,12 +54,14 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.local.entity.PatientEntryWithDetails
+import com.example.data.model.CommissionSource
 import com.example.data.model.TestDepartment
 import com.example.domain.DateUtils
 import com.example.domain.MoneyUtils
 import com.example.ui.LabViewModel
 import com.example.ui.components.DepartmentBadge
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.ManualCommissionBadge
 import com.example.ui.components.SearchableDoctorPickerDialog
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.str
@@ -456,12 +458,20 @@ private fun ReceiptDetailSheet(
                         style = MaterialTheme.typography.bodyMedium,
                         fontFamily = JetBrainsMono
                     )
-                    Text(
-                        "Comm ${MoneyUtils.formatPaise(comm?.commissionPaise ?: 0L)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = JetBrainsMono,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            "Comm ${MoneyUtils.formatPaise(comm?.commissionPaise ?: 0L)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMono,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        if (comm?.commissionSource == CommissionSource.MANUAL) {
+                            ManualCommissionBadge()
+                        }
+                    }
                 }
             }
         }

@@ -63,6 +63,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.local.entity.DoctorEntity
 import com.example.data.model.CommissionRateType
+import com.example.data.model.CommissionSource
 import com.example.data.model.Gender
 import com.example.data.model.PaymentSource
 import com.example.data.model.TestDepartment
@@ -73,9 +74,11 @@ import com.example.domain.DateUtils
 import com.example.domain.DoctorCommissionCalculator
 import com.example.domain.MoneyUtils
 import com.example.ui.LabViewModel
+import com.example.ui.components.CommissionUnitToggle
 import com.example.ui.components.DateInputField
 import com.example.ui.components.DepartmentBadge
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.ManualCommissionBadge
 import com.example.ui.components.SearchableDoctorPickerDialog
 import com.example.ui.components.SearchableTestPickerDialog
 import com.example.ui.theme.JetBrainsMono
@@ -124,6 +127,7 @@ fun PatientEntryScreen(
     var entryDate by remember { mutableStateOf(DateUtils.todayIso()) }
     var selectedDoctorId by remember { mutableStateOf<String?>(null) }
     var selectedTests by remember { mutableStateOf<List<EntryTestDraft>>(emptyList()) }
+    var lineCommInputs by remember { mutableStateOf<Map<String, Pair<CommissionRateType, String>>>(emptyMap()) }
     var discountText by remember { mutableStateOf("0") }
     var overrideType by remember { mutableStateOf(CommissionRateType.NONE) }
     var overrideValueText by remember { mutableStateOf("") }
@@ -164,7 +168,21 @@ fun PatientEntryScreen(
             patientMobile = e.patientMobile
             entryDate = e.entryDate
             selectedDoctorId = e.doctorId
+            val commByTestId = existingEntry.commissions.associateBy { it.entryTestId }
+            val loadedInputs = LinkedHashMap<String, Pair<CommissionRateType, String>>()
             selectedTests = existingEntry.tests.map { t ->
+                val c = commByTestId[t.id]
+                val isPerLineManual = c != null && c.commissionSource == CommissionSource.MANUAL
+                val mType = if (isPerLineManual) c.rateType else CommissionRateType.NONE
+                val mVal = if (isPerLineManual) c.rateValue else 0L
+                if (isPerLineManual && mType != CommissionRateType.NONE) {
+                    val textVal = when (mType) {
+                        CommissionRateType.FIXED -> MoneyUtils.paiseToEditableRupees(mVal)
+                        CommissionRateType.PERCENT -> MoneyUtils.bpsToEditablePercent(mVal.toInt())
+                        CommissionRateType.NONE -> ""
+                    }
+                    loadedInputs[t.id] = mType to textVal
+                }
                 EntryTestDraft(
                     draftId = t.id,
                     testId = t.testId,
@@ -173,9 +191,12 @@ fun PatientEntryScreen(
                     department = t.departmentSnapshot,
                     level = t.levelSnapshot,
                     catalogPricePaise = t.catalogPricePaise,
-                    entryPricePaise = t.entryPricePaise
+                    entryPricePaise = t.entryPricePaise,
+                    manualCommissionType = mType,
+                    manualCommissionValue = mVal
                 )
             }
+            lineCommInputs = loadedInputs
             suppressSuggestions = true
             discountText = MoneyUtils.paiseToEditableRupees(e.discountPaise)
             overrideType = e.manualOverrideType
@@ -231,7 +252,9 @@ fun PatientEntryScreen(
                     testName = it.testName,
                     department = it.department,
                     level = it.level,
-                    originalPricePaise = it.entryPricePaise
+                    originalPricePaise = it.entryPricePaise,
+                    manualCommissionType = it.manualCommissionType,
+                    manualCommissionValue = it.manualCommissionValue
                 )
             },
             discountPaise = discountPaise,
@@ -244,6 +267,36 @@ fun PatientEntryScreen(
     val lineResultById = remember(liveCommission) {
         liveCommission.lineResults.associateBy { it.tempLineId }
     }
+    val errExceedsPrice = str(R.string.commission_exceeds_price_error)
+    val errNegative = str(R.string.commission_negative_error)
+    val errInvalid = str(R.string.commission_invalid_error)
+    val lineErrorsById = remember(selectedDoctor, selectedTests, lineCommInputs, errExceedsPrice, errNegative, errInvalid) {
+        if (selectedDoctor == null) {
+            emptyMap()
+        } else {
+            selectedTests.associate { line ->
+                val pair = lineCommInputs[line.draftId]
+                val unit = pair?.first ?: CommissionRateType.FIXED
+                val rawText = pair?.second ?: ""
+                val msg: String? = if (rawText.isBlank()) {
+                    null
+                } else {
+                    val parsed = CommissionEngine.parseManualRateInput(rawText, unit)
+                    if (parsed == null) {
+                        errInvalid
+                    } else {
+                        when (CommissionEngine.validateLineManualCommission(line.entryPricePaise, unit, parsed)) {
+                            CommissionEngine.LineCommissionValidation.Valid -> null
+                            CommissionEngine.LineCommissionValidation.Negative -> errNegative
+                            is CommissionEngine.LineCommissionValidation.ExceedsPrice -> errExceedsPrice
+                        }
+                    }
+                }
+                line.draftId to msg
+            }
+        }
+    }
+    val firstLineError = lineErrorsById.values.firstOrNull { !it.isNullOrBlank() }
     val patientSuggestions = remember(entries, patientName, nameFocused, suppressSuggestions) {
         if (!nameFocused || suppressSuggestions || patientName.trim().isEmpty()) {
             emptyList()
@@ -554,6 +607,15 @@ fun PatientEntryScreen(
                         mutableStateOf(MoneyUtils.paiseToEditableRupees(line.entryPricePaise))
                     }
                     val lineComm = lineResultById[line.draftId]
+                    val currentPair = lineCommInputs[line.draftId]
+                    val commUnit = currentPair?.first
+                        ?: if (line.manualCommissionType == CommissionRateType.PERCENT) CommissionRateType.PERCENT else CommissionRateType.FIXED
+                    val commText = currentPair?.second ?: ""
+                    val lineError = lineErrorsById[line.draftId]
+                    val isSelfDoctor = selectedDoctor == null
+                    val isManualActive = !isSelfDoctor && lineComm?.commissionSource == CommissionSource.MANUAL
+                    val autoHintPaise = lineComm?.autoCommissionPaise ?: 0L
+
                     Card(
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
@@ -575,6 +637,9 @@ fun PatientEntryScreen(
                                             modifier = Modifier.weight(1f, fill = false)
                                         )
                                         DepartmentBadge(department = line.department)
+                                        if (isManualActive) {
+                                            ManualCommissionBadge()
+                                        }
                                     }
                                     val sub = buildString {
                                         append(line.category)
@@ -592,6 +657,7 @@ fun PatientEntryScreen(
                                 IconButton(
                                     onClick = {
                                         selectedTests = selectedTests.filterNot { it.draftId == line.draftId }
+                                        lineCommInputs = lineCommInputs - line.draftId
                                         isDirty = true
                                     }
                                 ) {
@@ -601,8 +667,8 @@ fun PatientEntryScreen(
                             Spacer(modifier = Modifier.height(8.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 OutlinedTextField(
                                     value = priceText,
@@ -619,21 +685,161 @@ fun PatientEntryScreen(
                                     label = { Text(str(R.string.price_rs)) },
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                     singleLine = true,
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier
+                                        .weight(0.95f)
+                                        .testTag("entry_test_price_${line.draftId}")
                                 )
-                                Column(horizontalAlignment = Alignment.End) {
+                                OutlinedTextField(
+                                    value = if (isSelfDoctor) "" else commText,
+                                    onValueChange = { txt ->
+                                        lineCommInputs = lineCommInputs + (line.draftId to (commUnit to txt))
+                                        if (txt.isBlank()) {
+                                            selectedTests = selectedTests.map {
+                                                if (it.draftId == line.draftId) {
+                                                    it.copy(
+                                                        manualCommissionType = CommissionRateType.NONE,
+                                                        manualCommissionValue = 0L
+                                                    )
+                                                } else it
+                                            }
+                                        } else {
+                                            val parsedVal = CommissionEngine.parseManualRateInput(txt, commUnit)
+                                            if (parsedVal != null &&
+                                                CommissionEngine.validateLineManualCommission(line.entryPricePaise, commUnit, parsedVal) ==
+                                                CommissionEngine.LineCommissionValidation.Valid
+                                            ) {
+                                                selectedTests = selectedTests.map {
+                                                    if (it.draftId == line.draftId) {
+                                                        it.copy(
+                                                            manualCommissionType = commUnit,
+                                                            manualCommissionValue = parsedVal
+                                                        )
+                                                    } else it
+                                                }
+                                            }
+                                        }
+                                        isDirty = true
+                                    },
+                                    enabled = !isSelfDoctor,
+                                    isError = lineError != null,
+                                    label = {
+                                        Text(
+                                            if (commUnit == CommissionRateType.PERCENT) "${str(R.string.commission_label)} (%)"
+                                            else "${str(R.string.commission_label)} (₹)"
+                                        )
+                                    },
+                                    placeholder = {
+                                        Text(
+                                            text = if (isSelfDoctor) {
+                                                "₹0"
+                                            } else {
+                                                str(R.string.auto_commission_hint_fmt, MoneyUtils.formatPaise(autoHintPaise))
+                                            },
+                                            maxLines = 1
+                                        )
+                                    },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .weight(1.15f)
+                                        .testTag("entry_test_comm_${line.draftId}")
+                                )
+                                CommissionUnitToggle(
+                                    selectedType = commUnit,
+                                    enabled = !isSelfDoctor,
+                                    onSelectType = { newUnit ->
+                                        if (newUnit == commUnit) return@CommissionUnitToggle
+                                        if (commText.isBlank()) {
+                                            lineCommInputs = lineCommInputs + (line.draftId to (newUnit to ""))
+                                        } else {
+                                            val oldParsed = CommissionEngine.parseManualRateInput(commText, commUnit)
+                                            val currentPaise = if (oldParsed != null && oldParsed >= 0L) {
+                                                CommissionEngine.computeManualLineCommissionPaise(line.entryPricePaise, commUnit, oldParsed)
+                                            } else null
+                                            val convertedText = when {
+                                                currentPaise == null -> ""
+                                                newUnit == CommissionRateType.FIXED ->
+                                                    MoneyUtils.paiseToEditableRupees(currentPaise)
+                                                newUnit == CommissionRateType.PERCENT -> {
+                                                    if (line.entryPricePaise > 0L) {
+                                                        val bps = ((currentPaise * 10000L + line.entryPricePaise / 2L) / line.entryPricePaise).toInt()
+                                                        MoneyUtils.bpsToEditablePercent(bps)
+                                                    } else "0"
+                                                }
+                                                else -> ""
+                                            }
+                                            val nextVal = if (convertedText.isNotBlank()) {
+                                                CommissionEngine.parseManualRateInput(convertedText, newUnit) ?: 0L
+                                            } else 0L
+                                            lineCommInputs = lineCommInputs + (line.draftId to (newUnit to convertedText))
+                                            selectedTests = selectedTests.map {
+                                                if (it.draftId == line.draftId) {
+                                                    if (convertedText.isBlank()) {
+                                                        it.copy(manualCommissionType = CommissionRateType.NONE, manualCommissionValue = 0L)
+                                                    } else {
+                                                        it.copy(manualCommissionType = newUnit, manualCommissionValue = nextVal)
+                                                    }
+                                                } else it
+                                            }
+                                        }
+                                        isDirty = true
+                                    },
+                                    testTagPrefix = "entry_test_unit_${line.draftId}",
+                                    modifier = Modifier.padding(top = 8.dp)
+                                )
+                            }
+                            if (lineError != null) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = lineError,
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.testTag("entry_test_comm_error_${line.draftId}")
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column {
                                     Text(
-                                        text = "Comm: ${MoneyUtils.formatPaise(lineComm?.commissionPaise ?: 0L)}",
+                                        text = "${str(R.string.commission_label)}: ${MoneyUtils.formatPaise(lineComm?.commissionPaise ?: 0L)}",
                                         style = MaterialTheme.typography.labelLarge,
                                         fontFamily = JetBrainsMono,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.primary
                                     )
                                     Text(
-                                        text = lineComm?.sourceRule?.name ?: "",
+                                        text = if (isSelfDoctor) {
+                                            str(R.string.self_no_doctor)
+                                        } else {
+                                            val autoText = str(R.string.auto_commission_hint_fmt, MoneyUtils.formatPaise(autoHintPaise))
+                                            "${lineComm?.sourceRule?.name ?: ""} • $autoText"
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                }
+                                if (!isSelfDoctor && (commText.isNotBlank() || line.manualCommissionType != CommissionRateType.NONE)) {
+                                    TextButton(
+                                        onClick = {
+                                            lineCommInputs = lineCommInputs + (line.draftId to (commUnit to ""))
+                                            selectedTests = selectedTests.map {
+                                                if (it.draftId == line.draftId) {
+                                                    it.copy(
+                                                        manualCommissionType = CommissionRateType.NONE,
+                                                        manualCommissionValue = 0L
+                                                    )
+                                                } else it
+                                            }
+                                            isDirty = true
+                                        },
+                                        modifier = Modifier.testTag("entry_test_reset_auto_${line.draftId}")
+                                    ) {
+                                        Text(str(R.string.reset_to_auto), style = MaterialTheme.typography.labelMedium)
+                                    }
                                 }
                             }
                         }
@@ -654,41 +860,60 @@ fun PatientEntryScreen(
             }
 
             item {
-                Column {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = str(R.string.manual_commission_override),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(
-                            CommissionRateType.NONE to str(R.string.override_auto),
-                            CommissionRateType.PERCENT to str(R.string.override_percent),
-                            CommissionRateType.FIXED to str(R.string.override_fixed)
-                        ).forEach { (type, label) ->
-                            FilterChip(
-                                selected = overrideType == type,
-                                onClick = { overrideType = type; isDirty = true },
-                                label = { Text(label) }
-                            )
-                        }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilterChip(
+                            selected = overrideType == CommissionRateType.NONE,
+                            onClick = { overrideType = CommissionRateType.NONE; isDirty = true },
+                            label = { Text(str(R.string.override_auto)) }
+                        )
+                        FilterChip(
+                            selected = overrideType != CommissionRateType.NONE,
+                            onClick = {
+                                if (overrideType == CommissionRateType.NONE) {
+                                    overrideType = CommissionRateType.FIXED
+                                    isDirty = true
+                                }
+                            },
+                            label = { Text(str(R.string.commission_label)) }
+                        )
                     }
                     if (overrideType != CommissionRateType.NONE) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        OutlinedTextField(
-                            value = overrideValueText,
-                            onValueChange = { overrideValueText = it; isDirty = true },
-                            label = {
-                                Text(
-                                    if (overrideType == CommissionRateType.PERCENT) "Commission %"
-                                    else "Fixed Commission (₹)"
-                                )
-                            },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = overrideValueText,
+                                onValueChange = { overrideValueText = it; isDirty = true },
+                                label = {
+                                    Text(
+                                        if (overrideType == CommissionRateType.PERCENT) "Commission %"
+                                        else "Fixed Commission (₹)"
+                                    )
+                                },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("entry_override_value_input")
+                            )
+                            CommissionUnitToggle(
+                                selectedType = overrideType,
+                                onSelectType = { overrideType = it; isDirty = true },
+                                testTagPrefix = "entry_override_unit"
+                            )
+                        }
                     }
                 }
             }
@@ -778,6 +1003,7 @@ fun PatientEntryScreen(
                             !isDateValid -> errorMessage = "Please enter a valid date (DD/MM/YYYY)."
                             patientName.isBlank() -> errorMessage = "Please enter patient name."
                             selectedTests.isEmpty() -> errorMessage = "Please add at least one test."
+                            firstLineError != null -> errorMessage = firstLineError
                             else -> {
                                 errorMessage = null
                                 viewModel.savePatientEntry(
@@ -813,7 +1039,7 @@ fun PatientEntryScreen(
                             }
                         }
                     },
-                    enabled = isDateValid && !isMonthLocked,
+                    enabled = isDateValid && !isMonthLocked && firstLineError == null,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(52.dp)

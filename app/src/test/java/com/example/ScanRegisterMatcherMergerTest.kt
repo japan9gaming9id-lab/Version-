@@ -3,8 +3,17 @@ package com.example
 import com.example.data.catalog.StandardDoctors
 import com.example.data.catalog.StandardTests
 import com.example.data.local.entity.DoctorEntity
+import com.example.data.local.entity.EntryCommissionEntity
+import com.example.data.local.entity.EntryTestEntity
+import com.example.data.local.entity.PatientEntryEntity
+import com.example.data.local.entity.PatientEntryWithDetails
+import com.example.data.model.CommissionRateType
+import com.example.data.model.CommissionRuleSource
+import com.example.data.model.Gender
+import com.example.data.model.TestDepartment
 import com.example.domain.DoctorMatchResult
 import com.example.domain.MatchedTestLine
+import com.example.domain.MergedPatientEntry
 import com.example.domain.RegisterMatcher
 import com.example.domain.RegisterMerger
 import com.example.domain.RegisterPageType
@@ -19,6 +28,7 @@ import com.example.scan.ImageErrorDetail
 import com.example.scan.ImageLoadException
 import com.example.scan.RegisterImageUtils
 import com.example.scan.ScanAttemptStatus
+import com.example.scan.ScanDraftCodec
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -858,5 +868,176 @@ class ScanRegisterMatcherMergerTest {
         assertFalse(GeminiRetryPolicy.shouldKeepAvailableModel("imagen-3.0", "Imagen Image", listOf("generateContent")))
         assertFalse(GeminiRetryPolicy.shouldKeepAvailableModel("gemini-native-audio", "Native Audio", listOf("generateContent")))
         assertFalse(GeminiRetryPolicy.shouldKeepAvailableModel("text-embedding-004", "Embedding", listOf("embedContent")))
+    }
+
+    @Test
+    fun `ScanDraftCodec round-trips review entries mobile manual commissions and aliases without photo URIs or keys`() {
+        val doc = doctors.first()
+        val usgTest = catalogTests.first { it.department == TestDepartment.USG }
+        val entries = listOf(
+            MergedPatientEntry(
+                id = "row-1",
+                patientName = "Ramesh Kumar",
+                age = "35",
+                gender = Gender.MALE,
+                patientMobile = "9876543210",
+                rawDoctorName = "Dr. S. K.",
+                doctorMatch = DoctorMatchResult.Matched(doc),
+                tests = listOf(
+                    MatchedTestLine(
+                        pageType = RegisterPageType.USG,
+                        rawTestName = "WA",
+                        matchResult = TestMatchResult.Matched(usgTest),
+                        matchedTest = usgTest,
+                        catalogPricePaise = usgTest.defaultPricePaise,
+                        entryPricePaise = 800_00L,
+                        manualCommissionType = CommissionRateType.FIXED,
+                        manualCommissionValue = 150_00L,
+                        manualCommissionInputText = "150"
+                    )
+                ),
+                needsCheck = false,
+                duplicateDismissed = true
+            ),
+            MergedPatientEntry(
+                id = "row-2",
+                patientName = "Sita \"Devi\"",
+                age = "28",
+                gender = Gender.FEMALE,
+                patientMobile = "",
+                rawDoctorName = "Self",
+                doctorMatch = DoctorMatchResult.Self,
+                tests = emptyList()
+            )
+        )
+
+        val draft = ScanDraftCodec.fromReviewEntries(
+            entryDate = "2026-12-01",
+            payCommissionNow = false,
+            entries = entries
+        )
+        val encoded = ScanDraftCodec.encodeDraft(draft)
+        assertFalse(encoded.contains("content://"))
+        assertFalse(encoded.contains("apiKey", ignoreCase = true))
+
+        val decoded = ScanDraftCodec.decodeDraft(encoded)!!
+        assertEquals("2026-12-01", decoded.entryDate)
+        assertFalse(decoded.payCommissionNow)
+        assertEquals(2, decoded.rows.size)
+
+        val restored = ScanDraftCodec.toReviewEntries(decoded, doctors, catalogTests)
+        assertEquals("Ramesh Kumar", restored[0].patientName)
+        assertEquals("9876543210", restored[0].patientMobile)
+        assertEquals(Gender.MALE, restored[0].gender)
+        assertTrue(restored[0].duplicateDismissed)
+        assertEquals(doc.id, (restored[0].doctorMatch as DoctorMatchResult.Matched).doctor.id)
+        assertEquals(CommissionRateType.FIXED, restored[0].tests[0].manualCommissionType)
+        assertEquals(150_00L, restored[0].tests[0].manualCommissionValue)
+        assertEquals("150", restored[0].tests[0].manualCommissionInputText)
+        assertTrue(restored[1].doctorMatch is DoctorMatchResult.Self)
+        assertEquals("Sita \"Devi\"", restored[1].patientName)
+
+        val aliasMap = mapOf("SK" to doc.id, "OWN" to ScanDraftCodec.SELF_ALIAS_SENTINEL)
+        val decodedAliases = ScanDraftCodec.decodeAliases(ScanDraftCodec.encodeAliases(aliasMap))
+        assertEquals(aliasMap, decodedAliases)
+    }
+
+    @Test
+    fun `RegisterMatcher applies learned doctor and test aliases before fuzzy matching`() {
+        val targetDoc = doctors.first()
+        val otherDoc = doctors.last()
+        val docAliases = mapOf(
+            RegisterMatcher.normalizeToken("Chacha Ji") to targetDoc.id,
+            RegisterMatcher.normalizeToken("Walkin Pt") to ScanDraftCodec.SELF_ALIAS_SENTINEL
+        )
+        val m1 = RegisterMatcher.matchDoctor("Dr. Chacha Ji", listOf(otherDoc, targetDoc), docAliases)
+        assertTrue(m1 is DoctorMatchResult.Matched)
+        assertEquals(targetDoc.id, (m1 as DoctorMatchResult.Matched).doctor.id)
+
+        val m2 = RegisterMatcher.matchDoctor("Walkin Pt", doctors, docAliases)
+        assertTrue(m2 is DoctorMatchResult.Self)
+
+        val cbcTest = catalogTests.first { it.name.equals("CBC", ignoreCase = true) }
+        val testAliases = mapOf(RegisterMatcher.normalizeToken("Khun Janch") to cbcTest.id)
+        val tm = RegisterMatcher.matchTest("Khun Janch", RegisterPageType.PATHOLOGY, catalogTests, testAliases)
+        assertTrue(tm is TestMatchResult.Matched)
+        assertEquals(cbcTest.id, (tm as TestMatchResult.Matched).test.id)
+    }
+
+    @Test
+    fun `ScanDraftCodec flagPossibleDuplicates matches entryDate patientName and doctorId or Self`() {
+        val doc1 = doctors[0]
+        val doc2 = doctors[1]
+        val existing = listOf(
+            PatientEntryWithDetails(
+                entry = PatientEntryEntity(
+                    id = "e1",
+                    entryDate = "2026-12-01",
+                    serialNo = 1,
+                    patientName = "Ramesh Kumar",
+                    doctorId = doc1.id,
+                    doctorNameSnapshot = doc1.name,
+                    totalOriginalPricePaise = 500_00L,
+                    finalCollectedPaise = 500_00L,
+                    totalCommissionPaise = 100_00L
+                ),
+                tests = emptyList(),
+                commissions = emptyList()
+            ),
+            PatientEntryWithDetails(
+                entry = PatientEntryEntity(
+                    id = "e2",
+                    entryDate = "2026-12-01",
+                    serialNo = 2,
+                    patientName = "Mohan",
+                    doctorId = null,
+                    doctorNameSnapshot = "Self / No Doctor",
+                    totalOriginalPricePaise = 400_00L,
+                    finalCollectedPaise = 400_00L,
+                    totalCommissionPaise = 0L
+                ),
+                tests = emptyList(),
+                commissions = emptyList()
+            )
+        )
+
+        val rows = listOf(
+            MergedPatientEntry(
+                id = "r1",
+                patientName = "ramesh   kumar",
+                age = "30",
+                rawDoctorName = doc1.name,
+                doctorMatch = DoctorMatchResult.Matched(doc1),
+                tests = emptyList()
+            ),
+            MergedPatientEntry(
+                id = "r2",
+                patientName = "Ramesh Kumar",
+                age = "30",
+                rawDoctorName = doc2.name,
+                doctorMatch = DoctorMatchResult.Matched(doc2), // different doctor -> NOT duplicate
+                tests = emptyList()
+            ),
+            MergedPatientEntry(
+                id = "r3",
+                patientName = "MOHAN",
+                age = "40",
+                rawDoctorName = "Self",
+                doctorMatch = DoctorMatchResult.Self,
+                tests = emptyList(),
+                duplicateDismissed = true
+            )
+        )
+
+        val flaggedSameDate = ScanDraftCodec.flagPossibleDuplicates(rows, existing, "2026-12-01")
+        assertTrue(flaggedSameDate[0].isPossibleDuplicate)
+        assertTrue(flaggedSameDate[0].showDuplicateWarning)
+        assertFalse(flaggedSameDate[1].isPossibleDuplicate)
+        assertFalse(flaggedSameDate[1].showDuplicateWarning)
+        assertTrue(flaggedSameDate[2].isPossibleDuplicate)
+        assertFalse(flaggedSameDate[2].showDuplicateWarning) // dismissed by "Keep"
+
+        val flaggedOtherDate = ScanDraftCodec.flagPossibleDuplicates(rows, existing, "2026-12-02")
+        assertTrue(flaggedOtherDate.none { it.isPossibleDuplicate })
     }
 }
