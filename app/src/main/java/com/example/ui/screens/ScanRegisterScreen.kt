@@ -63,6 +63,8 @@ import com.example.domain.DoctorMatchResult
 import com.example.domain.MergedPatientEntry
 import com.example.domain.MoneyUtils
 import com.example.domain.RegisterPageType
+import com.example.scan.GeminiRetryPolicy
+import com.example.scan.ScanAttemptStatus
 import com.example.ui.LabViewModel
 import com.example.ui.components.DateInputField
 import com.example.ui.components.EmptyStateCard
@@ -417,6 +419,15 @@ fun ScanRegisterScreen(
             // Read Pages / Progress & Cancel
             item {
                 if (scanState.isReading) {
+                    val statusSubtitle = when (val status = scanState.readingAttemptStatus) {
+                        is ScanAttemptStatus.Retrying -> str(
+                            R.string.scan_retrying_busy_fmt,
+                            status.attempt,
+                            status.maxRetries
+                        )
+                        is ScanAttemptStatus.TryingFallback -> str(R.string.scan_trying_fallback_model)
+                        null -> null
+                    }
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
@@ -431,15 +442,27 @@ fun ScanRegisterScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = str(
-                                        R.string.scan_reading_progress_fmt,
-                                        scanState.readingCurrent.coerceAtLeast(1),
-                                        scanState.readingTotal.coerceAtLeast(1)
-                                    ),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = str(
+                                            R.string.scan_reading_progress_fmt,
+                                            scanState.readingCurrent.coerceAtLeast(1),
+                                            scanState.readingTotal.coerceAtLeast(1)
+                                        ),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    if (!statusSubtitle.isNullOrBlank()) {
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = statusSubtitle,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.testTag("scan_retry_status_text")
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
                                 OutlinedButton(
                                     onClick = { viewModel.cancelScanReading() },
                                     modifier = Modifier.testTag("scan_cancel_reading_btn")
@@ -487,7 +510,16 @@ fun ScanRegisterScreen(
                             modifier = Modifier.padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            scanState.failedPages.forEachIndexed { idx, failed ->
+                            scanState.failedPages.forEach { failed ->
+                                val pageNumber = when (failed.pageType) {
+                                    RegisterPageType.USG -> scanState.usgPages.indexOfFirst { it.id == failed.id } + 1
+                                    RegisterPageType.PATHOLOGY -> scanState.pathologyPages.indexOfFirst { it.id == failed.id } + 1
+                                }.coerceAtLeast(1)
+                                val displayError = if (failed.errorMessage == GeminiRetryPolicy.SERVER_BUSY_ERROR_MESSAGE) {
+                                    str(R.string.scan_server_busy_error)
+                                } else {
+                                    failed.errorMessage ?: "Failed"
+                                }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -505,7 +537,7 @@ fun ScanRegisterScreen(
                                             modifier = Modifier.size(18.dp)
                                         )
                                         Text(
-                                            text = "${failed.pageType.name} #${idx + 1}: ${failed.errorMessage ?: "Failed"}",
+                                            text = "${failed.pageType.name} #$pageNumber: $displayError",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onErrorContainer
                                         )

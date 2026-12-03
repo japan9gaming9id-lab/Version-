@@ -26,9 +26,13 @@ import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.URLEncoder
 import java.net.UnknownHostException
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.random.Random
 
 data class GeminiRegisterRow(
     val patientName: String,
@@ -60,6 +64,182 @@ sealed class ThumbnailLoadResult {
         val userMessage: String,
         val technicalReason: String
     ) : ThumbnailLoadResult()
+}
+
+sealed class ScanAttemptStatus {
+    data class Retrying(val attempt: Int, val maxRetries: Int) : ScanAttemptStatus()
+    data class TryingFallback(val fallbackModel: String) : ScanAttemptStatus()
+}
+
+sealed class GeminiHttpResponse {
+    data class HttpResult(
+        val statusCode: Int,
+        val body: String,
+        val retryAfterHeader: String? = null
+    ) : GeminiHttpResponse()
+
+    data object Timeout : GeminiHttpResponse()
+    data class NetworkFailure(val userMessage: String) : GeminiHttpResponse()
+}
+
+fun interface GeminiHttpClient {
+    suspend fun postGenerateContent(
+        model: String,
+        apiKey: String,
+        payloadJson: String
+    ): GeminiHttpResponse
+}
+
+/**
+ * Pure-Kotlin retry, backoff, Retry-After header parsing, and fallback model policy.
+ * Kept free of runtime `android.*` dependencies so pure-JVM unit tests can execute it directly.
+ */
+object GeminiRetryPolicy {
+    const val MAX_RETRIES = 4
+    const val FALLBACK_MODEL = "gemini-2.5-flash-lite"
+    const val SERVER_BUSY_ERROR_MESSAGE = "Google server is busy. Try again in a few minutes."
+    const val PAGE_GAP_MS = 1_000L
+
+    private val RETRYABLE_HTTP_CODES = setOf(429, 500, 502, 503, 504)
+    private val NON_RETRYABLE_CLIENT_CODES = setOf(400, 401, 403, 404)
+    private val BASE_BACKOFF_MS = longArrayOf(2_000L, 4_000L, 8_000L, 16_000L)
+    private const val MAX_JITTER_MS = 1_000L
+    private const val MAX_RETRY_AFTER_MS = 60_000L
+
+    fun isRetryableStatusCode(statusCode: Int): Boolean = statusCode in RETRYABLE_HTTP_CODES
+
+    fun isNonRetryableStatusCode(statusCode: Int): Boolean = statusCode in NON_RETRYABLE_CLIENT_CODES
+
+    fun parseRetryAfterMs(headerValue: String?, nowMs: Long = System.currentTimeMillis()): Long? {
+        val raw = headerValue?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        raw.toLongOrNull()?.let { seconds ->
+            return (seconds * 1_000L).coerceIn(0L, MAX_RETRY_AFTER_MS)
+        }
+        val dateFormats = arrayOf(
+            "EEE, dd MMM yyyy HH:mm:ss zzz",
+            "EEEE, dd-MMM-yy HH:mm:ss zzz",
+            "EEE MMM d HH:mm:ss yyyy"
+        )
+        for (pattern in dateFormats) {
+            val parsedEpoch = runCatching {
+                SimpleDateFormat(pattern, Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("GMT")
+                    isLenient = false
+                }.parse(raw)?.time
+            }.getOrNull()
+            if (parsedEpoch != null) {
+                return (parsedEpoch - nowMs).coerceIn(0L, MAX_RETRY_AFTER_MS)
+            }
+        }
+        return null
+    }
+
+    fun computeBackoffDelayMs(
+        retryIndexZeroBased: Int,
+        retryAfterHeader: String?,
+        jitterMs: Long,
+        nowMs: Long = System.currentTimeMillis()
+    ): Long {
+        val base = BASE_BACKOFF_MS[retryIndexZeroBased.coerceIn(0, BASE_BACKOFF_MS.lastIndex)]
+        val retryAfter = parseRetryAfterMs(retryAfterHeader, nowMs)
+        val clampedJitter = jitterMs.coerceIn(0L, MAX_JITTER_MS)
+        val waitBase = if (retryAfter != null) max(base, retryAfter) else base
+        return (waitBase + clampedJitter).coerceAtLeast(0L)
+    }
+
+    suspend fun executeWithRetryAndFallback(
+        primaryModel: String,
+        apiKey: String,
+        payloadJson: String,
+        httpClient: GeminiHttpClient,
+        responseParser: (String) -> GeminiScanPageResult,
+        httpErrorMapper: (Int, String) -> String,
+        onStatus: suspend (ScanAttemptStatus) -> Unit = {},
+        delayFn: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) },
+        jitterProvider: () -> Long = { Random.nextLong(0L, MAX_JITTER_MS + 1L) },
+        nowProvider: () -> Long = { System.currentTimeMillis() }
+    ): GeminiScanPageResult {
+        val cleanPrimary = primaryModel.trim().ifBlank { "gemini-2.5-flash" }
+        var lastResponse: GeminiHttpResponse? = null
+
+        for (attempt in 0..MAX_RETRIES) {
+            currentCoroutineContext().ensureActive()
+            val response = httpClient.postGenerateContent(cleanPrimary, apiKey, payloadJson)
+            lastResponse = response
+
+            when (response) {
+                is GeminiHttpResponse.HttpResult -> {
+                    if (response.statusCode in 200..299) {
+                        return responseParser(response.body)
+                    }
+                    if (isNonRetryableStatusCode(response.statusCode) || !isRetryableStatusCode(response.statusCode)) {
+                        return GeminiScanPageResult(errorMessage = httpErrorMapper(response.statusCode, response.body))
+                    }
+                    if (attempt < MAX_RETRIES) {
+                        val retryNum = attempt + 1
+                        onStatus(ScanAttemptStatus.Retrying(retryNum, MAX_RETRIES))
+                        val waitMs = computeBackoffDelayMs(
+                            retryIndexZeroBased = attempt,
+                            retryAfterHeader = response.retryAfterHeader,
+                            jitterMs = jitterProvider(),
+                            nowMs = nowProvider()
+                        )
+                        if (waitMs > 0L) {
+                            delayFn(waitMs)
+                        }
+                    }
+                }
+
+                GeminiHttpResponse.Timeout -> {
+                    if (attempt < MAX_RETRIES) {
+                        val retryNum = attempt + 1
+                        onStatus(ScanAttemptStatus.Retrying(retryNum, MAX_RETRIES))
+                        val waitMs = computeBackoffDelayMs(
+                            retryIndexZeroBased = attempt,
+                            retryAfterHeader = null,
+                            jitterMs = jitterProvider(),
+                            nowMs = nowProvider()
+                        )
+                        if (waitMs > 0L) {
+                            delayFn(waitMs)
+                        }
+                    }
+                }
+
+                is GeminiHttpResponse.NetworkFailure -> {
+                    return GeminiScanPageResult(errorMessage = response.userMessage)
+                }
+            }
+        }
+
+        if (!cleanPrimary.equals(FALLBACK_MODEL, ignoreCase = true)) {
+            currentCoroutineContext().ensureActive()
+            onStatus(ScanAttemptStatus.TryingFallback(FALLBACK_MODEL))
+            val fallbackResponse = httpClient.postGenerateContent(FALLBACK_MODEL, apiKey, payloadJson)
+            when (fallbackResponse) {
+                is GeminiHttpResponse.HttpResult -> {
+                    if (fallbackResponse.statusCode in 200..299) {
+                        return responseParser(fallbackResponse.body)
+                    }
+                    if (fallbackResponse.statusCode in setOf(401, 403)) {
+                        return GeminiScanPageResult(errorMessage = httpErrorMapper(fallbackResponse.statusCode, fallbackResponse.body))
+                    }
+                    return GeminiScanPageResult(errorMessage = SERVER_BUSY_ERROR_MESSAGE)
+                }
+                GeminiHttpResponse.Timeout -> {
+                    return GeminiScanPageResult(errorMessage = SERVER_BUSY_ERROR_MESSAGE)
+                }
+                is GeminiHttpResponse.NetworkFailure -> {
+                    return GeminiScanPageResult(errorMessage = fallbackResponse.userMessage)
+                }
+            }
+        }
+
+        return when (lastResponse) {
+            is GeminiHttpResponse.NetworkFailure -> GeminiScanPageResult(errorMessage = lastResponse.userMessage)
+            else -> GeminiScanPageResult(errorMessage = SERVER_BUSY_ERROR_MESSAGE)
+        }
+    }
 }
 
 /**
@@ -561,35 +741,8 @@ object GeminiRegisterScanner {
         )
     }
 
-    suspend fun scanPageImage(
-        context: Context,
-        uri: Uri,
-        extraRotationDegrees: Int,
-        apiKey: String,
-        model: String
-    ): GeminiScanPageResult = withContext(Dispatchers.IO) {
-        currentCoroutineContext().ensureActive()
-        val trimmedKey = apiKey.trim()
-        if (trimmedKey.isBlank()) {
-            return@withContext GeminiScanPageResult(errorMessage = "Add API key in Settings")
-        }
-        val cleanModel = model.trim().ifBlank { "gemini-2.5-flash" }
-
-        val jpegBytes = try {
-            preprocessRegisterImageToJpegBytes(context, uri, extraRotationDegrees)
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (t: Throwable) {
-            val detail = RegisterImageUtils.mapImageLoadError(t)
-            return@withContext GeminiScanPageResult(
-                errorMessage = "${detail.userMessage} (${detail.technicalReason})"
-            )
-        }
-
-        currentCoroutineContext().ensureActive()
-        val base64Image = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
-        val payload = buildGeminiRequestBodyJson(base64Image)
-        val encodedModel = URLEncoder.encode(cleanModel, "UTF-8")
+    private val defaultHttpClient = GeminiHttpClient { targetModel, trimmedKey, payload ->
+        val encodedModel = URLEncoder.encode(targetModel, "UTF-8")
         val endpoint = URL("https://generativelanguage.googleapis.com/v1beta/models/$encodedModel:generateContent")
 
         var connection: HttpURLConnection? = null
@@ -619,34 +772,77 @@ object GeminiRegisterScanner {
 
             currentCoroutineContext().ensureActive()
             val statusCode = connection.responseCode
+            val retryAfterHeader = connection.getHeaderField("Retry-After")
             val stream = if (statusCode in 200..299) connection.inputStream else connection.errorStream
             val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
 
             currentCoroutineContext().ensureActive()
-            if (statusCode !in 200..299) {
-                return@withContext GeminiScanPageResult(errorMessage = mapHttpError(statusCode, body))
-            }
-            parseGeminiRegisterResponse(body)
+            GeminiHttpResponse.HttpResult(
+                statusCode = statusCode,
+                body = body,
+                retryAfterHeader = retryAfterHeader
+            )
         } catch (ce: CancellationException) {
             throw ce
-        } catch (_: UnknownHostException) {
-            GeminiScanPageResult(errorMessage = "No internet connection. Connect and tap Retry.")
-        } catch (_: ConnectException) {
-            GeminiScanPageResult(errorMessage = "Unable to connect to Gemini. Check internet and Retry.")
-        } catch (_: NoRouteToHostException) {
-            GeminiScanPageResult(errorMessage = "No network route to Gemini. Check connection and Retry.")
         } catch (_: SocketTimeoutException) {
-            GeminiScanPageResult(errorMessage = "Request timed out (60s). Tap Retry.")
+            GeminiHttpResponse.Timeout
+        } catch (_: UnknownHostException) {
+            GeminiHttpResponse.NetworkFailure("No internet connection. Connect and tap Retry.")
+        } catch (_: ConnectException) {
+            GeminiHttpResponse.NetworkFailure("Unable to connect to Gemini. Check internet and Retry.")
+        } catch (_: NoRouteToHostException) {
+            GeminiHttpResponse.NetworkFailure("No network route to Gemini. Check connection and Retry.")
         } catch (e: IOException) {
             currentCoroutineContext().ensureActive()
-            GeminiScanPageResult(errorMessage = "Network error: ${e.message ?: "Request failed"}")
+            GeminiHttpResponse.NetworkFailure("Network error: ${e.message ?: "Request failed"}")
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
-            GeminiScanPageResult(errorMessage = "Scan error: ${e.message ?: e::class.java.simpleName}")
+            GeminiHttpResponse.NetworkFailure("Scan error: ${e.message ?: e::class.java.simpleName}")
         } finally {
             cancelHandle?.dispose()
             runCatching { connection?.disconnect() }
         }
+    }
+
+    suspend fun scanPageImage(
+        context: Context,
+        uri: Uri,
+        extraRotationDegrees: Int,
+        apiKey: String,
+        model: String,
+        onStatus: suspend (ScanAttemptStatus) -> Unit = {}
+    ): GeminiScanPageResult = withContext(Dispatchers.IO) {
+        currentCoroutineContext().ensureActive()
+        val trimmedKey = apiKey.trim()
+        if (trimmedKey.isBlank()) {
+            return@withContext GeminiScanPageResult(errorMessage = "Add API key in Settings")
+        }
+        val cleanModel = model.trim().ifBlank { "gemini-2.5-flash" }
+
+        val jpegBytes = try {
+            preprocessRegisterImageToJpegBytes(context, uri, extraRotationDegrees)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            val detail = RegisterImageUtils.mapImageLoadError(t)
+            return@withContext GeminiScanPageResult(
+                errorMessage = "${detail.userMessage} (${detail.technicalReason})"
+            )
+        }
+
+        currentCoroutineContext().ensureActive()
+        val base64Image = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
+        val payload = buildGeminiRequestBodyJson(base64Image)
+
+        GeminiRetryPolicy.executeWithRetryAndFallback(
+            primaryModel = cleanModel,
+            apiKey = trimmedKey,
+            payloadJson = payload,
+            httpClient = defaultHttpClient,
+            responseParser = ::parseGeminiRegisterResponse,
+            httpErrorMapper = ::mapHttpError,
+            onStatus = onStatus
+        )
     }
 
     private fun readExifOrientation(context: Context, uri: Uri): Int {

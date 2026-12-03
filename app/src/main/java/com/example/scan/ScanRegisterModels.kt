@@ -29,6 +29,7 @@ data class ScanRegisterUiState(
     val isReading: Boolean = false,
     val readingCurrent: Int = 0,
     val readingTotal: Int = 0,
+    val readingAttemptStatus: ScanAttemptStatus? = null,
     val reviewEntries: List<MergedPatientEntry> = emptyList(),
     val hasReadAtLeastOnce: Boolean = false,
     val isSaving: Boolean = false,

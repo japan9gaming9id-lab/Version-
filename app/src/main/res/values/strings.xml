@@ -323,6 +323,9 @@
     <string name="scan_err_format_unsupported">Format not supported</string>
     <string name="scan_err_image_too_large">Image too large</string>
     <string name="scan_err_permission_denied">Permission denied</string>
+    <string name="scan_retrying_busy_fmt">Google is busy, retrying (%1$d of %2$d)...</string>
+    <string name="scan_trying_fallback_model">Google is busy, trying backup model...</string>
+    <string name="scan_server_busy_error">Google server is busy. Try again in a few minutes.</string>
 
     <!-- General -->
     <string name="ok">OK</string>

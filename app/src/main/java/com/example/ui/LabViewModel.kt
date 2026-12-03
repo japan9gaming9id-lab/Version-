@@ -57,6 +57,7 @@ import com.example.pdf.AllDoctorsPdfGenerator
 import com.example.pdf.DoctorStatementPdfGenerator
 import com.example.pdf.ReportPdfGenerator
 import com.example.scan.GeminiRegisterScanner
+import com.example.scan.GeminiRetryPolicy
 import com.example.scan.PageReadStatus
 import com.example.scan.RegisterPagePhoto
 import com.example.scan.ScanRegisterUiState
@@ -67,6 +68,7 @@ import com.example.worker.AutoBackupWorker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -1533,6 +1535,7 @@ class LabViewModel(
                     isReading = true,
                     readingCurrent = 0,
                     readingTotal = pagesToRead.size,
+                    readingAttemptStatus = null,
                     savedCount = null,
                     saveError = null
                 )
@@ -1540,6 +1543,11 @@ class LabViewModel(
 
             try {
                 pagesToRead.forEachIndexed { idx, page ->
+                    if (idx > 0) {
+                        _scanState.update { it.copy(readingAttemptStatus = null) }
+                        delay(GeminiRetryPolicy.PAGE_GAP_MS)
+                    }
+
                     _scanState.update { state ->
                         val markReading: (RegisterPagePhoto) -> RegisterPagePhoto = { p ->
                             if (p.id == page.id) p.copy(status = PageReadStatus.READING, errorMessage = null) else p
@@ -1548,7 +1556,8 @@ class LabViewModel(
                             usgPages = state.usgPages.map(markReading),
                             pathologyPages = state.pathologyPages.map(markReading),
                             readingCurrent = idx + 1,
-                            readingTotal = pagesToRead.size
+                            readingTotal = pagesToRead.size,
+                            readingAttemptStatus = null
                         )
                     }
 
@@ -1557,7 +1566,10 @@ class LabViewModel(
                         uri = Uri.parse(page.uriString),
                         extraRotationDegrees = page.rotationDegrees,
                         apiKey = apiKey,
-                        model = model
+                        model = model,
+                        onStatus = { attemptStatus ->
+                            _scanState.update { it.copy(readingAttemptStatus = attemptStatus) }
+                        }
                     )
 
                     _scanState.update { state ->
@@ -1582,7 +1594,8 @@ class LabViewModel(
                         }
                         state.copy(
                             usgPages = state.usgPages.map(markResult),
-                            pathologyPages = state.pathologyPages.map(markResult)
+                            pathologyPages = state.pathologyPages.map(markResult),
+                            readingAttemptStatus = null
                         )
                     }
                 }
@@ -1595,14 +1608,15 @@ class LabViewModel(
                     state.copy(
                         usgPages = state.usgPages.map(resetReading),
                         pathologyPages = state.pathologyPages.map(resetReading),
-                        isReading = false
+                        isReading = false,
+                        readingAttemptStatus = null
                     )
                 }
                 if (_scanState.value.allPages.any { it.status == PageReadStatus.DONE }) {
                     rebuildMergedReviewRows()
                 }
             } finally {
-                _scanState.update { it.copy(isReading = false) }
+                _scanState.update { it.copy(isReading = false, readingAttemptStatus = null) }
             }
         }
     }
@@ -1616,7 +1630,8 @@ class LabViewModel(
             state.copy(
                 usgPages = state.usgPages.map(resetReading),
                 pathologyPages = state.pathologyPages.map(resetReading),
-                isReading = false
+                isReading = false,
+                readingAttemptStatus = null
             )
         }
     }

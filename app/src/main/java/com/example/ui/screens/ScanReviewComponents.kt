@@ -80,6 +80,7 @@ import com.example.domain.MergedPatientEntry
 import com.example.domain.MoneyUtils
 import com.example.domain.RegisterPageType
 import com.example.scan.GeminiRegisterScanner
+import com.example.scan.GeminiRetryPolicy
 import com.example.scan.PageReadStatus
 import com.example.scan.RegisterImageUtils
 import com.example.scan.RegisterPagePhoto
@@ -366,11 +367,16 @@ private fun RegisterPhotoThumbnailCard(
                     overflow = TextOverflow.Ellipsis
                 )
             } else if (!photo.errorMessage.isNullOrBlank()) {
+                val localizedPageErr = if (photo.errorMessage == GeminiRetryPolicy.SERVER_BUSY_ERROR_MESSAGE) {
+                    str(R.string.scan_server_busy_error)
+                } else {
+                    photo.errorMessage
+                }
                 Text(
-                    text = photo.errorMessage,
+                    text = localizedPageErr,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.error,
-                    maxLines = 2,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
             }

@@ -10,11 +10,19 @@ import com.example.domain.RegisterMerger
 import com.example.domain.RegisterPageType
 import com.example.domain.SourcePatientRow
 import com.example.domain.TestMatchResult
+import com.example.scan.GeminiHttpClient
+import com.example.scan.GeminiHttpResponse
+import com.example.scan.GeminiRegisterRow
+import com.example.scan.GeminiRetryPolicy
+import com.example.scan.GeminiScanPageResult
 import com.example.scan.ImageErrorDetail
 import com.example.scan.ImageLoadException
 import com.example.scan.RegisterImageUtils
+import com.example.scan.ScanAttemptStatus
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.FileNotFoundException
@@ -323,5 +331,195 @@ class ScanRegisterMatcherMergerTest {
         )
         assertEquals(RegisterImageUtils.MSG_FORMAT_NOT_SUPPORTED, prebuilt.userMessage)
         assertEquals("mime=image/heic", prebuilt.technicalReason)
+    }
+
+    @Test
+    fun `503 twice then 200 succeeds with exponential backoff and retry status updates`() = runBlocking {
+        val calledModels = mutableListOf<String>()
+        val delays = mutableListOf<Long>()
+        val statuses = mutableListOf<ScanAttemptStatus>()
+        val responses = ArrayDeque(
+            listOf(
+                GeminiHttpResponse.HttpResult(statusCode = 503, body = ""),
+                GeminiHttpResponse.HttpResult(statusCode = 503, body = ""),
+                GeminiHttpResponse.HttpResult(statusCode = 200, body = "OK_PAYLOAD")
+            )
+        )
+        val fakeClient = GeminiHttpClient { model, _, _ ->
+            calledModels.add(model)
+            responses.removeFirst()
+        }
+
+        val result = GeminiRetryPolicy.executeWithRetryAndFallback(
+            primaryModel = "gemini-2.5-flash",
+            apiKey = "secret-key",
+            payloadJson = "{}",
+            httpClient = fakeClient,
+            responseParser = { body ->
+                assertEquals("OK_PAYLOAD", body)
+                GeminiScanPageResult(
+                    rows = listOf(GeminiRegisterRow("Ram Kumar", "35", "Self", listOf("CBC")))
+                )
+            },
+            httpErrorMapper = { code, _ -> "HTTP $code" },
+            onStatus = { statuses.add(it) },
+            delayFn = { delays.add(it) },
+            jitterProvider = { 250L }
+        )
+
+        assertTrue(result.isSuccess)
+        assertEquals(1, result.rows.size)
+        assertEquals(listOf("gemini-2.5-flash", "gemini-2.5-flash", "gemini-2.5-flash"), calledModels)
+        assertEquals(listOf(2_250L, 4_250L), delays)
+        assertEquals(
+            listOf(
+                ScanAttemptStatus.Retrying(attempt = 1, maxRetries = 4),
+                ScanAttemptStatus.Retrying(attempt = 2, maxRetries = 4)
+            ),
+            statuses
+        )
+    }
+
+    @Test
+    fun `all retries failing on retryable errors triggers fallback model once`() = runBlocking {
+        val calledModels = mutableListOf<String>()
+        val delays = mutableListOf<Long>()
+        val statuses = mutableListOf<ScanAttemptStatus>()
+        val primaryFailures = ArrayDeque(
+            listOf(
+                GeminiHttpResponse.HttpResult(statusCode = 503, body = ""),
+                GeminiHttpResponse.HttpResult(statusCode = 500, body = ""),
+                GeminiHttpResponse.HttpResult(statusCode = 429, body = ""),
+                GeminiHttpResponse.Timeout,
+                GeminiHttpResponse.HttpResult(statusCode = 504, body = "")
+            )
+        )
+        val fakeClient = GeminiHttpClient { model, _, _ ->
+            calledModels.add(model)
+            if (model == GeminiRetryPolicy.FALLBACK_MODEL) {
+                GeminiHttpResponse.HttpResult(statusCode = 200, body = "FALLBACK_OK")
+            } else {
+                primaryFailures.removeFirst()
+            }
+        }
+
+        val fallbackSuccess = GeminiRetryPolicy.executeWithRetryAndFallback(
+            primaryModel = "gemini-2.5-flash",
+            apiKey = "secret-key",
+            payloadJson = "{}",
+            httpClient = fakeClient,
+            responseParser = { body ->
+                assertEquals("FALLBACK_OK", body)
+                GeminiScanPageResult(rows = listOf(GeminiRegisterRow("Sita Devi", "28", "Self", listOf("USG - W/A"))))
+            },
+            httpErrorMapper = { code, _ -> "HTTP $code" },
+            onStatus = { statuses.add(it) },
+            delayFn = { delays.add(it) },
+            jitterProvider = { 100L }
+        )
+
+        assertTrue(fallbackSuccess.isSuccess)
+        assertEquals(6, calledModels.size)
+        assertEquals(
+            listOf(
+                "gemini-2.5-flash",
+                "gemini-2.5-flash",
+                "gemini-2.5-flash",
+                "gemini-2.5-flash",
+                "gemini-2.5-flash",
+                "gemini-2.5-flash-lite"
+            ),
+            calledModels
+        )
+        assertEquals(listOf(2_100L, 4_100L, 8_100L, 16_100L), delays)
+        assertEquals(
+            listOf(
+                ScanAttemptStatus.Retrying(1, 4),
+                ScanAttemptStatus.Retrying(2, 4),
+                ScanAttemptStatus.Retrying(3, 4),
+                ScanAttemptStatus.Retrying(4, 4),
+                ScanAttemptStatus.TryingFallback("gemini-2.5-flash-lite")
+            ),
+            statuses
+        )
+
+        // When fallback ALSO returns 503, returns the exact busy message and tries fallback only once
+        val busyCalls = mutableListOf<String>()
+        val alwaysBusyClient = GeminiHttpClient { model, _, _ ->
+            busyCalls.add(model)
+            GeminiHttpResponse.HttpResult(statusCode = 503, body = "")
+        }
+        val busyResult = GeminiRetryPolicy.executeWithRetryAndFallback(
+            primaryModel = "gemini-2.5-flash",
+            apiKey = "secret-key",
+            payloadJson = "{}",
+            httpClient = alwaysBusyClient,
+            responseParser = { GeminiScanPageResult() },
+            httpErrorMapper = { code, _ -> "HTTP $code" },
+            delayFn = {},
+            jitterProvider = { 0L }
+        )
+
+        assertFalse(busyResult.isSuccess)
+        assertEquals("Google server is busy. Try again in a few minutes.", busyResult.errorMessage)
+        assertEquals(1, busyCalls.count { it == "gemini-2.5-flash-lite" })
+    }
+
+    @Test
+    fun `401 and other non-retryable client errors do not retry or call fallback`() = runBlocking {
+        for (nonRetryableCode in listOf(400, 401, 403, 404)) {
+            val calls = mutableListOf<String>()
+            val delays = mutableListOf<Long>()
+            val statuses = mutableListOf<ScanAttemptStatus>()
+            val client = GeminiHttpClient { model, _, _ ->
+                calls.add(model)
+                GeminiHttpResponse.HttpResult(statusCode = nonRetryableCode, body = "")
+            }
+
+            val result = GeminiRetryPolicy.executeWithRetryAndFallback(
+                primaryModel = "gemini-2.5-flash",
+                apiKey = "secret-key",
+                payloadJson = "{}",
+                httpClient = client,
+                responseParser = { GeminiScanPageResult() },
+                httpErrorMapper = { code, _ -> "Error HTTP $code" },
+                onStatus = { statuses.add(it) },
+                delayFn = { delays.add(it) },
+                jitterProvider = { 0L }
+            )
+
+            assertFalse(result.isSuccess)
+            assertEquals("Error HTTP $nonRetryableCode", result.errorMessage)
+            assertEquals(listOf("gemini-2.5-flash"), calls)
+            assertTrue(delays.isEmpty())
+            assertTrue(statuses.isEmpty())
+        }
+    }
+
+    @Test
+    fun `Retry-After header overrides smaller exponential backoff`() = runBlocking {
+        assertEquals(7_000L, GeminiRetryPolicy.parseRetryAfterMs("7"))
+        assertNull(GeminiRetryPolicy.parseRetryAfterMs(null))
+
+        val delays = mutableListOf<Long>()
+        val responses = ArrayDeque(
+            listOf(
+                GeminiHttpResponse.HttpResult(statusCode = 429, body = "", retryAfterHeader = "9"),
+                GeminiHttpResponse.HttpResult(statusCode = 200, body = "OK")
+            )
+        )
+        val result = GeminiRetryPolicy.executeWithRetryAndFallback(
+            primaryModel = "gemini-2.5-flash",
+            apiKey = "secret-key",
+            payloadJson = "{}",
+            httpClient = GeminiHttpClient { _, _, _ -> responses.removeFirst() },
+            responseParser = { GeminiScanPageResult(rows = listOf(GeminiRegisterRow("Test", "20", "Self", emptyList()))) },
+            httpErrorMapper = { code, _ -> "HTTP $code" },
+            delayFn = { delays.add(it) },
+            jitterProvider = { 150L }
+        )
+
+        assertTrue(result.isSuccess)
+        assertEquals(listOf(9_150L), delays)
     }
 }
