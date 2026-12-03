@@ -1729,14 +1729,16 @@ object GeminiRegisterScanner {
         context: Context,
         uri: Uri,
         extraRotationDegrees: Int,
-        maxSidePx: Int = 300
+        maxSidePx: Int = 300,
+        cropRect: NormalizedCropRect? = null
     ): ThumbnailLoadResult = withContext(Dispatchers.IO) {
         try {
-            val bitmap = decodeAndTransformBitmap(
+            val bitmap = loadAlignedBitmap(
                 context = context,
                 uri = uri,
                 maxLongSide = maxSidePx,
-                extraRotationDegrees = extraRotationDegrees
+                extraRotationDegrees = extraRotationDegrees,
+                cropRect = cropRect
             )
             ThumbnailLoadResult.Success(bitmap)
         } catch (ce: CancellationException) {
@@ -1748,6 +1750,44 @@ object GeminiRegisterScanner {
                 technicalReason = detail.technicalReason
             )
         }
+    }
+
+    internal fun loadAlignedBitmap(
+        context: Context,
+        uri: Uri,
+        maxLongSide: Int,
+        extraRotationDegrees: Int,
+        cropRect: NormalizedCropRect? = null
+    ): Bitmap {
+        val aligned = decodeAndTransformBitmap(
+            context = context,
+            uri = uri,
+            maxLongSide = maxLongSide,
+            extraRotationDegrees = extraRotationDegrees
+        )
+        if (cropRect == null || cropRect.isFullImage) {
+            return aligned
+        }
+        return cropBitmapNormalized(aligned, cropRect, recycleSource = true)
+    }
+
+    internal fun cropBitmapNormalized(
+        source: Bitmap,
+        cropRect: NormalizedCropRect,
+        recycleSource: Boolean = true
+    ): Bitmap {
+        val safe = cropRect.sanitized()
+        val w = source.width
+        val h = source.height
+        val x = (safe.left * w).roundToInt().coerceIn(0, (w - 1).coerceAtLeast(0))
+        val y = (safe.top * h).roundToInt().coerceIn(0, (h - 1).coerceAtLeast(0))
+        val cw = ((safe.right - safe.left) * w).roundToInt().coerceIn(1, (w - x).coerceAtLeast(1))
+        val ch = ((safe.bottom - safe.top) * h).roundToInt().coerceIn(1, (h - y).coerceAtLeast(1))
+        val cropped = Bitmap.createBitmap(source, x, y, cw, ch)
+        if (recycleSource && cropped !== source && !source.isRecycled) {
+            source.recycle()
+        }
+        return cropped
     }
 
     private fun decodeAndTransformBitmap(

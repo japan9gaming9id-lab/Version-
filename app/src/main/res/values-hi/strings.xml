@@ -376,6 +376,30 @@
     <string name="settings_fixed_rs_label">निश्चित (₹ / जांच)</string>
     <string name="settings_percent_label">प्रतिशत (%)</string>
 
+    <!-- Offline Scan Mode & Column Setup -->
+    <string name="scan_mode_offline">ऑफ़लाइन (बिना इंटरनेट)</string>
+    <string name="scan_mode_online">ऑनलाइन (Gemini)</string>
+    <string name="scan_offline_note">बिना इंटरनेट और बिना API कुंजी के फ़ोन पर हस्तलेखन पढ़ता है।</string>
+    <string name="scan_reading_offline_progress_fmt">पेज %1$d / %2$d पढ़ा जा रहा है (ऑफ़लाइन)</string>
+    <string name="scan_crop_photo">क्रॉप</string>
+    <string name="scan_crop_title">रजिस्टर फ़ोटो क्रॉप करें</string>
+    <string name="scan_crop_hint">केवल मरीज़ तालिका रखने के लिए किनारों को खींचें।</string>
+    <string name="scan_crop_reset">रीसेट क्रॉप</string>
+    <string name="scan_adjust_columns">कॉलम लाइन बदलें</string>
+    <string name="scan_reset_columns">कॉलम रीसेट करें</string>
+    <string name="scan_columns_setup_title_fmt">%1$s कॉलम लाइनें</string>
+    <string name="scan_columns_setup_hint">नाम | उम्र | डॉक्टर | जांच के बीच 3 खड़ी लाइनों को खींचकर सेट करें।</string>
+    <string name="scan_col_name">नाम</string>
+    <string name="scan_col_age">उम्र</string>
+    <string name="scan_col_doctor">डॉक्टर</string>
+    <string name="scan_col_tests">जांच</string>
+    <string name="scan_view_raw_text">कच्चा टेक्स्ट देखें</string>
+    <string name="scan_raw_ocr_title">पढ़ा गया टेक्स्ट (ऑफ़लाइन OCR)</string>
+    <string name="scan_low_confidence">कम स्पष्टता</string>
+    <string name="scan_retake_or_columns_hint">फ़ोटो सीधी, अच्छी रोशनी में और पास से लें, या कॉलम लाइनें ठीक करें</string>
+    <string name="scan_choose_test">जांच चुनें</string>
+    <string name="scan_save_and_read">सहेजें और पढ़ें</string>
+
     <!-- General -->
     <string name="ok">ठीक है</string>
     <string name="confirm">पुष्टि करें</string>

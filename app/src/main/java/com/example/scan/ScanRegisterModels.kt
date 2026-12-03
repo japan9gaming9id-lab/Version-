@@ -17,13 +17,23 @@ data class RegisterPagePhoto(
     val pageType: RegisterPageType,
     val rotationDegrees: Int = 0,
     val splitPage: Boolean = false,
+    val cropRect: NormalizedCropRect? = null,
     val status: PageReadStatus = PageReadStatus.PENDING,
     val errorMessage: String? = null,
     val errorDetail: GeminiScanErrorDetail? = null,
     val extractedRows: List<GeminiRegisterRow> = emptyList(),
     val readRowCount: Int = 0,
-    val rawReplyInfo: GeminiRawReplyInfo? = null
-)
+    val rawReplyInfo: GeminiRawReplyInfo? = null,
+    val isOfflineRead: Boolean = false,
+    val isLowConfidence: Boolean = false,
+    val emptyNameCount: Int = 0
+) {
+    val isMostlyEmptyNames: Boolean
+        get() = extractedRows.isNotEmpty() && emptyNameCount * 2 > extractedRows.size
+
+    val needsRetakeOrColumnHint: Boolean
+        get() = status == PageReadStatus.DONE && isOfflineRead && (extractedRows.isEmpty() || isMostlyEmptyNames)
+}
 
 data class GeminiModelOption(
     val id: String,
@@ -48,11 +58,13 @@ sealed class GeminiAvailableModelsState {
 data class ScanRegisterUiState(
     val entryDate: String = DateUtils.todayIso(),
     val isDateValid: Boolean = true,
+    val isOfflineMode: Boolean = true,
     val usgPages: List<RegisterPagePhoto> = emptyList(),
     val pathologyPages: List<RegisterPagePhoto> = emptyList(),
     val isReading: Boolean = false,
     val readingCurrent: Int = 0,
     val readingTotal: Int = 0,
+    val readingIsOffline: Boolean = true,
     val readingAttemptStatus: ScanAttemptStatus? = null,
     val reviewEntries: List<MergedPatientEntry> = emptyList(),
     val hasReadAtLeastOnce: Boolean = false,
@@ -61,7 +73,9 @@ data class ScanRegisterUiState(
     val saveError: String? = null,
     val payCommissionNow: Boolean = true,
     val payCheckboxTouched: Boolean = false,
-    val savedDraftRowCount: Int = 0
+    val savedDraftRowCount: Int = 0,
+    val pendingColumnSetupQueue: List<RegisterPageType> = emptyList(),
+    val pendingColumnSetupRetryPageId: String? = null
 ) {
     val hasSavedDraft: Boolean get() = savedDraftRowCount > 0 && reviewEntries.isEmpty()
     val allPages: List<RegisterPagePhoto> get() = usgPages + pathologyPages
@@ -72,6 +86,7 @@ data class ScanRegisterUiState(
     val problemRowCount: Int get() = reviewEntries.count { it.hasProblem }
     val duplicateWarningCount: Int get() = reviewEntries.count { it.showDuplicateWarning }
     val hasUnsavedReviewData: Boolean get() = reviewEntries.isNotEmpty() && savedCount == null
+    val activeColumnSetupType: RegisterPageType? get() = pendingColumnSetupQueue.firstOrNull()
     val canSaveAll: Boolean
         get() = reviewEntries.isNotEmpty() &&
             problemRowCount == 0 &&

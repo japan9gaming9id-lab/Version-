@@ -34,11 +34,13 @@ import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Crop
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Merge
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.ViewColumn
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -77,6 +79,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.entity.DoctorEntity
+import com.example.data.local.entity.TestCatalogEntity
 import com.example.data.model.CommissionRateType
 import com.example.data.model.CommissionSource
 import com.example.data.model.Gender
@@ -88,6 +91,7 @@ import com.example.domain.MatchedTestLine
 import com.example.domain.MergedPatientEntry
 import com.example.domain.MoneyUtils
 import com.example.domain.RegisterPageType
+import com.example.domain.TestMatchResult
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -109,10 +113,13 @@ fun ScanPageSectionCard(
     title: String,
     pageType: RegisterPageType,
     pages: List<RegisterPagePhoto>,
+    isOfflineMode: Boolean,
     isReading: Boolean,
     onCameraClick: () -> Unit,
     onGalleryClick: () -> Unit,
     onRotate90: (String) -> Unit,
+    onCropPhoto: (RegisterPagePhoto) -> Unit,
+    onAdjustColumns: (RegisterPagePhoto?) -> Unit,
     onToggleSplitPage: (String) -> Unit,
     onEnableSplitAndRetry: (String) -> Unit,
     onViewRawReply: (GeminiRawReplyInfo) -> Unit,
@@ -178,14 +185,33 @@ fun ScanPageSectionCard(
                 }
             }
 
+            if (isOfflineMode) {
+                OutlinedButton(
+                    onClick = { onAdjustColumns(pages.firstOrNull()) },
+                    enabled = !isReading,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 40.dp)
+                        .testTag("${tagPrefix}_adjust_columns_btn")
+                ) {
+                    Icon(Icons.Outlined.ViewColumn, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(str(R.string.scan_adjust_columns), style = MaterialTheme.typography.labelLarge)
+                }
+            }
+
             if (pages.isNotEmpty()) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(pages, key = { it.id }) { photo ->
                         RegisterPhotoThumbnailCard(
                             photo = photo,
                             pageType = pageType,
+                            isOfflineMode = isOfflineMode,
                             isReading = isReading,
                             onRotate90 = { onRotate90(photo.id) },
+                            onCropPhoto = { onCropPhoto(photo) },
+                            onAdjustColumns = { onAdjustColumns(photo) },
                             onToggleSplitPage = { onToggleSplitPage(photo.id) },
                             onEnableSplitAndRetry = { onEnableSplitAndRetry(photo.id) },
                             onViewRawReply = onViewRawReply,
@@ -205,8 +231,11 @@ fun ScanPageSectionCard(
 private fun RegisterPhotoThumbnailCard(
     photo: RegisterPagePhoto,
     pageType: RegisterPageType,
+    isOfflineMode: Boolean,
     isReading: Boolean,
     onRotate90: () -> Unit,
+    onCropPhoto: () -> Unit,
+    onAdjustColumns: () -> Unit,
     onToggleSplitPage: () -> Unit,
     onEnableSplitAndRetry: () -> Unit,
     onViewRawReply: (GeminiRawReplyInfo) -> Unit,
@@ -218,17 +247,17 @@ private fun RegisterPhotoThumbnailCard(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var thumbRetryNonce by remember(photo.id) { mutableIntStateOf(0) }
-    var thumbBitmap by remember(photo.id, photo.uriString, photo.rotationDegrees, thumbRetryNonce) {
+    var thumbBitmap by remember(photo.id, photo.uriString, photo.rotationDegrees, photo.cropRect, thumbRetryNonce) {
         mutableStateOf<Bitmap?>(null)
     }
-    var thumbError by remember(photo.id, photo.uriString, photo.rotationDegrees, thumbRetryNonce) {
+    var thumbError by remember(photo.id, photo.uriString, photo.rotationDegrees, photo.cropRect, thumbRetryNonce) {
         mutableStateOf<ThumbnailLoadResult.Error?>(null)
     }
-    var isLoadingThumb by remember(photo.id, photo.uriString, photo.rotationDegrees, thumbRetryNonce) {
+    var isLoadingThumb by remember(photo.id, photo.uriString, photo.rotationDegrees, photo.cropRect, thumbRetryNonce) {
         mutableStateOf(true)
     }
 
-    LaunchedEffect(photo.id, photo.uriString, photo.rotationDegrees, thumbRetryNonce) {
+    LaunchedEffect(photo.id, photo.uriString, photo.rotationDegrees, photo.cropRect, thumbRetryNonce) {
         isLoadingThumb = true
         thumbError = null
         when (
@@ -236,7 +265,8 @@ private fun RegisterPhotoThumbnailCard(
                 context = context,
                 uri = Uri.parse(photo.uriString),
                 extraRotationDegrees = photo.rotationDegrees,
-                maxSidePx = 300
+                maxSidePx = 300,
+                cropRect = photo.cropRect
             )
         ) {
             is ThumbnailLoadResult.Success -> {
@@ -387,30 +417,32 @@ private fun RegisterPhotoThumbnailCard(
                 }
             }
 
-            // Split page toggle (default ON for tall portrait register pages with many rows)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 36.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(enabled = !isReading) { onToggleSplitPage() }
-                    .padding(horizontal = 2.dp)
-                    .testTag("scan_split_page_toggle_${photo.id}")
-            ) {
-                Checkbox(
-                    checked = photo.splitPage,
-                    onCheckedChange = { onToggleSplitPage() },
-                    enabled = !isReading,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = str(R.string.scan_split_page),
-                    style = MaterialTheme.typography.labelMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            if (!isOfflineMode) {
+                // Split page toggle (Online Gemini mode only)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 36.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(enabled = !isReading) { onToggleSplitPage() }
+                        .padding(horizontal = 2.dp)
+                        .testTag("scan_split_page_toggle_${photo.id}")
+                ) {
+                    Checkbox(
+                        checked = photo.splitPage,
+                        onCheckedChange = { onToggleSplitPage() },
+                        enabled = !isReading,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = str(R.string.scan_split_page),
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
             val errDetail = photo.errorDetail
@@ -598,7 +630,7 @@ private fun RegisterPhotoThumbnailCard(
                 val isTruncated = rawInfo?.wasTruncated == true
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = if (isZero || isTruncated) {
+                    color = if (isZero || isTruncated || photo.needsRetakeOrColumnHint) {
                         MedicoAmberTertiary.copy(alpha = 0.16f)
                     } else {
                         MedicoEmerald.copy(alpha = 0.14f)
@@ -622,6 +654,43 @@ private fun RegisterPhotoThumbnailCard(
                             fontWeight = FontWeight.Bold,
                             color = if (isZero) MaterialTheme.colorScheme.error else MedicoEmerald
                         )
+                        if (photo.isOfflineRead && photo.isLowConfidence) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MedicoAmberTertiary.copy(alpha = 0.25f)
+                            ) {
+                                Text(
+                                    text = str(R.string.scan_low_confidence),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MedicoAmberTertiary,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        if (photo.needsRetakeOrColumnHint) {
+                            Text(
+                                text = str(R.string.scan_retake_or_columns_hint),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            if (!isReading) {
+                                OutlinedButton(
+                                    onClick = onAdjustColumns,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 34.dp)
+                                ) {
+                                    Text(
+                                        text = str(R.string.scan_adjust_columns),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
                         if (isTruncated) {
                             Text(
                                 text = str(R.string.scan_reply_cut_off),
@@ -630,7 +699,7 @@ private fun RegisterPhotoThumbnailCard(
                                 color = MaterialTheme.colorScheme.error
                             )
                         }
-                        if (isTruncated && !photo.splitPage && !isReading) {
+                        if (!photo.isOfflineRead && isTruncated && !photo.splitPage && !isReading) {
                             OutlinedButton(
                                 onClick = onEnableSplitAndRetry,
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
@@ -646,7 +715,7 @@ private fun RegisterPhotoThumbnailCard(
                                 )
                             }
                         }
-                        if (isZero && rawInfo != null) {
+                        if (rawInfo != null && (photo.isOfflineRead || isZero)) {
                             OutlinedButton(
                                 onClick = { onViewRawReply(rawInfo) },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
@@ -656,26 +725,30 @@ private fun RegisterPhotoThumbnailCard(
                                     .testTag("scan_view_raw_reply_btn_${photo.id}")
                             ) {
                                 Text(
-                                    text = str(R.string.scan_view_raw_reply),
+                                    text = if (photo.isOfflineRead) {
+                                        str(R.string.scan_view_raw_text)
+                                    } else {
+                                        str(R.string.scan_view_raw_reply)
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            if (!isTruncated && !photo.splitPage && !isReading) {
-                                OutlinedButton(
-                                    onClick = onEnableSplitAndRetry,
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 34.dp)
-                                ) {
-                                    Text(
-                                        text = str(R.string.scan_split_page),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        maxLines = 1
-                                    )
-                                }
+                        }
+                        if (!photo.isOfflineRead && isZero && !isTruncated && !photo.splitPage && !isReading) {
+                            OutlinedButton(
+                                onClick = onEnableSplitAndRetry,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 34.dp)
+                            ) {
+                                Text(
+                                    text = str(R.string.scan_split_page),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1
+                                )
                             }
                         }
                     }
@@ -695,6 +768,20 @@ private fun RegisterPhotoThumbnailCard(
                     Icon(
                         Icons.AutoMirrored.Outlined.RotateRight,
                         contentDescription = str(R.string.scan_rotate_90),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onCropPhoto,
+                    enabled = !isReading,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("scan_crop_photo_${photo.id}")
+                ) {
+                    Icon(
+                        Icons.Outlined.Crop,
+                        contentDescription = str(R.string.scan_crop_photo),
+                        tint = if (photo.cropRect != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -768,9 +855,15 @@ fun RawGeminiReplyDialog(
 ) {
     val clipboard = LocalClipboardManager.current
     val scrollState = rememberScrollState()
+    val isOfflineOcr = rawReplyInfo.modelUsed.contains("Offline", ignoreCase = true)
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(str(R.string.scan_raw_reply_title), fontWeight = FontWeight.Bold) },
+        title = {
+            Text(
+                text = if (isOfflineOcr) str(R.string.scan_raw_ocr_title) else str(R.string.scan_raw_reply_title),
+                fontWeight = FontWeight.Bold
+            )
+        },
         text = {
             Column(
                 modifier = Modifier
@@ -786,11 +879,13 @@ fun RawGeminiReplyDialog(
                         fontFamily = JetBrainsMono
                     )
                 }
-                Text(
-                    text = "maxOutputTokens: ${rawReplyInfo.maxOutputTokensUsed}",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontFamily = JetBrainsMono
-                )
+                if (rawReplyInfo.maxOutputTokensUsed > 0) {
+                    Text(
+                        text = "maxOutputTokens: ${rawReplyInfo.maxOutputTokensUsed}",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontFamily = JetBrainsMono
+                    )
+                }
                 if (rawReplyInfo.finishReason.isNotBlank()) {
                     Text(
                         text = "finishReason: ${rawReplyInfo.finishReason}",
@@ -1014,6 +1109,7 @@ fun ScanPatientReviewCard(
     onOpenDoctorPicker: () -> Unit,
     onSetBulkCommissionForDoctor: (DoctorEntity) -> Unit,
     onDismissDuplicateWarning: () -> Unit,
+    onSelectCandidateTest: (String, TestCatalogEntity) -> Unit,
     onPickTestForLine: (String) -> Unit,
     onTestPriceChange: (String, Long) -> Unit,
     onManualCommissionChange: (String, CommissionRateType, Long, String, Boolean) -> Unit,
@@ -1345,6 +1441,7 @@ fun ScanPatientReviewCard(
                             line = line,
                             linePreview = lineResultById[line.lineId],
                             isSelfDoctor = isSelfDoctor,
+                            onSelectCandidateTest = { picked -> onSelectCandidateTest(line.lineId, picked) },
                             onPickTest = { onPickTestForLine(line.lineId) },
                             onPriceChange = { newPaise -> onTestPriceChange(line.lineId, newPaise) },
                             onManualCommissionChange = { mType, mVal, rawTxt, hasErr ->
@@ -1500,11 +1597,13 @@ private fun DoctorResolutionBlock(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ScannedTestLineEditor(
     line: MatchedTestLine,
     linePreview: CommissionEngine.TestLineCommissionResult?,
     isSelfDoctor: Boolean,
+    onSelectCandidateTest: (TestCatalogEntity) -> Unit,
     onPickTest: () -> Unit,
     onPriceChange: (Long) -> Unit,
     onManualCommissionChange: (CommissionRateType, Long, String, Boolean) -> Unit,
@@ -1527,6 +1626,7 @@ private fun ScannedTestLineEditor(
     }
 
     val matchedTest = line.matchedTest
+    val chooseTestCandidates = (line.matchResult as? TestMatchResult.ChooseTest)?.candidates.orEmpty()
     val autoHintPaise = linePreview?.autoCommissionPaise ?: 0L
     val isManualActive = !isSelfDoctor && linePreview?.commissionSource == CommissionSource.MANUAL
     val errExceeds = str(R.string.commission_exceeds_price_error)
@@ -1553,10 +1653,10 @@ private fun ScannedTestLineEditor(
         modifier = Modifier
             .fillMaxWidth()
             .background(
-                color = if (matchedTest == null) {
-                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f)
-                } else {
-                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                color = when {
+                    matchedTest == null && chooseTestCandidates.isNotEmpty() -> MedicoAmberTertiary.copy(alpha = 0.16f)
+                    matchedTest == null -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f)
+                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
                 },
                 shape = RoundedCornerShape(10.dp)
             )
@@ -1601,6 +1701,18 @@ private fun ScannedTestLineEditor(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                } else if (chooseTestCandidates.isNotEmpty()) {
+                    Text(
+                        text = "${str(R.string.scan_choose_test)}: ${line.rawTestName}",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MedicoAmberTertiary
+                    )
+                    Text(
+                        text = str(R.string.pick_test),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 } else {
                     Text(
                         text = "${str(R.string.scan_not_matched)}: ${line.rawTestName}",
@@ -1623,6 +1735,21 @@ private fun ScannedTestLineEditor(
                     tint = MaterialTheme.colorScheme.error,
                     modifier = Modifier.size(18.dp)
                 )
+            }
+        }
+
+        if (matchedTest == null && chooseTestCandidates.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                chooseTestCandidates.forEach { candidate ->
+                    FilterChip(
+                        selected = false,
+                        onClick = { onSelectCandidateTest(candidate) },
+                        label = { Text(candidate.name, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    )
+                }
             }
         }
 

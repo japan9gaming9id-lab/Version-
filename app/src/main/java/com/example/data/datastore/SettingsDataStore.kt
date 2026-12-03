@@ -5,11 +5,14 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.PaymentMethod
 import com.example.domain.RegisterMatcher
+import com.example.domain.RegisterPageType
+import com.example.scan.ColumnDividers
 import com.example.scan.ScanDraftCodec
 import com.example.ui.theme.AppLanguage
 import com.example.ui.theme.ThemeMode
@@ -42,13 +45,28 @@ data class AppPreferences(
     val geminiFallbackModel: String = "",
     val scanDraftJson: String = "",
     val scanDoctorAliases: Map<String, String> = emptyMap(),
-    val scanTestAliases: Map<String, String> = emptyMap()
+    val scanTestAliases: Map<String, String> = emptyMap(),
+    val scanOfflineMode: Boolean = true,
+    val usgColumnsConfigured: Boolean = false,
+    val usgColumnDividers: ColumnDividers = ColumnDividers.DEFAULT_USG,
+    val pathologyColumnsConfigured: Boolean = false,
+    val pathologyColumnDividers: ColumnDividers = ColumnDividers.DEFAULT_PATHOLOGY
 ) {
     val hasPinConfigured: Boolean
         get() = pinSaltBase64.isNotBlank() && pinHashBase64.isNotBlank()
 
     val learnedAliasCount: Int
         get() = scanDoctorAliases.size + scanTestAliases.size
+
+    fun columnDividersFor(pageType: RegisterPageType): ColumnDividers = when (pageType) {
+        RegisterPageType.USG -> usgColumnDividers
+        RegisterPageType.PATHOLOGY -> pathologyColumnDividers
+    }
+
+    fun isColumnsConfiguredFor(pageType: RegisterPageType): Boolean = when (pageType) {
+        RegisterPageType.USG -> usgColumnsConfigured
+        RegisterPageType.PATHOLOGY -> pathologyColumnsConfigured
+    }
 
     companion object {
         const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
@@ -81,9 +99,29 @@ class SettingsDataStore(private val context: Context) {
         val SCAN_DRAFT_JSON = stringPreferencesKey("scan_draft_json")
         val SCAN_DOCTOR_ALIASES = stringPreferencesKey("scan_doctor_aliases")
         val SCAN_TEST_ALIASES = stringPreferencesKey("scan_test_aliases")
+        val SCAN_OFFLINE_MODE = booleanPreferencesKey("scan_offline_mode")
+        val USG_COLUMNS_CONFIGURED = booleanPreferencesKey("usg_columns_configured")
+        val USG_COL_DIV_1 = floatPreferencesKey("usg_col_div_1")
+        val USG_COL_DIV_2 = floatPreferencesKey("usg_col_div_2")
+        val USG_COL_DIV_3 = floatPreferencesKey("usg_col_div_3")
+        val PATH_COLUMNS_CONFIGURED = booleanPreferencesKey("path_columns_configured")
+        val PATH_COL_DIV_1 = floatPreferencesKey("path_col_div_1")
+        val PATH_COL_DIV_2 = floatPreferencesKey("path_col_div_2")
+        val PATH_COL_DIV_3 = floatPreferencesKey("path_col_div_3")
     }
 
     val preferencesFlow: Flow<AppPreferences> = context.settingsDataStore.data.map { prefs ->
+        val usgDivs = ColumnDividers(
+            nameEnd = prefs[Keys.USG_COL_DIV_1] ?: ColumnDividers.DEFAULT_USG.nameEnd,
+            ageEnd = prefs[Keys.USG_COL_DIV_2] ?: ColumnDividers.DEFAULT_USG.ageEnd,
+            doctorEnd = prefs[Keys.USG_COL_DIV_3] ?: ColumnDividers.DEFAULT_USG.doctorEnd
+        ).sanitized()
+        val pathDivs = ColumnDividers(
+            nameEnd = prefs[Keys.PATH_COL_DIV_1] ?: ColumnDividers.DEFAULT_PATHOLOGY.nameEnd,
+            ageEnd = prefs[Keys.PATH_COL_DIV_2] ?: ColumnDividers.DEFAULT_PATHOLOGY.ageEnd,
+            doctorEnd = prefs[Keys.PATH_COL_DIV_3] ?: ColumnDividers.DEFAULT_PATHOLOGY.doctorEnd
+        ).sanitized()
+
         AppPreferences(
             themeMode = ThemeMode.fromStorage(prefs[Keys.THEME_MODE]),
             language = AppLanguage.fromCode(prefs[Keys.LANGUAGE]),
@@ -109,7 +147,12 @@ class SettingsDataStore(private val context: Context) {
             geminiFallbackModel = prefs[Keys.GEMINI_FALLBACK_MODEL]?.trim() ?: "",
             scanDraftJson = prefs[Keys.SCAN_DRAFT_JSON] ?: "",
             scanDoctorAliases = ScanDraftCodec.decodeAliases(prefs[Keys.SCAN_DOCTOR_ALIASES]),
-            scanTestAliases = ScanDraftCodec.decodeAliases(prefs[Keys.SCAN_TEST_ALIASES])
+            scanTestAliases = ScanDraftCodec.decodeAliases(prefs[Keys.SCAN_TEST_ALIASES]),
+            scanOfflineMode = prefs[Keys.SCAN_OFFLINE_MODE] ?: true,
+            usgColumnsConfigured = prefs[Keys.USG_COLUMNS_CONFIGURED] ?: false,
+            usgColumnDividers = usgDivs,
+            pathologyColumnsConfigured = prefs[Keys.PATH_COLUMNS_CONFIGURED] ?: false,
+            pathologyColumnDividers = pathDivs
         )
     }
 
@@ -243,6 +286,52 @@ class SettingsDataStore(private val context: Context) {
         context.settingsDataStore.edit { prefs ->
             prefs.remove(Keys.SCAN_DOCTOR_ALIASES)
             prefs.remove(Keys.SCAN_TEST_ALIASES)
+        }
+    }
+
+    suspend fun setScanOfflineMode(offline: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.SCAN_OFFLINE_MODE] = offline
+        }
+    }
+
+    suspend fun saveScanColumnDividers(pageType: RegisterPageType, dividers: ColumnDividers) {
+        val clean = dividers.sanitized()
+        context.settingsDataStore.edit { prefs ->
+            when (pageType) {
+                RegisterPageType.USG -> {
+                    prefs[Keys.USG_COLUMNS_CONFIGURED] = true
+                    prefs[Keys.USG_COL_DIV_1] = clean.nameEnd
+                    prefs[Keys.USG_COL_DIV_2] = clean.ageEnd
+                    prefs[Keys.USG_COL_DIV_3] = clean.doctorEnd
+                }
+                RegisterPageType.PATHOLOGY -> {
+                    prefs[Keys.PATH_COLUMNS_CONFIGURED] = true
+                    prefs[Keys.PATH_COL_DIV_1] = clean.nameEnd
+                    prefs[Keys.PATH_COL_DIV_2] = clean.ageEnd
+                    prefs[Keys.PATH_COL_DIV_3] = clean.doctorEnd
+                }
+            }
+        }
+    }
+
+    suspend fun resetScanColumnDividers(pageType: RegisterPageType) {
+        val def = ColumnDividers.defaultFor(pageType)
+        context.settingsDataStore.edit { prefs ->
+            when (pageType) {
+                RegisterPageType.USG -> {
+                    prefs[Keys.USG_COLUMNS_CONFIGURED] = true
+                    prefs[Keys.USG_COL_DIV_1] = def.nameEnd
+                    prefs[Keys.USG_COL_DIV_2] = def.ageEnd
+                    prefs[Keys.USG_COL_DIV_3] = def.doctorEnd
+                }
+                RegisterPageType.PATHOLOGY -> {
+                    prefs[Keys.PATH_COLUMNS_CONFIGURED] = true
+                    prefs[Keys.PATH_COL_DIV_1] = def.nameEnd
+                    prefs[Keys.PATH_COL_DIV_2] = def.ageEnd
+                    prefs[Keys.PATH_COL_DIV_3] = def.doctorEnd
+                }
+            }
         }
     }
 }

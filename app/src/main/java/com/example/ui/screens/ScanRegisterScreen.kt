@@ -22,16 +22,19 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -67,6 +70,7 @@ import com.example.domain.MergedPatientEntry
 import com.example.domain.MoneyUtils
 import com.example.domain.RegisterPageType
 import com.example.scan.GeminiRawReplyInfo
+import com.example.scan.RegisterPagePhoto
 import com.example.scan.ScanAttemptStatus
 import com.example.ui.LabViewModel
 import com.example.ui.components.DateInputField
@@ -111,6 +115,8 @@ fun ScanRegisterScreen(
     var showSaveConfirmDialog by remember { mutableStateOf(false) }
     var showDiscardDialog by remember { mutableStateOf(false) }
     var viewingRawReply by remember { mutableStateOf<GeminiRawReplyInfo?>(null) }
+    var croppingPhoto by remember { mutableStateOf<RegisterPagePhoto?>(null) }
+    var manualColumnSetupTarget by remember { mutableStateOf<Pair<RegisterPageType, RegisterPagePhoto?>?>(null) }
 
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
@@ -303,7 +309,50 @@ fun ScanRegisterScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Internet disclaimer note
+            // Scan Mode Switch: Offline (no internet, default) / Online (Gemini)
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = scanState.isOfflineMode,
+                        onClick = { viewModel.setScanOfflineMode(true) },
+                        enabled = !scanState.isReading,
+                        leadingIcon = {
+                            Icon(
+                                Icons.Outlined.WifiOff,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = { Text(str(R.string.scan_mode_offline), maxLines = 1) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("scan_mode_offline_btn")
+                    )
+                    FilterChip(
+                        selected = !scanState.isOfflineMode,
+                        onClick = { viewModel.setScanOfflineMode(false) },
+                        enabled = !scanState.isReading,
+                        leadingIcon = {
+                            Icon(
+                                Icons.Outlined.Cloud,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = { Text(str(R.string.scan_mode_online), maxLines = 1) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("scan_mode_online_btn")
+                    )
+                }
+            }
+
+            // Mode info note (Offline hides Gemini disclaimer & API key warning)
             item {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -316,12 +365,16 @@ fun ScanRegisterScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Icon(
-                            Icons.Outlined.DocumentScanner,
+                            if (scanState.isOfflineMode) Icons.Outlined.WifiOff else Icons.Outlined.DocumentScanner,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSecondaryContainer
                         )
                         Text(
-                            text = str(R.string.scan_internet_note),
+                            text = if (scanState.isOfflineMode) {
+                                str(R.string.scan_offline_note)
+                            } else {
+                                str(R.string.scan_internet_note)
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer
                         )
@@ -329,8 +382,8 @@ fun ScanRegisterScreen(
                 }
             }
 
-            // Missing API Key Warning
-            if (prefs.geminiApiKey.isBlank()) {
+            // Missing API Key Warning (Online Gemini mode only)
+            if (!scanState.isOfflineMode && prefs.geminiApiKey.isBlank()) {
                 item {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
@@ -439,10 +492,15 @@ fun ScanRegisterScreen(
                     title = str(R.string.scan_usg_pages),
                     pageType = RegisterPageType.USG,
                     pages = scanState.usgPages,
+                    isOfflineMode = scanState.isOfflineMode,
                     isReading = scanState.isReading,
                     onCameraClick = { launchCamera(RegisterPageType.USG) },
                     onGalleryClick = { launchGallery(RegisterPageType.USG) },
                     onRotate90 = { viewModel.rotateScanPhoto90(it) },
+                    onCropPhoto = { croppingPhoto = it },
+                    onAdjustColumns = { sample ->
+                        manualColumnSetupTarget = RegisterPageType.USG to sample
+                    },
                     onToggleSplitPage = { viewModel.toggleScanPhotoSplitPage(it) },
                     onEnableSplitAndRetry = { viewModel.enableSplitPageAndRetry(it) },
                     onViewRawReply = { viewingRawReply = it },
@@ -460,10 +518,15 @@ fun ScanRegisterScreen(
                     title = str(R.string.scan_pathology_pages),
                     pageType = RegisterPageType.PATHOLOGY,
                     pages = scanState.pathologyPages,
+                    isOfflineMode = scanState.isOfflineMode,
                     isReading = scanState.isReading,
                     onCameraClick = { launchCamera(RegisterPageType.PATHOLOGY) },
                     onGalleryClick = { launchGallery(RegisterPageType.PATHOLOGY) },
                     onRotate90 = { viewModel.rotateScanPhoto90(it) },
+                    onCropPhoto = { croppingPhoto = it },
+                    onAdjustColumns = { sample ->
+                        manualColumnSetupTarget = RegisterPageType.PATHOLOGY to sample
+                    },
                     onToggleSplitPage = { viewModel.toggleScanPhotoSplitPage(it) },
                     onEnableSplitAndRetry = { viewModel.enableSplitPageAndRetry(it) },
                     onViewRawReply = { viewingRawReply = it },
@@ -505,11 +568,19 @@ fun ScanRegisterScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = str(
-                                            R.string.scan_reading_progress_fmt,
-                                            scanState.readingCurrent.coerceAtLeast(1),
-                                            scanState.readingTotal.coerceAtLeast(1)
-                                        ),
+                                        text = if (scanState.readingIsOffline) {
+                                            str(
+                                                R.string.scan_reading_offline_progress_fmt,
+                                                scanState.readingCurrent.coerceAtLeast(1),
+                                                scanState.readingTotal.coerceAtLeast(1)
+                                            )
+                                        } else {
+                                            str(
+                                                R.string.scan_reading_progress_fmt,
+                                                scanState.readingCurrent.coerceAtLeast(1),
+                                                scanState.readingTotal.coerceAtLeast(1)
+                                            )
+                                        },
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -546,7 +617,9 @@ fun ScanRegisterScreen(
                 } else {
                     Button(
                         onClick = { viewModel.startReadScanPages() },
-                        enabled = scanState.hasPages && prefs.geminiApiKey.isNotBlank() && !scanState.isSaving,
+                        enabled = scanState.hasPages &&
+                            (scanState.isOfflineMode || prefs.geminiApiKey.isNotBlank()) &&
+                            !scanState.isSaving,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
@@ -782,6 +855,9 @@ fun ScanRegisterScreen(
                         onOpenDoctorPicker = { doctorPickerEntryId = row.id },
                         onSetBulkCommissionForDoctor = { doc -> bulkCommDoctor = doc },
                         onDismissDuplicateWarning = { viewModel.dismissScanDuplicateWarning(row.id) },
+                        onSelectCandidateTest = { lineId, pickedTest ->
+                            viewModel.updateScannedTestMatch(row.id, lineId, pickedTest)
+                        },
                         onPickTestForLine = { lineId -> testPickerTarget = row.id to lineId },
                         onTestPriceChange = { lineId, paise ->
                             viewModel.updateScannedTestPrice(row.id, lineId, paise)
@@ -975,5 +1051,69 @@ fun ScanRegisterScreen(
             },
             onDismiss = { bulkCommDoctor = null }
         )
+    }
+
+    val activeCropPhoto = croppingPhoto
+    if (activeCropPhoto != null) {
+        RegisterCropDialog(
+            photo = activeCropPhoto,
+            onSaveCrop = { newCrop ->
+                viewModel.updateScanPhotoCrop(activeCropPhoto.id, newCrop)
+                croppingPhoto = null
+            },
+            onDismiss = { croppingPhoto = null }
+        )
+    }
+
+    val firstTimeColType = scanState.activeColumnSetupType
+    if (firstTimeColType != null) {
+        val sampleForType = when (firstTimeColType) {
+            RegisterPageType.USG -> scanState.usgPages.firstOrNull()
+            RegisterPageType.PATHOLOGY -> scanState.pathologyPages.firstOrNull()
+        }
+        ColumnDividerSetupDialog(
+            pageType = firstTimeColType,
+            initialDividers = prefs.columnDividersFor(firstTimeColType),
+            samplePhoto = sampleForType,
+            isFirstTimeBeforeRead = true,
+            onConfirm = { divs ->
+                viewModel.confirmFirstTimeColumnDividers(firstTimeColType, divs)
+            },
+            onResetDefaults = {
+                viewModel.resetScanColumnDividers(firstTimeColType)
+            },
+            onDismiss = {
+                viewModel.dismissColumnSetupQueue()
+            }
+        )
+    } else {
+        val manualTarget = manualColumnSetupTarget
+        if (manualTarget != null) {
+            val (colType, clickedSample) = manualTarget
+            val sampleForType = clickedSample ?: when (colType) {
+                RegisterPageType.USG -> scanState.usgPages.firstOrNull()
+                RegisterPageType.PATHOLOGY -> scanState.pathologyPages.firstOrNull()
+            }
+            ColumnDividerSetupDialog(
+                pageType = colType,
+                initialDividers = prefs.columnDividersFor(colType),
+                samplePhoto = sampleForType,
+                isFirstTimeBeforeRead = false,
+                onConfirm = { divs ->
+                    manualColumnSetupTarget = null
+                    viewModel.saveManualColumnDividers(
+                        pageType = colType,
+                        dividers = divs,
+                        reReadPageId = clickedSample?.id
+                    )
+                },
+                onResetDefaults = {
+                    viewModel.resetScanColumnDividers(colType)
+                },
+                onDismiss = {
+                    manualColumnSetupTarget = null
+                }
+            )
+        }
     }
 }

@@ -376,6 +376,30 @@
     <string name="settings_fixed_rs_label">Fixed (₹ / test)</string>
     <string name="settings_percent_label">Percent (%)</string>
 
+    <!-- Offline Scan Mode & Column Setup -->
+    <string name="scan_mode_offline">Offline (no internet)</string>
+    <string name="scan_mode_online">Online (Gemini)</string>
+    <string name="scan_offline_note">Reads handwriting on device without internet or API key.</string>
+    <string name="scan_reading_offline_progress_fmt">Reading page %1$d of %2$d (offline)</string>
+    <string name="scan_crop_photo">Crop</string>
+    <string name="scan_crop_title">Crop Register Photo</string>
+    <string name="scan_crop_hint">Drag edges to frame only the patient table.</string>
+    <string name="scan_crop_reset">Reset crop</string>
+    <string name="scan_adjust_columns">Adjust columns</string>
+    <string name="scan_reset_columns">Reset columns</string>
+    <string name="scan_columns_setup_title_fmt">%1$s Column Lines</string>
+    <string name="scan_columns_setup_hint">Drag the 3 vertical lines between Name | Age | Doctor | Tests.</string>
+    <string name="scan_col_name">Name</string>
+    <string name="scan_col_age">Age</string>
+    <string name="scan_col_doctor">Doctor</string>
+    <string name="scan_col_tests">Tests</string>
+    <string name="scan_view_raw_text">View raw text</string>
+    <string name="scan_raw_ocr_title">Recognized Text (Offline OCR)</string>
+    <string name="scan_low_confidence">Low confidence</string>
+    <string name="scan_retake_or_columns_hint">Retake photo straight, in good light, closer, or adjust the column lines</string>
+    <string name="scan_choose_test">Choose test</string>
+    <string name="scan_save_and_read">Save &amp; Read</string>
+
     <!-- General -->
     <string name="ok">OK</string>
     <string name="confirm">Confirm</string>

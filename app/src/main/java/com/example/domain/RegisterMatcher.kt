@@ -25,6 +25,10 @@ sealed class DoctorMatchResult {
 
 sealed class TestMatchResult {
     data class Matched(val test: TestCatalogEntity) : TestMatchResult()
+    data class ChooseTest(
+        val candidates: List<TestCatalogEntity>,
+        val rawName: String
+    ) : TestMatchResult()
     data class NotMatched(val rawName: String) : TestMatchResult()
 }
 
@@ -161,7 +165,8 @@ object RegisterMatcher {
         rawTestName: String,
         pageType: RegisterPageType,
         catalogTests: List<TestCatalogEntity>,
-        testAliases: Map<String, String> = emptyMap()
+        testAliases: Map<String, String> = emptyMap(),
+        isOfflineMode: Boolean = false
     ): TestMatchResult {
         val trimmed = rawTestName.trim()
         val queryToken = normalizeToken(trimmed)
@@ -175,7 +180,7 @@ object RegisterMatcher {
         }
         if (eligibleTests.isEmpty() && testAliases.isEmpty()) return TestMatchResult.NotMatched(rawTestName)
 
-        // 0. Learned alias override from user corrections
+        // 0. Learned alias override from user corrections (always checked first)
         val learnedTestId = testAliases[queryToken]
             ?: if (pageType == RegisterPageType.USG) testAliases[normalizeUsgCore(trimmed)] else null
         if (learnedTestId != null) {
@@ -210,11 +215,11 @@ object RegisterMatcher {
             }?.let { return TestMatchResult.Matched(it) }
         }
 
-        // 3. Fuzzy similarity >= 0.75 (only when queryToken length >= 4 so 2-3 char tokens don't false-match unrelated codes)
-        if (queryToken.length >= 4) {
-            var bestTest: TestCatalogEntity? = null
-            var bestScore = 0.0
-            eligibleTests.forEach { test ->
+        // 3. Fuzzy similarity
+        data class ScoredTest(val test: TestCatalogEntity, val score: Double)
+
+        val scored = if (queryToken.length >= if (isOfflineMode) 2 else 4) {
+            eligibleTests.map { test ->
                 val candToken = normalizeToken(test.name)
                 val directScore = normalizedSimilarity(queryToken, candToken)
                 val usgCoreScore = if (pageType == RegisterPageType.USG) {
@@ -222,33 +227,65 @@ object RegisterMatcher {
                 } else {
                     0.0
                 }
-                val aliasSimScore = aliasMap.entries.maxOfOrNull { (synKey, canonical) ->
-                    val synSim = normalizedSimilarity(queryToken, synKey)
-                    if (synSim >= 0.80 && (candToken == canonical || (pageType == RegisterPageType.USG && normalizeUsgCore(test.name) == canonical))) {
-                        synSim
-                    } else {
-                        0.0
-                    }
-                } ?: 0.0
-                val score = max(directScore, max(usgCoreScore, aliasSimScore))
-                if (score > bestScore) {
-                    bestScore = score
-                    bestTest = test
+                val aliasSimScore = if (queryToken.length >= 3) {
+                    aliasMap.entries.maxOfOrNull { (synKey, canonical) ->
+                        val synSim = normalizedSimilarity(queryToken, synKey)
+                        val synThreshold = if (isOfflineMode) 0.65 else 0.80
+                        if (synSim >= synThreshold && (candToken == canonical || (pageType == RegisterPageType.USG && normalizeUsgCore(test.name) == canonical))) {
+                            synSim
+                        } else {
+                            0.0
+                        }
+                    } ?: 0.0
+                } else {
+                    0.0
                 }
-            }
-            val chosen = bestTest
-            if (chosen != null && bestScore >= 0.75) {
-                return TestMatchResult.Matched(chosen)
+                val score = max(directScore, max(usgCoreScore, aliasSimScore))
+                ScoredTest(test, score)
+            }.sortedByDescending { it.score }
+        } else {
+            emptyList()
+        }
+
+        if (scored.isEmpty()) return TestMatchResult.NotMatched(rawTestName)
+
+        if (!isOfflineMode) {
+            val best = scored.first()
+            return if (best.score >= 0.75) {
+                TestMatchResult.Matched(best.test)
+            } else {
+                TestMatchResult.NotMatched(rawTestName)
             }
         }
 
-        return TestMatchResult.NotMatched(rawTestName)
+        // Offline mode: auto-accept high confidence OR lowered threshold (>=0.60) ONLY when clearly ahead of 2nd candidate
+        val top = scored[0]
+        val secondScore = scored.getOrNull(1)?.score ?: 0.0
+        val clearLead = (scored.size == 1) || (top.score - secondScore >= 0.14)
+        if (top.score >= 0.78 && (scored.size == 1 || secondScore < 0.75 || top.score - secondScore >= 0.08)) {
+            return TestMatchResult.Matched(top.test)
+        }
+        if (queryToken.length >= 3 && top.score >= 0.60 && clearLead) {
+            return TestMatchResult.Matched(top.test)
+        }
+
+        val top3 = scored
+            .filter { it.score >= 0.45 }
+            .distinctBy { it.test.id }
+            .take(3)
+            .map { it.test }
+        return if (top3.isNotEmpty()) {
+            TestMatchResult.ChooseTest(candidates = top3, rawName = rawTestName)
+        } else {
+            TestMatchResult.NotMatched(rawTestName)
+        }
     }
 
     fun matchDoctor(
         rawDoctorName: String,
         doctors: List<DoctorEntity>,
-        doctorAliases: Map<String, String> = emptyMap()
+        doctorAliases: Map<String, String> = emptyMap(),
+        isOfflineMode: Boolean = false
     ): DoctorMatchResult {
         val rawNorm = normalizeToken(rawDoctorName)
         val stripped = stripDoctorPrefix(rawDoctorName)
@@ -260,7 +297,7 @@ object RegisterMatcher {
             return DoctorMatchResult.Self
         }
 
-        // 0. Learned alias override from user corrections
+        // 0. Learned alias override from user corrections (always checked first)
         val learnedDocId = doctorAliases[rawNorm] ?: doctorAliases[normQuery]
         if (learnedDocId != null) {
             if (learnedDocId == "__SELF__") {
@@ -281,6 +318,7 @@ object RegisterMatcher {
             val combinedScore: Double
         )
 
+        val candidateFloor = if (isOfflineMode) 0.45 else 0.78
         val scored = doctors.mapNotNull { doc ->
             val docNameClean = stripDoctorPrefix(doc.name)
             val normDocName = normalizeToken(docNameClean)
@@ -300,7 +338,7 @@ object RegisterMatcher {
             val bestBaseScore = max(nameSim, fullWithClinicSim)
             val finalNameScore = if (prefixContainsClinic) max(bestBaseScore, 0.92) else bestBaseScore
 
-            if (finalNameScore >= 0.78) {
+            if (finalNameScore >= candidateFloor) {
                 val clinicInQuery = normClinic.length >= 3 && normQuery.contains(normClinic)
                 ScoredDoc(
                     doctor = doc,
@@ -317,25 +355,60 @@ object RegisterMatcher {
             return DoctorMatchResult.NotMatched(rawDoctorName)
         }
 
-        // If query explicitly includes clinic of a single matched doctor cleanly, return that doctor
-        val clinicMatched = scored.filter { it.clinicBonus }
+        if (!isOfflineMode) {
+            // Online mode: preserve existing exact rules
+            val clinicMatched = scored.filter { it.clinicBonus }
+            if (clinicMatched.size == 1) {
+                return DoctorMatchResult.Matched(clinicMatched.first().doctor)
+            }
+
+            val topScore = scored.first().nameScore
+            val nearTop = scored
+                .filter { (topScore - it.nameScore) <= 0.05 && it.nameScore >= 0.78 }
+                .map { it.doctor }
+
+            return if (nearTop.size == 1) {
+                DoctorMatchResult.Matched(nearTop.first())
+            } else {
+                DoctorMatchResult.ChooseDoctor(
+                    candidates = nearTop.distinctBy { it.id },
+                    rawName = rawDoctorName
+                )
+            }
+        }
+
+        // Offline mode: auto-accept clinic disambiguated if nameScore >= 0.60, OR top >= 0.78 without near tie,
+        // OR lowered threshold >= 0.60 ONLY when top candidate is clearly ahead of 2nd candidate
+        val strongScored = scored.filter { it.nameScore >= 0.60 }
+        val clinicMatched = strongScored.filter { it.clinicBonus }
         if (clinicMatched.size == 1) {
             return DoctorMatchResult.Matched(clinicMatched.first().doctor)
         }
 
-        val topScore = scored.first().nameScore
-        val nearTop = scored
-            .filter { (topScore - it.nameScore) <= 0.05 && it.nameScore >= 0.78 }
+        val top = scored[0]
+        val secondNameScore = scored.getOrNull(1)?.nameScore ?: 0.0
+        val nearTopAtHighThreshold = scored
+            .filter { (top.nameScore - it.nameScore) <= 0.05 && it.nameScore >= 0.78 }
             .map { it.doctor }
+            .distinctBy { it.id }
 
-        return if (nearTop.size == 1) {
-            DoctorMatchResult.Matched(nearTop.first())
-        } else {
-            DoctorMatchResult.ChooseDoctor(
-                candidates = nearTop.distinctBy { it.id },
-                rawName = rawDoctorName
-            )
+        if (top.nameScore >= 0.78 && nearTopAtHighThreshold.size == 1) {
+            return DoctorMatchResult.Matched(nearTopAtHighThreshold.first())
         }
+
+        val clearLead = (scored.size == 1) || (top.nameScore - secondNameScore >= 0.14)
+        if (normQuery.length >= 3 && top.nameScore >= 0.60 && clearLead) {
+            return DoctorMatchResult.Matched(top.doctor)
+        }
+
+        val top3 = scored
+            .map { it.doctor }
+            .distinctBy { it.id }
+            .take(3)
+        return DoctorMatchResult.ChooseDoctor(
+            candidates = top3,
+            rawName = rawDoctorName
+        )
     }
 
     private fun isExplicitSelf(normToken: String): Boolean {

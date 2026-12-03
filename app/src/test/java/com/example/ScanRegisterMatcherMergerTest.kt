@@ -7,6 +7,7 @@ import com.example.data.local.entity.EntryCommissionEntity
 import com.example.data.local.entity.EntryTestEntity
 import com.example.data.local.entity.PatientEntryEntity
 import com.example.data.local.entity.PatientEntryWithDetails
+import com.example.data.local.entity.TestCatalogEntity
 import com.example.data.model.CommissionRateType
 import com.example.data.model.CommissionRuleSource
 import com.example.data.model.Gender
@@ -1039,5 +1040,124 @@ class ScanRegisterMatcherMergerTest {
 
         val flaggedOtherDate = ScanDraftCodec.flagPossibleDuplicates(rows, existing, "2026-12-02")
         assertTrue(flaggedOtherDate.none { it.isPossibleDuplicate })
+    }
+
+    @Test
+    fun `offline RegisterMatcher applies learned aliases auto-accepts clear lead and offers top 3 candidates on ambiguity`() {
+        val tAlpha = TestCatalogEntity(
+            id = "t1",
+            name = "CALCIUM",
+            category = "Pathology",
+            defaultPricePaise = 300_00L,
+            department = TestDepartment.PATHOLOGY
+        )
+        val tBeta1 = TestCatalogEntity(
+            id = "t2",
+            name = "PROLACTIN",
+            category = "Pathology",
+            defaultPricePaise = 500_00L,
+            department = TestDepartment.PATHOLOGY
+        )
+        val tBeta2 = TestCatalogEntity(
+            id = "t3",
+            name = "PROLACTINE",
+            category = "Pathology",
+            defaultPricePaise = 550_00L,
+            department = TestDepartment.PATHOLOGY
+        )
+        val tBeta3 = TestCatalogEntity(
+            id = "t4",
+            name = "PROLACTIN A",
+            category = "Pathology",
+            defaultPricePaise = 600_00L,
+            department = TestDepartment.PATHOLOGY
+        )
+        val tBeta4 = TestCatalogEntity(
+            id = "t5",
+            name = "PROLACTIN B",
+            category = "Pathology",
+            defaultPricePaise = 600_00L,
+            department = TestDepartment.PATHOLOGY
+        )
+        val customCatalog = listOf(tAlpha, tBeta1, tBeta2, tBeta3, tBeta4)
+
+        // 1. Learned alias checked first in offline mode
+        val aliased = RegisterMatcher.matchTest(
+            rawTestName = "CA_OCR",
+            pageType = RegisterPageType.PATHOLOGY,
+            catalogTests = customCatalog,
+            testAliases = mapOf(RegisterMatcher.normalizeToken("CA_OCR") to "t1"),
+            isOfflineMode = true
+        )
+        assertTrue(aliased is TestMatchResult.Matched)
+        assertEquals("t1", (aliased as TestMatchResult.Matched).test.id)
+
+        // 2. Lowered threshold (>= 0.60) auto-accepts ONLY when clearly ahead of 2nd candidate
+        // "CALCIUM" vs "CALCIX" -> distance 2 -> 5/7 = 0.714 (far ahead of PROLACTIN ~0.11)
+        val clearLeadMatch = RegisterMatcher.matchTest(
+            rawTestName = "CALCIX",
+            pageType = RegisterPageType.PATHOLOGY,
+            catalogTests = customCatalog,
+            isOfflineMode = true
+        )
+        assertTrue(clearLeadMatch is TestMatchResult.Matched)
+        assertEquals("t1", (clearLeadMatch as TestMatchResult.Matched).test.id)
+
+        // Same typo in online mode (< 0.75) -> NotMatched
+        assertTrue(
+            RegisterMatcher.matchTest("CALCIX", RegisterPageType.PATHOLOGY, customCatalog, isOfflineMode = false)
+                is TestMatchResult.NotMatched
+        )
+
+        // 3. Ambiguous / close candidates -> ChooseTest capped at top 3 candidates
+        val ambiguousTest = RegisterMatcher.matchTest(
+            rawTestName = "PROLACTX",
+            pageType = RegisterPageType.PATHOLOGY,
+            catalogTests = customCatalog,
+            isOfflineMode = true
+        )
+        assertTrue(ambiguousTest is TestMatchResult.ChooseTest)
+        val testCandidates = (ambiguousTest as TestMatchResult.ChooseTest).candidates
+        assertTrue(testCandidates.size in 2..3)
+
+        // ChooseTest line flags MergedPatientEntry.hasProblem = true
+        val entryWithChooseTest = MergedPatientEntry(
+            id = "e-choose",
+            patientName = "Raju",
+            age = "30",
+            rawDoctorName = "Self",
+            doctorMatch = DoctorMatchResult.Self,
+            tests = listOf(
+                MatchedTestLine(
+                    pageType = RegisterPageType.PATHOLOGY,
+                    rawTestName = "PROLACTX",
+                    matchResult = ambiguousTest,
+                    matchedTest = null
+                )
+            )
+        )
+        assertTrue(entryWithChooseTest.hasProblem)
+
+        // 4. Gibberish / blank -> NotMatched
+        assertTrue(RegisterMatcher.matchTest("ZZZZZZZ", RegisterPageType.PATHOLOGY, customCatalog, isOfflineMode = true) is TestMatchResult.NotMatched)
+        assertTrue(RegisterMatcher.matchTest("", RegisterPageType.PATHOLOGY, customCatalog, isOfflineMode = true) is TestMatchResult.NotMatched)
+
+        // 5. Offline doctor matching: clear lead (>= 0.60, < 0.78) auto-accepts, ambiguous offers up to 3 candidates
+        val d1 = DoctorEntity(id = "d1", name = "Dr. Arvind Kumar", clinic = "Bawna")
+        val d2 = DoctorEntity(id = "d2", name = "Dr. Mahendra", clinic = "Batrauli")
+        val d3 = DoctorEntity(id = "d3", name = "Dr. Mahendri", clinic = "City")
+        val d4 = DoctorEntity(id = "d4", name = "Dr. Mahendro", clinic = "North")
+        val d5 = DoctorEntity(id = "d5", name = "Dr. Mahendru", clinic = "South")
+        val customDocs = listOf(d1, d2, d3, d4, d5)
+
+        // Clear lead (>= 0.60, < 0.78, and >= secondBest + 0.14): "Arvnd Kmr" vs "Arvind Kumar" (8/11 = 0.727)
+        val clearDoc = RegisterMatcher.matchDoctor("Dr. Arvnd Kmr", customDocs, isOfflineMode = true)
+        assertTrue(clearDoc is DoctorMatchResult.Matched)
+        assertEquals("d1", (clearDoc as DoctorMatchResult.Matched).doctor.id)
+
+        // Ambiguous close cluster ("Mahend" -> all 4 score 0.75) -> ChooseDoctor capped at 3
+        val ambiguousDoc = RegisterMatcher.matchDoctor("Dr. Mahend", customDocs, isOfflineMode = true)
+        assertTrue(ambiguousDoc is DoctorMatchResult.ChooseDoctor)
+        assertEquals(3, (ambiguousDoc as DoctorMatchResult.ChooseDoctor).candidates.size)
     }
 }

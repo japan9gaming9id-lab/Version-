@@ -57,10 +57,13 @@ import com.example.domain.TestMatchResult
 import com.example.pdf.AllDoctorsPdfGenerator
 import com.example.pdf.DoctorStatementPdfGenerator
 import com.example.pdf.ReportPdfGenerator
+import com.example.scan.ColumnDividers
 import com.example.scan.GeminiAvailableModelsState
 import com.example.scan.GeminiConnectionTestState
 import com.example.scan.GeminiRegisterScanner
 import com.example.scan.GeminiRetryPolicy
+import com.example.scan.NormalizedCropRect
+import com.example.scan.OfflineRegisterScanner
 import com.example.scan.PageReadStatus
 import com.example.scan.RegisterPagePhoto
 import com.example.scan.ScanDraftCodec
@@ -327,7 +330,10 @@ class LabViewModel(
             val savedDraft = ScanDraftCodec.decodeDraft(initialPrefs.scanDraftJson)
             _scanState.update { state ->
                 val withPay = if (state.payCheckboxTouched) state else state.copy(payCommissionNow = roomSettings.autoPayOnEntrySave)
-                withPay.copy(savedDraftRowCount = savedDraft?.rows?.size ?: 0)
+                withPay.copy(
+                    isOfflineMode = initialPrefs.scanOfflineMode,
+                    savedDraftRowCount = savedDraft?.rows?.size ?: 0
+                )
             }
             repository.seedStandardTestsOnFreshInstallIfEmpty(initialPrefs.standardCatalogSeeded) {
                 settingsStore.markStandardCatalogSeeded()
@@ -1651,18 +1657,143 @@ class LabViewModel(
         startReadScanPages(retryOnlyPageId = pageId)
     }
 
+    fun setScanOfflineMode(offline: Boolean) {
+        if (_scanState.value.isReading) return
+        _scanState.update {
+            it.copy(
+                isOfflineMode = offline,
+                pendingColumnSetupQueue = emptyList(),
+                pendingColumnSetupRetryPageId = null,
+                saveError = null
+            )
+        }
+        viewModelScope.launch {
+            settingsStore.setScanOfflineMode(offline)
+        }
+    }
+
+    fun updateScanPhotoCrop(pageId: String, cropRect: NormalizedCropRect?) {
+        val cleanCrop = cropRect?.sanitized()?.takeUnless { it.isFullImage }
+        _scanState.update { state ->
+            val updater: (RegisterPagePhoto) -> RegisterPagePhoto = { p ->
+                if (p.id == pageId) {
+                    p.copy(
+                        cropRect = cleanCrop,
+                        status = PageReadStatus.PENDING,
+                        errorMessage = null,
+                        errorDetail = null,
+                        extractedRows = emptyList(),
+                        readRowCount = 0,
+                        rawReplyInfo = null,
+                        isOfflineRead = false,
+                        isLowConfidence = false,
+                        emptyNameCount = 0
+                    )
+                } else {
+                    p
+                }
+            }
+            state.copy(
+                usgPages = state.usgPages.map(updater),
+                pathologyPages = state.pathologyPages.map(updater)
+            )
+        }
+    }
+
+    fun confirmFirstTimeColumnDividers(pageType: RegisterPageType, dividers: ColumnDividers) {
+        viewModelScope.launch {
+            settingsStore.saveScanColumnDividers(pageType, dividers)
+            var shouldProceedRead = false
+            var retryPageId: String? = null
+            _scanState.update { state ->
+                val remaining = state.pendingColumnSetupQueue.drop(1)
+                if (remaining.isEmpty()) {
+                    shouldProceedRead = true
+                    retryPageId = state.pendingColumnSetupRetryPageId
+                }
+                state.copy(
+                    pendingColumnSetupQueue = remaining,
+                    pendingColumnSetupRetryPageId = if (remaining.isEmpty()) null else state.pendingColumnSetupRetryPageId
+                )
+            }
+            if (shouldProceedRead) {
+                startReadScanPages(retryOnlyPageId = retryPageId, skipColumnCheck = true)
+            }
+        }
+    }
+
+    fun dismissColumnSetupQueue() {
+        _scanState.update {
+            it.copy(
+                pendingColumnSetupQueue = emptyList(),
+                pendingColumnSetupRetryPageId = null
+            )
+        }
+    }
+
+    fun saveManualColumnDividers(
+        pageType: RegisterPageType,
+        dividers: ColumnDividers,
+        reReadPageId: String? = null
+    ) {
+        viewModelScope.launch {
+            settingsStore.saveScanColumnDividers(pageType, dividers)
+            val pagesOfType = when (pageType) {
+                RegisterPageType.USG -> _scanState.value.usgPages
+                RegisterPageType.PATHOLOGY -> _scanState.value.pathologyPages
+            }
+            val hadCompletedOfType = pagesOfType.any { it.status == PageReadStatus.DONE || it.status == PageReadStatus.ERROR }
+            _scanState.update { state ->
+                val resetIfType: (RegisterPagePhoto) -> RegisterPagePhoto = { p ->
+                    if (p.pageType == pageType && p.status != PageReadStatus.PENDING) {
+                        p.copy(
+                            status = PageReadStatus.PENDING,
+                            errorMessage = null,
+                            errorDetail = null,
+                            extractedRows = emptyList(),
+                            readRowCount = 0,
+                            rawReplyInfo = null,
+                            isOfflineRead = false,
+                            isLowConfidence = false,
+                            emptyNameCount = 0
+                        )
+                    } else {
+                        p
+                    }
+                }
+                state.copy(
+                    usgPages = if (pageType == RegisterPageType.USG) state.usgPages.map(resetIfType) else state.usgPages,
+                    pathologyPages = if (pageType == RegisterPageType.PATHOLOGY) state.pathologyPages.map(resetIfType) else state.pathologyPages
+                )
+            }
+            if (!_scanState.value.isReading && (reReadPageId != null || hadCompletedOfType)) {
+                startReadScanPages(retryOnlyPageId = reReadPageId, skipColumnCheck = true)
+            }
+        }
+    }
+
+    fun resetScanColumnDividers(pageType: RegisterPageType) {
+        viewModelScope.launch {
+            settingsStore.resetScanColumnDividers(pageType)
+        }
+    }
+
     fun rotateScanPhoto90(pageId: String) {
         _scanState.update { state ->
             val updater: (RegisterPagePhoto) -> RegisterPagePhoto = { p ->
                 if (p.id == pageId) {
                     p.copy(
                         rotationDegrees = (p.rotationDegrees + 90) % 360,
+                        cropRect = null,
                         status = PageReadStatus.PENDING,
                         errorMessage = null,
                         errorDetail = null,
                         extractedRows = emptyList(),
                         readRowCount = 0,
-                        rawReplyInfo = null
+                        rawReplyInfo = null,
+                        isOfflineRead = false,
+                        isLowConfidence = false,
+                        emptyNameCount = 0
                     )
                 } else {
                     p
@@ -1689,13 +1820,14 @@ class LabViewModel(
         persistScanUrisToSavedState()
     }
 
-    fun startReadScanPages(retryOnlyPageId: String? = null) {
+    fun startReadScanPages(retryOnlyPageId: String? = null, skipColumnCheck: Boolean = false) {
         if (_scanState.value.isReading) return
         val prefs = preferences.value
+        val offlineMode = _scanState.value.isOfflineMode
         val apiKey = prefs.geminiApiKey.trim()
         val model = prefs.geminiModel.trim().ifBlank { AppPreferences.DEFAULT_GEMINI_MODEL }
         val fallbackModel = prefs.geminiFallbackModel.trim()
-        if (apiKey.isBlank()) {
+        if (!offlineMode && apiKey.isBlank()) {
             emitMessage("Add API key in Settings")
             return
         }
@@ -1712,6 +1844,23 @@ class LabViewModel(
         if (targetIds.isEmpty()) return
 
         val pagesToRead = currentAll.filter { it.id in targetIds }
+
+        if (offlineMode && !skipColumnCheck) {
+            val unconfiguredTypes = pagesToRead
+                .map { it.pageType }
+                .distinct()
+                .filter { !prefs.isColumnsConfiguredFor(it) }
+            if (unconfiguredTypes.isNotEmpty()) {
+                _scanState.update {
+                    it.copy(
+                        pendingColumnSetupQueue = unconfiguredTypes,
+                        pendingColumnSetupRetryPageId = retryOnlyPageId
+                    )
+                }
+                return
+            }
+        }
+
         scanPagesJob?.cancel()
         scanPagesJob = viewModelScope.launch {
             _scanState.update { state ->
@@ -1723,7 +1872,10 @@ class LabViewModel(
                             errorDetail = null,
                             extractedRows = emptyList(),
                             readRowCount = 0,
-                            rawReplyInfo = null
+                            rawReplyInfo = null,
+                            isOfflineRead = false,
+                            isLowConfidence = false,
+                            emptyNameCount = 0
                         )
                     } else {
                         p
@@ -1735,6 +1887,7 @@ class LabViewModel(
                     isReading = true,
                     readingCurrent = 0,
                     readingTotal = pagesToRead.size,
+                    readingIsOffline = offlineMode,
                     readingAttemptStatus = null,
                     savedCount = null,
                     saveError = null
@@ -1742,8 +1895,9 @@ class LabViewModel(
             }
 
             try {
+                val latestPrefs = preferences.value
                 pagesToRead.forEachIndexed { idx, page ->
-                    if (idx > 0) {
+                    if (idx > 0 && !offlineMode) {
                         _scanState.update { it.copy(readingAttemptStatus = null) }
                         delay(GeminiRetryPolicy.PAGE_GAP_MS)
                     }
@@ -1765,11 +1919,24 @@ class LabViewModel(
                             pathologyPages = state.pathologyPages.map(markReading),
                             readingCurrent = idx + 1,
                             readingTotal = pagesToRead.size,
+                            readingIsOffline = offlineMode,
                             readingAttemptStatus = null
                         )
                     }
 
-                    val result = GeminiRegisterScanner.scanPageImage(
+                    val offlineOutcome = if (offlineMode) {
+                        OfflineRegisterScanner.scanPageImage(
+                            context = app,
+                            uri = Uri.parse(page.uriString),
+                            extraRotationDegrees = page.rotationDegrees,
+                            cropRect = page.cropRect,
+                            dividers = latestPrefs.columnDividersFor(page.pageType)
+                        )
+                    } else {
+                        null
+                    }
+
+                    val result = offlineOutcome?.pageResult ?: GeminiRegisterScanner.scanPageImage(
                         context = app,
                         uri = Uri.parse(page.uriString),
                         extraRotationDegrees = page.rotationDegrees,
@@ -1792,7 +1959,10 @@ class LabViewModel(
                                         errorDetail = null,
                                         extractedRows = result.rows,
                                         readRowCount = result.readRowCount,
-                                        rawReplyInfo = result.rawReplyInfo
+                                        rawReplyInfo = result.rawReplyInfo,
+                                        isOfflineRead = offlineMode,
+                                        isLowConfidence = offlineOutcome?.isLowConfidence == true,
+                                        emptyNameCount = offlineOutcome?.emptyNameCount ?: 0
                                     )
                                 } else {
                                     p.copy(
@@ -1803,7 +1973,10 @@ class LabViewModel(
                                         errorDetail = result.errorDetail,
                                         extractedRows = emptyList(),
                                         readRowCount = 0,
-                                        rawReplyInfo = result.rawReplyInfo ?: result.errorDetail?.rawReplyInfo
+                                        rawReplyInfo = result.rawReplyInfo ?: result.errorDetail?.rawReplyInfo,
+                                        isOfflineRead = offlineMode,
+                                        isLowConfidence = false,
+                                        emptyNameCount = 0
                                     )
                                 }
                             } else {
@@ -1913,12 +2086,27 @@ class LabViewModel(
         val docAliases = prefsSnapshot.scanDoctorAliases
         val testAliases = prefsSnapshot.scanTestAliases
 
+        val useOfflineMatching = state.allPages.any { it.status == PageReadStatus.DONE && it.isOfflineRead } ||
+            state.isOfflineMode
+
         fun convertPage(pages: List<RegisterPagePhoto>, pageType: RegisterPageType): List<SourcePatientRow> {
             return pages.filter { it.status == PageReadStatus.DONE }.flatMapIndexed { pageIdx, page ->
+                val pageOffline = page.isOfflineRead || useOfflineMatching
                 page.extractedRows.map { rawRow ->
-                    val docMatch = RegisterMatcher.matchDoctor(rawRow.doctorName, activeDocs, docAliases)
+                    val docMatch = RegisterMatcher.matchDoctor(
+                        rawDoctorName = rawRow.doctorName,
+                        doctors = activeDocs,
+                        doctorAliases = docAliases,
+                        isOfflineMode = pageOffline
+                    )
                     val matchedTests = rawRow.tests.map { rawTest ->
-                        val testMatch = RegisterMatcher.matchTest(rawTest, pageType, activeCatalog, testAliases)
+                        val testMatch = RegisterMatcher.matchTest(
+                            rawTestName = rawTest,
+                            pageType = pageType,
+                            catalogTests = activeCatalog,
+                            testAliases = testAliases,
+                            isOfflineMode = pageOffline
+                        )
                         MatchedTestLine(
                             pageType = pageType,
                             rawTestName = rawTest,
@@ -2393,6 +2581,7 @@ class LabViewModel(
                     ScanRegisterUiState(
                         entryDate = it.entryDate,
                         isDateValid = it.isDateValid,
+                        isOfflineMode = it.isOfflineMode,
                         savedCount = results.size,
                         payCommissionNow = commSettingsSnapshot.autoPayOnEntrySave,
                         savedDraftRowCount = 0
@@ -2426,7 +2615,12 @@ class LabViewModel(
         scanPagesJob?.cancel()
         _scanState.value.allPages.forEach { deleteTempScanUriIfOwned(it.uriString) }
         val autoPayDefault = commissionSettings.value.autoPayOnEntrySave
-        _scanState.value = ScanRegisterUiState(payCommissionNow = autoPayDefault, savedDraftRowCount = 0)
+        val keepOffline = _scanState.value.isOfflineMode
+        _scanState.value = ScanRegisterUiState(
+            isOfflineMode = keepOffline,
+            payCommissionNow = autoPayDefault,
+            savedDraftRowCount = 0
+        )
         persistScanUrisToSavedState()
         viewModelScope.launch { settingsStore.clearScanDraft() }
     }
