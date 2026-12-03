@@ -20,7 +20,9 @@ data class RegisterPagePhoto(
     val status: PageReadStatus = PageReadStatus.PENDING,
     val errorMessage: String? = null,
     val errorDetail: GeminiScanErrorDetail? = null,
-    val extractedRows: List<GeminiRegisterRow> = emptyList()
+    val extractedRows: List<GeminiRegisterRow> = emptyList(),
+    val readRowCount: Int = 0,
+    val rawReplyInfo: GeminiRawReplyInfo? = null
 )
 
 data class GeminiModelOption(
@@ -62,6 +64,8 @@ data class ScanRegisterUiState(
 ) {
     val allPages: List<RegisterPagePhoto> get() = usgPages + pathologyPages
     val failedPages: List<RegisterPagePhoto> get() = allPages.filter { it.status == PageReadStatus.ERROR }
+    val readDonePageCount: Int get() = allPages.count { it.status == PageReadStatus.DONE }
+    val totalReadRows: Int get() = allPages.filter { it.status == PageReadStatus.DONE }.sumOf { it.extractedRows.size }
     val hasPages: Boolean get() = usgPages.isNotEmpty() || pathologyPages.isNotEmpty()
     val problemRowCount: Int get() = reviewEntries.count { it.hasProblem }
     val hasUnsavedReviewData: Boolean get() = reviewEntries.isNotEmpty() && savedCount == null

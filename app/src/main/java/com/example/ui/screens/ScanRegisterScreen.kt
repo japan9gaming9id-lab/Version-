@@ -66,6 +66,7 @@ import com.example.domain.DoctorMatchResult
 import com.example.domain.MergedPatientEntry
 import com.example.domain.MoneyUtils
 import com.example.domain.RegisterPageType
+import com.example.scan.GeminiRawReplyInfo
 import com.example.scan.ScanAttemptStatus
 import com.example.ui.LabViewModel
 import com.example.ui.components.DateInputField
@@ -108,6 +109,7 @@ fun ScanRegisterScreen(
     var mergeSourceEntryId by remember { mutableStateOf<String?>(null) }
     var showSaveConfirmDialog by remember { mutableStateOf(false) }
     var showDiscardDialog by remember { mutableStateOf(false) }
+    var viewingRawReply by remember { mutableStateOf<GeminiRawReplyInfo?>(null) }
 
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
@@ -400,6 +402,8 @@ fun ScanRegisterScreen(
                     onGalleryClick = { launchGallery(RegisterPageType.USG) },
                     onRotate90 = { viewModel.rotateScanPhoto90(it) },
                     onToggleSplitPage = { viewModel.toggleScanPhotoSplitPage(it) },
+                    onEnableSplitAndRetry = { viewModel.enableSplitPageAndRetry(it) },
+                    onViewRawReply = { viewingRawReply = it },
                     onRemovePage = { viewModel.removeScanPhoto(it) },
                     onRetryPage = { viewModel.startReadScanPages(retryOnlyPageId = it) },
                     onLoadAvailableModels = { viewModel.loadAvailableGeminiModels() },
@@ -419,6 +423,8 @@ fun ScanRegisterScreen(
                     onGalleryClick = { launchGallery(RegisterPageType.PATHOLOGY) },
                     onRotate90 = { viewModel.rotateScanPhoto90(it) },
                     onToggleSplitPage = { viewModel.toggleScanPhotoSplitPage(it) },
+                    onEnableSplitAndRetry = { viewModel.enableSplitPageAndRetry(it) },
+                    onViewRawReply = { viewingRawReply = it },
                     onRemovePage = { viewModel.removeScanPhoto(it) },
                     onRetryPage = { viewModel.startReadScanPages(retryOnlyPageId = it) },
                     onLoadAvailableModels = { viewModel.loadAvailableGeminiModels() },
@@ -433,6 +439,8 @@ fun ScanRegisterScreen(
                     val statusSubtitle = when (val status = scanState.readingAttemptStatus) {
                         is ScanAttemptStatus.Retrying ->
                             "${str(R.string.scan_retrying_busy_fmt, status.attempt, status.maxAttempts)} (${status.model})"
+                        is ScanAttemptStatus.RetryingMaxTokens ->
+                            str(R.string.scan_retrying_max_tokens_fmt, status.maxOutputTokens)
                         is ScanAttemptStatus.TryingFallback ->
                             str(R.string.scan_trying_fallback_fmt, status.fallbackModel)
                         is ScanAttemptStatus.SplitPart ->
@@ -595,6 +603,21 @@ fun ScanRegisterScreen(
                                                 Spacer(modifier = Modifier.width(4.dp))
                                                 Text(str(R.string.scan_copy_details))
                                             }
+                                            val failedRaw = detail.rawReplyInfo
+                                            if (failedRaw != null) {
+                                                OutlinedButton(
+                                                    onClick = { viewingRawReply = failedRaw }
+                                                ) {
+                                                    Text(str(R.string.scan_view_raw_reply))
+                                                }
+                                            }
+                                            if (detail.isTruncatedError && !failed.splitPage) {
+                                                OutlinedButton(
+                                                    onClick = { viewModel.enableSplitPageAndRetry(failed.id) }
+                                                ) {
+                                                    Text(str(R.string.scan_split_page))
+                                                }
+                                            }
                                             if (detail.isModelNotFoundError) {
                                                 OutlinedButton(
                                                     onClick = { viewModel.loadAvailableGeminiModels() }
@@ -614,14 +637,23 @@ fun ScanRegisterScreen(
             // Empty State OR Review Section
             if (scanState.reviewEntries.isEmpty() && !scanState.isReading) {
                 item {
+                    val emptySubtitle = if (scanState.hasReadAtLeastOnce) {
+                        val firstErr = scanState.failedPages.firstOrNull()
+                        val firstErrSummary = firstErr?.errorDetail?.summary ?: firstErr?.errorMessage
+                        if (scanState.failedPages.isNotEmpty() && scanState.readDonePageCount == 0 && !firstErrSummary.isNullOrBlank()) {
+                            str(R.string.scan_read_failed_banner_fmt, scanState.failedPages.size, firstErrSummary)
+                        } else if (scanState.readDonePageCount > 0) {
+                            str(R.string.scan_zero_rows_banner, scanState.readDonePageCount)
+                        } else {
+                            str(R.string.no_entries_found)
+                        }
+                    } else {
+                        str(R.string.scan_empty_review)
+                    }
                     EmptyStateCard(
                         icon = Icons.Outlined.DocumentScanner,
                         title = str(R.string.scan_review_title),
-                        subtitle = if (scanState.hasReadAtLeastOnce) {
-                            str(R.string.no_entries_found)
-                        } else {
-                            str(R.string.scan_empty_review)
-                        }
+                        subtitle = emptySubtitle
                     )
                 }
             } else if (scanState.reviewEntries.isNotEmpty()) {
@@ -639,6 +671,17 @@ fun ScanRegisterScreen(
                                 text = "${str(R.string.scan_review_title)} (${scanState.reviewEntries.size})",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = str(
+                                    R.string.scan_rows_count_fmt,
+                                    scanState.totalReadRows,
+                                    scanState.reviewEntries.size
+                                ),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = JetBrainsMono,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.testTag("scan_rows_count_text")
                             )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -839,6 +882,15 @@ fun ScanRegisterScreen(
                     Text(str(R.string.keep_editing))
                 }
             }
+        )
+    }
+
+    val activeRawReply = viewingRawReply
+    if (activeRawReply != null) {
+        RawGeminiReplyDialog(
+            rawReplyInfo = activeRawReply,
+            onCopiedDetails = { viewModel.emitMessage(copiedToastText) },
+            onDismiss = { viewingRawReply = null }
         )
     }
 

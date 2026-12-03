@@ -597,18 +597,256 @@ class ScanRegisterMatcherMergerTest {
 
         val topRows = listOf(
             GeminiRegisterRow("Ram Kumar", "35", "Dr A", listOf("CBC")),
-            GeminiRegisterRow("Sita Devi", "28", "Dr B", listOf("W/A"))
+            GeminiRegisterRow("Sita Devi", "28", "Dr B", listOf("W/A")),
+            GeminiRegisterRow("Anil Verma", "40", "Dr X", listOf("USG - KUB"))
         )
         val bottomRows = listOf(
-            GeminiRegisterRow("Sita Devi", "28", "", listOf("W/A", "KUB")),
+            GeminiRegisterRow("Sita Devi", "28", "Dr. B", listOf("W/A", "KUB")),
+            // Same name & age as Anil Verma, but DIFFERENT doctor -> must NOT merge!
+            GeminiRegisterRow("Anil Verma", "40", "Dr Y", listOf("CBC")),
             GeminiRegisterRow("Mohan Lal", "42", "Dr C", listOf("LFT"))
         )
         val merged = RegisterImageUtils.mergeSplitHalfRows(topRows, bottomRows)
-        assertEquals(3, merged.size)
+        assertEquals(5, merged.size)
         assertEquals("Sita Devi", merged[1].patientName)
         assertEquals("Dr B", merged[1].doctorName)
         assertEquals(listOf("W/A", "KUB"), merged[1].tests)
-        assertEquals("Mohan Lal", merged[2].patientName)
+        assertEquals("Anil Verma", merged[2].patientName)
+        assertEquals("Dr X", merged[2].doctorName)
+        assertEquals("Anil Verma", merged[3].patientName)
+        assertEquals("Dr Y", merged[3].doctorName)
+        assertEquals("Mohan Lal", merged[4].patientName)
+    }
+
+    @Test
+    fun `empty rows response returns 0 rows with rawReplyInfo and token counts`() {
+        val body = """
+            {
+              "candidates": [{
+                "content": {"parts": [{"text": "{\"rows\":[]}"}]},
+                "finishReason": "STOP"
+              }],
+              "usageMetadata": {
+                "promptTokenCount": 512,
+                "candidatesTokenCount": 8,
+                "thoughtsTokenCount": 0,
+                "totalTokenCount": 520
+              }
+            }
+        """.trimIndent()
+
+        val result = GeminiRetryPolicy.parseGenerateContentResponse(body, modelUsed = "gemini-2.5-flash")
+        assertTrue(result.isSuccess)
+        assertEquals(0, result.rows.size)
+        assertEquals(0, result.readRowCount)
+        val raw = result.rawReplyInfo!!
+        assertEquals("STOP", raw.finishReason)
+        assertEquals("{\"rows\":[]}", raw.rawText)
+        assertEquals(512, raw.promptTokenCount)
+        assertEquals(8, raw.candidatesTokenCount)
+        assertEquals(520, raw.totalTokenCount)
+        assertFalse(raw.wasTruncated)
+    }
+
+    @Test
+    fun `truncated JSON keeps complete rows and flags wasTruncated`() {
+        val body = """
+            {
+              "candidates": [{
+                "content": {"parts": [{"text": "{\"rows\":[{\"patientName\":\"Raju\",\"age\":\"30\",\"doctorName\":\"Dr A\",\"tests\":[\"CBC\"]},{\"patientName\":\"Meena\",\"age\":\"25\",\"doctorName\":\"Dr B\",\"tests\":[\"LFT\"]},{\"patientName\":\"CutOff\",\"tests\":[\"CB"}]},
+                "finishReason": "MAX_TOKENS"
+              }],
+              "usageMetadata": {"promptTokenCount": 400, "candidatesTokenCount": 4096, "totalTokenCount": 4496}
+            }
+        """.trimIndent()
+
+        val result = GeminiRetryPolicy.parseGenerateContentResponse(body)
+        assertTrue(result.isSuccess)
+        assertEquals(2, result.rows.size)
+        assertEquals("Raju", result.rows[0].patientName)
+        assertEquals("Meena", result.rows[1].patientName)
+        assertTrue(result.rawReplyInfo?.wasTruncated == true)
+        assertEquals("MAX_TOKENS", result.rawReplyInfo?.finishReason)
+    }
+
+    @Test
+    fun `fenced JSON and bare array with key variants parse cleanly`() {
+        val fencedWrapped = """
+            Here are the rows extracted from the page:
+            ```json
+            [
+              {"name": "Sohan Lal", "age": 45, "doctor": "Dr. Sharma", "test": "CBC, W/A; LFT"},
+              {"patient_name": "Kiran", "patientAge": "32", "refDoctor": "Self", "testsPerformed": ["KFT"]}
+            ]
+            ```
+            Hope that helps!
+        """.trimIndent().replace("\"", "\\\"").replace("\n", "\\n")
+
+        val body = """
+            {
+              "candidates": [{
+                "content": {"parts": [{"text": "$fencedWrapped"}]},
+                "finishReason": "STOP"
+              }]
+            }
+        """.trimIndent()
+
+        val result = GeminiRetryPolicy.parseGenerateContentResponse(body)
+        assertTrue(result.isSuccess)
+        assertEquals(2, result.rows.size)
+        assertEquals("Sohan Lal", result.rows[0].patientName)
+        assertEquals("45", result.rows[0].age)
+        assertEquals("Dr. Sharma", result.rows[0].doctorName)
+        assertEquals(listOf("CBC", "W/A", "LFT"), result.rows[0].tests)
+
+        assertEquals("Kiran", result.rows[1].patientName)
+        assertEquals("32", result.rows[1].age)
+        assertEquals("Self", result.rows[1].doctorName)
+        assertEquals(listOf("KFT"), result.rows[1].tests)
+    }
+
+    @Test
+    fun `empty name and empty tests rows are preserved without hidden filtering and marked problem without false auto merge`() {
+        val body = """
+            {
+              "candidates": [{
+                "content": {"parts": [{"text": "{\"rows\":[{\"patientName\":\"\",\"age\":\"29\",\"doctorName\":\"Self\",\"tests\":[\"CBC\"]},{\"patientName\":\"Unnamed Testless\",\"age\":\"\",\"doctorName\":\"Self\",\"tests\":[]}]}"}]},
+                "finishReason": "STOP"
+              }]
+            }
+        """.trimIndent()
+
+        val parsed = GeminiRetryPolicy.parseGenerateContentResponse(body)
+        assertTrue(parsed.isSuccess)
+        assertEquals(2, parsed.rows.size)
+        assertEquals("", parsed.rows[0].patientName)
+        assertEquals(listOf("CBC"), parsed.rows[0].tests)
+        assertEquals("Unnamed Testless", parsed.rows[1].patientName)
+        assertTrue(parsed.rows[1].tests.isEmpty())
+
+        // Verify RegisterMerger preserves both & flags hasProblem == true (red Check badge),
+        // and two unnamed rows on USG + Pathology do NOT merge together
+        val cbc = catalogTests.first { it.name == "CBC" }
+        val usgBlank = SourcePatientRow(
+            pageType = RegisterPageType.USG,
+            pageIndex = 0,
+            rawPatientName = "",
+            rawAge = "29",
+            parsedAge = 29,
+            rawDoctorName = "Self",
+            doctorMatch = DoctorMatchResult.Self,
+            tests = emptyList()
+        )
+        val pathBlank = SourcePatientRow(
+            pageType = RegisterPageType.PATHOLOGY,
+            pageIndex = 0,
+            rawPatientName = "",
+            rawAge = "29",
+            parsedAge = 29,
+            rawDoctorName = "Self",
+            doctorMatch = DoctorMatchResult.Self,
+            tests = listOf(
+                MatchedTestLine(
+                    pageType = RegisterPageType.PATHOLOGY,
+                    rawTestName = "CBC",
+                    matchResult = TestMatchResult.Matched(cbc)
+                )
+            )
+        )
+        val merged = RegisterMerger.mergeRegisterRows(listOf(usgBlank), listOf(pathBlank))
+        assertEquals(2, merged.size)
+        assertTrue(merged[0].hasProblem)
+        assertTrue(merged[1].hasProblem)
+    }
+
+    @Test
+    fun `MAX_TOKENS finishReason automatically retries once with 8192 maxOutputTokens and thinkingBudget 0`() = runBlocking {
+        val payloads = mutableListOf<String>()
+        val statuses = mutableListOf<ScanAttemptStatus>()
+        val truncatedResp = """
+            {
+              "candidates": [{
+                "content": {"parts": [{"text": "{\"rows\":[{\"patientName\":\"P1\",\"age\":\"20\",\"doctorName\":\"Self\",\"tests\":[\"CBC\"]},{\"patientName\":\"P2\",\"age\":\""}]},
+                "finishReason": "MAX_TOKENS"
+              }],
+              "usageMetadata": {"promptTokenCount": 300, "candidatesTokenCount": 4096, "totalTokenCount": 4396}
+            }
+        """.trimIndent()
+        val completeResp = """
+            {
+              "candidates": [{
+                "content": {"parts": [{"text": "{\"rows\":[{\"patientName\":\"P1\",\"age\":\"20\",\"doctorName\":\"Self\",\"tests\":[\"CBC\"]},{\"patientName\":\"P2\",\"age\":\"30\",\"doctorName\":\"Self\",\"tests\":[\"LFT\"]}]}"}]},
+                "finishReason": "STOP"
+              }],
+              "usageMetadata": {"promptTokenCount": 300, "candidatesTokenCount": 120, "totalTokenCount": 420}
+            }
+        """.trimIndent()
+
+        val responses = ArrayDeque(
+            listOf(
+                GeminiHttpResponse.HttpResult(200, truncatedResp),
+                GeminiHttpResponse.HttpResult(200, completeResp)
+            )
+        )
+
+        val res = GeminiRetryPolicy.executeWithRetryAndFallback(
+            primaryModel = "gemini-2.0-flash",
+            fallbackModel = "",
+            apiKey = "secret-key",
+            imageSizeKb = 150,
+            payloadFactoryWithMaxTokens = { includeThinking, maxTokens ->
+                GeminiRetryPolicy.buildGenerateContentPayloadJson("IMG", includeThinking, maxTokens)
+            },
+            httpClient = { _, _, payload ->
+                payloads.add(payload)
+                responses.removeFirst()
+            },
+            responseParserWithMeta = { body, maxTokens, modelUsed ->
+                GeminiRetryPolicy.parseGenerateContentResponse(
+                    responseBody = body,
+                    maxOutputTokensUsed = maxTokens,
+                    modelUsed = modelUsed
+                )
+            },
+            onStatus = { statuses.add(it) },
+            delayFn = {}
+        )
+
+        assertTrue(res.isSuccess)
+        assertEquals(2, res.rows.size)
+        assertEquals(2, payloads.size)
+        assertTrue(payloads[0].contains(""""maxOutputTokens":4096"""))
+        assertTrue(payloads[1].contains(""""maxOutputTokens":8192"""))
+        assertTrue(payloads[1].contains(""""thinkingConfig":{"thinkingBudget":0}"""))
+        assertEquals(listOf(ScanAttemptStatus.RetryingMaxTokens("gemini-2.0-flash", 8192)), statuses)
+        assertFalse(res.rawReplyInfo?.wasTruncated == true)
+    }
+
+    @Test
+    fun `promptFeedback blockReason and SAFETY finishReason produce clear block messages`() {
+        val promptBlockedBody = """
+            {
+              "promptFeedback": {"blockReason": "PROHIBITED_CONTENT"},
+              "candidates": []
+            }
+        """.trimIndent()
+        val res1 = GeminiRetryPolicy.parseGenerateContentResponse(promptBlockedBody)
+        assertFalse(res1.isSuccess)
+        assertTrue(res1.errorDetail!!.summary.contains("Blocked by Gemini"))
+        assertTrue(res1.errorDetail.summary.contains("PROHIBITED_CONTENT"))
+
+        val safetyFinishBody = """
+            {
+              "candidates": [{
+                "finishReason": "SAFETY",
+                "content": {"parts": []}
+              }]
+            }
+        """.trimIndent()
+        val res2 = GeminiRetryPolicy.parseGenerateContentResponse(safetyFinishBody)
+        assertFalse(res2.isSuccess)
+        assertTrue(res2.errorDetail!!.summary.contains("SAFETY"))
+        assertEquals("SAFETY", res2.rawReplyInfo?.finishReason)
     }
 
     @Test

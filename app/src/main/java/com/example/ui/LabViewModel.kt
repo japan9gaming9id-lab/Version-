@@ -1548,7 +1548,8 @@ class LabViewModel(
                         splitPage = !p.splitPage,
                         status = if (p.status == PageReadStatus.ERROR) PageReadStatus.PENDING else p.status,
                         errorMessage = null,
-                        errorDetail = null
+                        errorDetail = null,
+                        rawReplyInfo = if (p.status == PageReadStatus.ERROR) null else p.rawReplyInfo
                     )
                 } else {
                     p
@@ -1561,6 +1562,32 @@ class LabViewModel(
         }
     }
 
+    fun enableSplitPageAndRetry(pageId: String) {
+        if (_scanState.value.isReading) return
+        _scanState.update { state ->
+            val updater: (RegisterPagePhoto) -> RegisterPagePhoto = { p ->
+                if (p.id == pageId) {
+                    p.copy(
+                        splitPage = true,
+                        status = PageReadStatus.PENDING,
+                        errorMessage = null,
+                        errorDetail = null,
+                        extractedRows = emptyList(),
+                        readRowCount = 0,
+                        rawReplyInfo = null
+                    )
+                } else {
+                    p
+                }
+            }
+            state.copy(
+                usgPages = state.usgPages.map(updater),
+                pathologyPages = state.pathologyPages.map(updater)
+            )
+        }
+        startReadScanPages(retryOnlyPageId = pageId)
+    }
+
     fun rotateScanPhoto90(pageId: String) {
         _scanState.update { state ->
             val updater: (RegisterPagePhoto) -> RegisterPagePhoto = { p ->
@@ -1569,7 +1596,10 @@ class LabViewModel(
                         rotationDegrees = (p.rotationDegrees + 90) % 360,
                         status = PageReadStatus.PENDING,
                         errorMessage = null,
-                        errorDetail = null
+                        errorDetail = null,
+                        extractedRows = emptyList(),
+                        readRowCount = 0,
+                        rawReplyInfo = null
                     )
                 } else {
                     p
@@ -1628,7 +1658,9 @@ class LabViewModel(
                             status = PageReadStatus.PENDING,
                             errorMessage = null,
                             errorDetail = null,
-                            extractedRows = emptyList()
+                            extractedRows = emptyList(),
+                            readRowCount = 0,
+                            rawReplyInfo = null
                         )
                     } else {
                         p
@@ -1695,7 +1727,9 @@ class LabViewModel(
                                         status = PageReadStatus.DONE,
                                         errorMessage = null,
                                         errorDetail = null,
-                                        extractedRows = result.rows
+                                        extractedRows = result.rows,
+                                        readRowCount = result.readRowCount,
+                                        rawReplyInfo = result.rawReplyInfo
                                     )
                                 } else {
                                     p.copy(
@@ -1704,7 +1738,9 @@ class LabViewModel(
                                             ?: result.errorMessage
                                             ?: "Scan failed",
                                         errorDetail = result.errorDetail,
-                                        extractedRows = emptyList()
+                                        extractedRows = emptyList(),
+                                        readRowCount = 0,
+                                        rawReplyInfo = result.rawReplyInfo ?: result.errorDetail?.rawReplyInfo
                                     )
                                 }
                             } else {

@@ -100,8 +100,10 @@ object RegisterMerger {
 
         for (uIdx in usgRows.indices) {
             val u = usgRows[uIdx]
+            if (RegisterMatcher.normalizeToken(u.rawPatientName).isEmpty()) continue
             for (pIdx in pathRows.indices) {
                 val p = pathRows[pIdx]
+                if (RegisterMatcher.normalizeToken(p.rawPatientName).isEmpty()) continue
                 if (!doctorsMatchForMerge(u.doctorMatch, p.doctorMatch)) continue
 
                 val nameSim = RegisterMatcher.similarityRatio(u.rawPatientName, p.rawPatientName)

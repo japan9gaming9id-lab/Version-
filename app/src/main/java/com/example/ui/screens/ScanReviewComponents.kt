@@ -83,7 +83,11 @@ import com.example.domain.MatchedTestLine
 import com.example.domain.MergedPatientEntry
 import com.example.domain.MoneyUtils
 import com.example.domain.RegisterPageType
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import com.example.scan.GeminiAvailableModelsState
+import com.example.scan.GeminiRawReplyInfo
 import com.example.scan.GeminiRegisterScanner
 import com.example.scan.PageReadStatus
 import com.example.scan.RegisterImageUtils
@@ -105,6 +109,8 @@ fun ScanPageSectionCard(
     onGalleryClick: () -> Unit,
     onRotate90: (String) -> Unit,
     onToggleSplitPage: (String) -> Unit,
+    onEnableSplitAndRetry: (String) -> Unit,
+    onViewRawReply: (GeminiRawReplyInfo) -> Unit,
     onRemovePage: (String) -> Unit,
     onRetryPage: (String) -> Unit,
     onLoadAvailableModels: () -> Unit,
@@ -176,6 +182,8 @@ fun ScanPageSectionCard(
                             isReading = isReading,
                             onRotate90 = { onRotate90(photo.id) },
                             onToggleSplitPage = { onToggleSplitPage(photo.id) },
+                            onEnableSplitAndRetry = { onEnableSplitAndRetry(photo.id) },
+                            onViewRawReply = onViewRawReply,
                             onRemove = { onRemovePage(photo.id) },
                             onRetry = { onRetryPage(photo.id) },
                             onLoadAvailableModels = onLoadAvailableModels,
@@ -195,6 +203,8 @@ private fun RegisterPhotoThumbnailCard(
     isReading: Boolean,
     onRotate90: () -> Unit,
     onToggleSplitPage: () -> Unit,
+    onEnableSplitAndRetry: () -> Unit,
+    onViewRawReply: (GeminiRawReplyInfo) -> Unit,
     onRemove: () -> Unit,
     onRetry: () -> Unit,
     onLoadAvailableModels: () -> Unit,
@@ -515,6 +525,41 @@ private fun RegisterPhotoThumbnailCard(
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(str(R.string.scan_copy_details), style = MaterialTheme.typography.labelSmall)
                         }
+                        val errRaw = errDetail.rawReplyInfo
+                        if (errRaw != null) {
+                            OutlinedButton(
+                                onClick = { onViewRawReply(errRaw) },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 34.dp)
+                                    .testTag("scan_view_raw_reply_btn_${photo.id}")
+                            ) {
+                                Text(
+                                    text = str(R.string.scan_view_raw_reply),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        if (errDetail.isTruncatedError && !photo.splitPage && !isReading) {
+                            OutlinedButton(
+                                onClick = onEnableSplitAndRetry,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 34.dp)
+                                    .testTag("scan_offer_split_btn_${photo.id}")
+                            ) {
+                                Text(
+                                    text = str(R.string.scan_split_page),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                         if (errDetail.isModelNotFoundError) {
                             OutlinedButton(
                                 onClick = onLoadAvailableModels,
@@ -541,6 +586,95 @@ private fun RegisterPhotoThumbnailCard(
                     maxLines = 4,
                     overflow = TextOverflow.Ellipsis
                 )
+            } else if (photo.status == PageReadStatus.DONE) {
+                val rowCount = photo.extractedRows.size
+                val isZero = rowCount == 0
+                val rawInfo = photo.rawReplyInfo
+                val isTruncated = rawInfo?.wasTruncated == true
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (isZero || isTruncated) {
+                        MedicoAmberTertiary.copy(alpha = 0.16f)
+                    } else {
+                        MedicoEmerald.copy(alpha = 0.14f)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("scan_thumb_result_box_${photo.id}")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        val resultLine = when (rowCount) {
+                            0 -> str(R.string.scan_read_ok_zero_rows)
+                            1 -> str(R.string.scan_read_ok_one_row)
+                            else -> str(R.string.scan_read_ok_rows_fmt, rowCount)
+                        }
+                        Text(
+                            text = resultLine,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isZero) MaterialTheme.colorScheme.error else MedicoEmerald
+                        )
+                        if (isTruncated) {
+                            Text(
+                                text = str(R.string.scan_reply_cut_off),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        if (isTruncated && !photo.splitPage && !isReading) {
+                            OutlinedButton(
+                                onClick = onEnableSplitAndRetry,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 34.dp)
+                                    .testTag("scan_offer_split_btn_${photo.id}")
+                            ) {
+                                Text(
+                                    text = str(R.string.scan_split_page),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                        if (isZero && rawInfo != null) {
+                            OutlinedButton(
+                                onClick = { onViewRawReply(rawInfo) },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 34.dp)
+                                    .testTag("scan_view_raw_reply_btn_${photo.id}")
+                            ) {
+                                Text(
+                                    text = str(R.string.scan_view_raw_reply),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (!isTruncated && !photo.splitPage && !isReading) {
+                                OutlinedButton(
+                                    onClick = onEnableSplitAndRetry,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 34.dp)
+                                ) {
+                                    Text(
+                                        text = str(R.string.scan_split_page),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             Row(
@@ -619,6 +753,99 @@ private fun RegisterPhotoThumbnailCard(
             }
         }
     }
+}
+
+@Composable
+fun RawGeminiReplyDialog(
+    rawReplyInfo: GeminiRawReplyInfo,
+    onCopiedDetails: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val clipboard = LocalClipboardManager.current
+    val scrollState = rememberScrollState()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(str(R.string.scan_raw_reply_title), fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 380.dp)
+                    .verticalScroll(scrollState),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (rawReplyInfo.modelUsed.isNotBlank()) {
+                    Text(
+                        text = str(R.string.scan_model_used_fmt, rawReplyInfo.modelUsed),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontFamily = JetBrainsMono
+                    )
+                }
+                Text(
+                    text = "maxOutputTokens: ${rawReplyInfo.maxOutputTokensUsed}",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontFamily = JetBrainsMono
+                )
+                if (rawReplyInfo.finishReason.isNotBlank()) {
+                    Text(
+                        text = "finishReason: ${rawReplyInfo.finishReason}",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontFamily = JetBrainsMono,
+                        color = if (rawReplyInfo.wasTruncated) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        }
+                    )
+                }
+                if (rawReplyInfo.blockReason.isNotBlank()) {
+                    Text(
+                        text = "blockReason: ${rawReplyInfo.blockReason}",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontFamily = JetBrainsMono,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                val tokenSummary = listOfNotNull(
+                    rawReplyInfo.promptTokenCount?.let { "prompt=$it" },
+                    rawReplyInfo.candidatesTokenCount?.let { "output=$it" },
+                    rawReplyInfo.thoughtsTokenCount?.let { "thoughts=$it" },
+                    rawReplyInfo.totalTokenCount?.let { "total=$it" }
+                ).joinToString(" • ")
+                if (tokenSummary.isNotBlank()) {
+                    Text(
+                        text = "Tokens: $tokenSummary",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = JetBrainsMono,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                HorizontalDivider()
+                SelectionContainer {
+                    Text(
+                        text = rawReplyInfo.rawText.ifBlank { "(Empty raw text)" },
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = JetBrainsMono
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    clipboard.setText(AnnotatedString(rawReplyInfo.toCopyableText()))
+                    onCopiedDetails()
+                }
+            ) {
+                Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(str(R.string.scan_copy_details))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(str(R.string.close)) }
+        }
+    )
 }
 
 @Composable
@@ -825,6 +1052,32 @@ fun ScanPatientReviewCard(
                         fontWeight = FontWeight.Bold,
                         fontFamily = JetBrainsMono
                     )
+                    if (hasIssue) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.testTag("scan_red_check_badge_${entry.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    Icons.Outlined.ErrorOutline,
+                                    contentDescription = str(R.string.scan_check_badge),
+                                    tint = MaterialTheme.colorScheme.onError,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = str(R.string.scan_check_badge),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onError
+                                )
+                            }
+                        }
+                    }
                     if (entry.needsCheck) {
                         Surface(
                             shape = RoundedCornerShape(6.dp),
@@ -897,6 +1150,22 @@ fun ScanPatientReviewCard(
                     text = entry.checkReason,
                     style = MaterialTheme.typography.bodySmall,
                     color = MedicoAmberTertiary
+                )
+            }
+            if (entry.patientName.isBlank()) {
+                Text(
+                    text = str(R.string.scan_empty_name_reason),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+            if (entry.tests.isEmpty()) {
+                Text(
+                    text = str(R.string.scan_no_tests_reason),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.error
                 )
             }
 

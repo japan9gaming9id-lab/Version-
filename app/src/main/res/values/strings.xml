@@ -338,6 +338,18 @@
     <string name="scan_copied_details">Error details copied</string>
     <string name="scan_model_used_fmt">Model: %1$s</string>
     <string name="scan_image_size_fmt">Image: %1$d KB</string>
+    <string name="scan_read_ok_rows_fmt">Read OK: %1$d rows</string>
+    <string name="scan_read_ok_one_row">Read OK: 1 row</string>
+    <string name="scan_read_ok_zero_rows">Read OK but 0 rows found</string>
+    <string name="scan_view_raw_reply">View raw reply</string>
+    <string name="scan_raw_reply_title">Gemini Raw Reply</string>
+    <string name="scan_reply_cut_off">Reply was cut off</string>
+    <string name="scan_retrying_max_tokens_fmt">Reply was cut off, retrying (%1$d tokens)...</string>
+    <string name="scan_rows_count_fmt">Read %1$d rows, shown %2$d</string>
+    <string name="scan_zero_rows_banner">Read %1$d page(s), but 0 rows were found. Tap \"View raw reply\" on a photo or try Split page.</string>
+    <string name="scan_read_failed_banner_fmt">%1$d page(s) failed to read: %2$s</string>
+    <string name="scan_empty_name_reason">Patient name is empty</string>
+    <string name="scan_no_tests_reason">No tests found on this row</string>
 
     <!-- General -->
     <string name="ok">OK</string>

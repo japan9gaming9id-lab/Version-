@@ -338,6 +338,18 @@
     <string name="scan_copied_details">त्रुटि विवरण कॉपी किया गया</string>
     <string name="scan_model_used_fmt">मॉडल: %1$s</string>
     <string name="scan_image_size_fmt">छवि: %1$d KB</string>
+    <string name="scan_read_ok_rows_fmt">सफल: %1$d पंक्तियाँ मिलीं</string>
+    <string name="scan_read_ok_one_row">सफल: 1 पंक्ति मिली</string>
+    <string name="scan_read_ok_zero_rows">सफल, लेकिन 0 पंक्तियाँ मिलीं</string>
+    <string name="scan_view_raw_reply">कच्चा उत्तर देखें</string>
+    <string name="scan_raw_reply_title">जेमिनी कच्चा उत्तर</string>
+    <string name="scan_reply_cut_off">उत्तर बीच में कट गया</string>
+    <string name="scan_retrying_max_tokens_fmt">उत्तर कट गया, %1$d टोकन के साथ पुनः प्रयास...</string>
+    <string name="scan_rows_count_fmt">पढ़ी गईं %1$d पंक्तियाँ, दिखाई गईं %2$d</string>
+    <string name="scan_zero_rows_banner">%1$d पेज पढ़े गए, लेकिन 0 पंक्तियाँ मिलीं। फ़ोटो पर \"कच्चा उत्तर देखें\" या \"पेज विभाजित करें\" आज़माएँ।</string>
+    <string name="scan_read_failed_banner_fmt">%1$d पेज पढ़ने में विफल: %2$s</string>
+    <string name="scan_empty_name_reason">मरीज़ का नाम खाली है</string>
+    <string name="scan_no_tests_reason">इस पंक्ति में कोई जांच नहीं है</string>
 
     <!-- General -->
     <string name="ok">ठीक है</string>
