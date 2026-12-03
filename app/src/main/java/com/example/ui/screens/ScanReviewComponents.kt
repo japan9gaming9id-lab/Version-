@@ -55,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -80,7 +81,9 @@ import com.example.domain.MoneyUtils
 import com.example.domain.RegisterPageType
 import com.example.scan.GeminiRegisterScanner
 import com.example.scan.PageReadStatus
+import com.example.scan.RegisterImageUtils
 import com.example.scan.RegisterPagePhoto
+import com.example.scan.ThumbnailLoadResult
 import com.example.ui.components.DepartmentBadge
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.MedicoAmberTertiary
@@ -184,18 +187,38 @@ private fun RegisterPhotoThumbnailCard(
     onRetry: () -> Unit
 ) {
     val context = LocalContext.current
-    var thumbBitmap by remember(photo.id, photo.uriString, photo.rotationDegrees) {
+    var thumbRetryNonce by remember(photo.id) { mutableIntStateOf(0) }
+    var thumbBitmap by remember(photo.id, photo.uriString, photo.rotationDegrees, thumbRetryNonce) {
         mutableStateOf<Bitmap?>(null)
     }
+    var thumbError by remember(photo.id, photo.uriString, photo.rotationDegrees, thumbRetryNonce) {
+        mutableStateOf<ThumbnailLoadResult.Error?>(null)
+    }
+    var isLoadingThumb by remember(photo.id, photo.uriString, photo.rotationDegrees, thumbRetryNonce) {
+        mutableStateOf(true)
+    }
 
-    LaunchedEffect(photo.id, photo.uriString, photo.rotationDegrees) {
-        val loaded = GeminiRegisterScanner.loadThumbnailBitmap(
-            context = context,
-            uri = Uri.parse(photo.uriString),
-            extraRotationDegrees = photo.rotationDegrees,
-            maxSidePx = 320
-        )
-        thumbBitmap = loaded
+    LaunchedEffect(photo.id, photo.uriString, photo.rotationDegrees, thumbRetryNonce) {
+        isLoadingThumb = true
+        thumbError = null
+        when (
+            val result = GeminiRegisterScanner.loadThumbnailBitmap(
+                context = context,
+                uri = Uri.parse(photo.uriString),
+                extraRotationDegrees = photo.rotationDegrees,
+                maxSidePx = 300
+            )
+        ) {
+            is ThumbnailLoadResult.Success -> {
+                thumbBitmap = result.bitmap
+                thumbError = null
+            }
+            is ThumbnailLoadResult.Error -> {
+                thumbBitmap = null
+                thumbError = result
+            }
+        }
+        isLoadingThumb = false
     }
 
     DisposableEffect(photo.id, thumbBitmap) {
@@ -207,18 +230,28 @@ private fun RegisterPhotoThumbnailCard(
         }
     }
 
-    val borderColor = when (photo.status) {
-        PageReadStatus.ERROR -> MaterialTheme.colorScheme.error
-        PageReadStatus.DONE -> MedicoEmerald
-        PageReadStatus.READING -> MaterialTheme.colorScheme.primary
-        PageReadStatus.PENDING -> MaterialTheme.colorScheme.outlineVariant
+    val activeThumbError = thumbError
+    val localizedThumbErrorTitle = when (activeThumbError?.userMessage) {
+        RegisterImageUtils.MSG_FILE_NOT_FOUND -> str(R.string.scan_err_file_not_found)
+        RegisterImageUtils.MSG_FORMAT_NOT_SUPPORTED -> str(R.string.scan_err_format_unsupported)
+        RegisterImageUtils.MSG_IMAGE_TOO_LARGE -> str(R.string.scan_err_image_too_large)
+        RegisterImageUtils.MSG_PERMISSION_DENIED -> str(R.string.scan_err_permission_denied)
+        else -> activeThumbError?.userMessage.orEmpty()
+    }
+    val hasAnyError = activeThumbError != null || photo.status == PageReadStatus.ERROR
+
+    val borderColor = when {
+        hasAnyError -> MaterialTheme.colorScheme.error
+        photo.status == PageReadStatus.DONE -> MedicoEmerald
+        photo.status == PageReadStatus.READING -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.outlineVariant
     }
 
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
         modifier = Modifier
-            .width(132.dp)
+            .width(156.dp)
             .border(1.5.dp, borderColor, RoundedCornerShape(12.dp))
     ) {
         Column(modifier = Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -238,8 +271,31 @@ private fun RegisterPhotoThumbnailCard(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
-                } else {
+                } else if (isLoadingThumb) {
                     CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                } else {
+                    Column(
+                        modifier = Modifier.padding(6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            Icons.Outlined.ErrorOutline,
+                            contentDescription = localizedThumbErrorTitle.ifBlank { "Error" },
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        if (localizedThumbErrorTitle.isNotBlank()) {
+                            Text(
+                                text = localizedThumbErrorTitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.error,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
 
                 if (photo.status == PageReadStatus.READING) {
@@ -255,7 +311,7 @@ private fun RegisterPhotoThumbnailCard(
                             strokeWidth = 2.5.dp
                         )
                     }
-                } else if (photo.status == PageReadStatus.DONE) {
+                } else if (photo.status == PageReadStatus.DONE && activeThumbError == null) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = MedicoEmerald,
@@ -301,6 +357,24 @@ private fun RegisterPhotoThumbnailCard(
                 }
             }
 
+            if (activeThumbError != null) {
+                Text(
+                    text = activeThumbError.technicalReason,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            } else if (!photo.errorMessage.isNullOrBlank()) {
+                Text(
+                    text = photo.errorMessage,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -309,7 +383,7 @@ private fun RegisterPhotoThumbnailCard(
                 IconButton(
                     onClick = onRotate90,
                     enabled = !isReading,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(40.dp)
                 ) {
                     Icon(
                         Icons.AutoMirrored.Outlined.RotateRight,
@@ -317,40 +391,63 @@ private fun RegisterPhotoThumbnailCard(
                         modifier = Modifier.size(18.dp)
                     )
                 }
-                if (photo.status == PageReadStatus.ERROR && !isReading) {
-                    IconButton(
-                        onClick = onRetry,
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            Icons.Outlined.Refresh,
-                            contentDescription = str(R.string.scan_retry_page),
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
                 IconButton(
                     onClick = onRemove,
                     enabled = !isReading,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(40.dp)
                 ) {
                     Icon(
                         Icons.Outlined.Close,
-                        contentDescription = str(R.string.delete_action),
+                        contentDescription = str(R.string.scan_remove_photo),
                         tint = MaterialTheme.colorScheme.error,
                         modifier = Modifier.size(18.dp)
                     )
                 }
             }
-            if (!photo.errorMessage.isNullOrBlank()) {
-                Text(
-                    text = photo.errorMessage,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.error,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+
+            if (hasAnyError && !isReading) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            if (activeThumbError != null) {
+                                thumbRetryNonce += 1
+                            }
+                            if (photo.status == PageReadStatus.ERROR) {
+                                onRetry()
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 36.dp)
+                    ) {
+                        Icon(
+                            Icons.Outlined.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = str(R.string.scan_try_again),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1
+                        )
+                    }
+                    TextButton(
+                        onClick = onRemove,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 34.dp)
+                    ) {
+                        Text(
+                            text = str(R.string.scan_remove_photo),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
         }
     }

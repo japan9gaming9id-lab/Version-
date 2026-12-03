@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
-import android.content.Context
-import android.net.Uri
+import android.content.ActivityNotFoundException
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -53,7 +52,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.local.entity.DoctorEntity
@@ -73,14 +71,6 @@ import com.example.ui.components.SearchableTestPickerDialog
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.MedicoEmerald
 import com.example.ui.theme.str
-import java.io.File
-import java.util.UUID
-
-private fun createTempScanCameraUri(context: Context): Uri {
-    val dir = File(context.cacheDir, "scan_temp").apply { mkdirs() }
-    val photoFile = File(dir, "register_${UUID.randomUUID()}.jpg")
-    return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photoFile)
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -106,8 +96,6 @@ fun ScanRegisterScreen(
         rates.groupBy { it.doctorId }.mapValues { (_, list) -> list.associateBy { it.testId } }
     }
 
-    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
-    var pendingCameraType by remember { mutableStateOf(RegisterPageType.USG) }
     var doctorPickerEntryId by remember { mutableStateOf<String?>(null) }
     var testPickerTarget by remember { mutableStateOf<Pair<String, String?>?>(null) } // (entryId, lineId or null for Add)
     var mergeSourceEntryId by remember { mutableStateOf<String?>(null) }
@@ -117,26 +105,57 @@ fun ScanRegisterScreen(
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
-        val capturedUri = pendingCameraUri
-        pendingCameraUri = null
-        if (success && capturedUri != null) {
-            viewModel.addScanPhotos(pendingCameraType, listOf(capturedUri))
+        viewModel.onCameraCaptureResult(success)
+    }
+
+    val pickPhotoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10)
+    ) { uris ->
+        viewModel.onGalleryPickResult(uris)
+    }
+
+    val pickFallbackGalleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetMultipleContents()
+    ) { uris ->
+        viewModel.onGalleryPickResult(uris)
+    }
+
+    val launchCamera: (RegisterPageType) -> Unit = { pageType ->
+        val uri = viewModel.prepareCameraCapture(pageType)
+        if (uri != null) {
+            try {
+                takePictureLauncher.launch(uri)
+            } catch (_: ActivityNotFoundException) {
+                viewModel.onCameraCaptureResult(false)
+                viewModel.emitMessage("Camera app unavailable")
+            } catch (e: Exception) {
+                viewModel.onCameraCaptureResult(false)
+                viewModel.emitMessage("Camera error: ${e.message ?: e::class.java.simpleName}")
+            }
         }
     }
 
-    val pickUsgGalleryLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10)
-    ) { uris ->
-        if (uris.isNotEmpty()) {
-            viewModel.addScanPhotos(RegisterPageType.USG, uris)
-        }
-    }
-
-    val pickPathGalleryLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10)
-    ) { uris ->
-        if (uris.isNotEmpty()) {
-            viewModel.addScanPhotos(RegisterPageType.PATHOLOGY, uris)
+    val launchGallery: (RegisterPageType) -> Unit = { pageType ->
+        viewModel.prepareGalleryPick(pageType)
+        val usePhotoPicker = ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(context)
+        if (usePhotoPicker) {
+            try {
+                pickPhotoPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            } catch (_: Exception) {
+                try {
+                    pickFallbackGalleryLauncher.launch("image/*")
+                } catch (_: Exception) {
+                    viewModel.onGalleryPickResult(emptyList())
+                }
+            }
+        } else {
+            try {
+                pickFallbackGalleryLauncher.launch("image/*")
+            } catch (_: Exception) {
+                viewModel.onGalleryPickResult(emptyList())
+            }
         }
     }
 
@@ -370,19 +389,8 @@ fun ScanRegisterScreen(
                     pageType = RegisterPageType.USG,
                     pages = scanState.usgPages,
                     isReading = scanState.isReading,
-                    onCameraClick = {
-                        viewModel.markIgnoreNextLock()
-                        val uri = createTempScanCameraUri(context)
-                        pendingCameraType = RegisterPageType.USG
-                        pendingCameraUri = uri
-                        takePictureLauncher.launch(uri)
-                    },
-                    onGalleryClick = {
-                        viewModel.markIgnoreNextLock()
-                        pickUsgGalleryLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
-                    },
+                    onCameraClick = { launchCamera(RegisterPageType.USG) },
+                    onGalleryClick = { launchGallery(RegisterPageType.USG) },
                     onRotate90 = { viewModel.rotateScanPhoto90(it) },
                     onRemovePage = { viewModel.removeScanPhoto(it) },
                     onRetryPage = { viewModel.startReadScanPages(retryOnlyPageId = it) },
@@ -397,19 +405,8 @@ fun ScanRegisterScreen(
                     pageType = RegisterPageType.PATHOLOGY,
                     pages = scanState.pathologyPages,
                     isReading = scanState.isReading,
-                    onCameraClick = {
-                        viewModel.markIgnoreNextLock()
-                        val uri = createTempScanCameraUri(context)
-                        pendingCameraType = RegisterPageType.PATHOLOGY
-                        pendingCameraUri = uri
-                        takePictureLauncher.launch(uri)
-                    },
-                    onGalleryClick = {
-                        viewModel.markIgnoreNextLock()
-                        pickPathGalleryLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
-                    },
+                    onCameraClick = { launchCamera(RegisterPageType.PATHOLOGY) },
+                    onGalleryClick = { launchGallery(RegisterPageType.PATHOLOGY) },
                     onRotate90 = { viewModel.rotateScanPhoto90(it) },
                     onRemovePage = { viewModel.removeScanPhoto(it) },
                     onRetryPage = { viewModel.startReadScanPages(retryOnlyPageId = it) },

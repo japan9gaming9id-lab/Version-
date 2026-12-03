@@ -3,10 +3,12 @@ package com.example.scan
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
-import android.media.ExifInterface
 import android.net.Uri
+import android.os.Build
 import android.util.Base64
+import androidx.exifinterface.media.ExifInterface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -15,6 +17,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.FileNotFoundException
 import java.io.IOException
 import java.net.ConnectException
 import java.net.HttpURLConnection
@@ -41,6 +44,95 @@ data class GeminiScanPageResult(
     val isSuccess: Boolean get() = errorMessage == null
 }
 
+data class ImageErrorDetail(
+    val userMessage: String,
+    val technicalReason: String
+)
+
+class ImageLoadException(
+    val detail: ImageErrorDetail,
+    cause: Throwable? = null
+) : IOException("${detail.userMessage} (${detail.technicalReason})", cause)
+
+sealed class ThumbnailLoadResult {
+    data class Success(val bitmap: Bitmap) : ThumbnailLoadResult()
+    data class Error(
+        val userMessage: String,
+        val technicalReason: String
+    ) : ThumbnailLoadResult()
+}
+
+/**
+ * Pure-Kotlin helpers for image downsampling, EXIF orientation mapping, and error classification.
+ * Kept free of runtime `android.*` dependencies so pure-JVM unit tests can execute them directly.
+ */
+object RegisterImageUtils {
+    const val EXIF_UNDEFINED = 0
+    const val EXIF_NORMAL = 1
+    const val EXIF_FLIP_HORIZONTAL = 2
+    const val EXIF_ROTATE_180 = 3
+    const val EXIF_FLIP_VERTICAL = 4
+    const val EXIF_TRANSPOSE = 5
+    const val EXIF_ROTATE_90 = 6
+    const val EXIF_TRANSVERSE = 7
+    const val EXIF_ROTATE_270 = 8
+
+    const val MSG_FILE_NOT_FOUND = "File not found"
+    const val MSG_FORMAT_NOT_SUPPORTED = "Format not supported"
+    const val MSG_IMAGE_TOO_LARGE = "Image too large"
+    const val MSG_PERMISSION_DENIED = "Permission denied"
+
+    fun computeSampleSize(width: Int, height: Int, targetLongSide: Int): Int {
+        if (width <= 0 || height <= 0 || targetLongSide <= 0) return 1
+        val longSide = max(width, height)
+        var sampleSize = 1
+        while (longSide / (sampleSize * 2) >= targetLongSide) {
+            sampleSize *= 2
+        }
+        return sampleSize.coerceAtLeast(1)
+    }
+
+    fun exifOrientationToDegrees(orientation: Int): Int = when (orientation) {
+        EXIF_ROTATE_90, EXIF_TRANSPOSE -> 90
+        EXIF_ROTATE_180, EXIF_FLIP_VERTICAL -> 180
+        EXIF_ROTATE_270, EXIF_TRANSVERSE -> 270
+        else -> 0
+    }
+
+    fun exifNeedsHorizontalFlip(orientation: Int): Boolean =
+        orientation == EXIF_FLIP_HORIZONTAL ||
+            orientation == EXIF_FLIP_VERTICAL ||
+            orientation == EXIF_TRANSPOSE ||
+            orientation == EXIF_TRANSVERSE
+
+    fun mapImageLoadError(error: Throwable): ImageErrorDetail {
+        if (error is ImageLoadException) return error.detail
+        val rawMsg = error.message?.trim().orEmpty()
+        val technicalReason = if (rawMsg.isNotEmpty()) {
+            "${error::class.java.simpleName}: ${rawMsg.take(120)}"
+        } else {
+            error::class.java.simpleName
+        }
+
+        val chain = generateSequence(error) { it.cause }.take(6).toList()
+        val userMessage = when {
+            chain.any { it is SecurityException } -> MSG_PERMISSION_DENIED
+            chain.any { it is FileNotFoundException } -> MSG_FILE_NOT_FOUND
+            chain.any { it is OutOfMemoryError } -> MSG_IMAGE_TOO_LARGE
+            chain.any { t ->
+                val msg = t.message?.lowercase().orEmpty()
+                msg.contains("enoent") || msg.contains("no such file") || msg.contains("file not found")
+            } -> MSG_FILE_NOT_FOUND
+            chain.any { t ->
+                val msg = t.message?.lowercase().orEmpty()
+                msg.contains("permission") || msg.contains("denied") || msg.contains("eacces")
+            } -> MSG_PERMISSION_DENIED
+            else -> MSG_FORMAT_NOT_SUPPORTED
+        }
+        return ImageErrorDetail(userMessage = userMessage, technicalReason = technicalReason)
+    }
+}
+
 object GeminiRegisterScanner {
 
     private const val GEMINI_PROMPT =
@@ -52,6 +144,12 @@ object GeminiRegisterScanner {
     private const val MAX_IMAGE_LONG_SIDE = 1600
     private const val JPEG_QUALITY = 85
     private const val TIMEOUT_MS = 60_000
+    private const val MAX_RETRY_SAMPLE_SIZE = 64
+
+    private data class DecodedBitmapResult(
+        val bitmap: Bitmap,
+        val exifAlreadyApplied: Boolean
+    )
 
     fun buildGeminiRequestBodyJson(base64Jpeg: String): String {
         val rowProperties = JSONObject().apply {
@@ -239,50 +337,27 @@ object GeminiRegisterScanner {
         uri: Uri,
         extraRotationDegrees: Int
     ): ByteArray = withContext(Dispatchers.IO) {
-        val exifRotation = readExifRotationDegrees(context, uri)
-        val totalRotation = ((exifRotation + extraRotationDegrees) % 360 + 360) % 360
-
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, bounds)
-        } ?: throw IOException("Unable to open image")
-
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-            throw IOException("Unreadable image file")
-        }
-
-        val decodeOpts = BitmapFactory.Options().apply {
-            inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, MAX_IMAGE_LONG_SIDE)
-        }
-        val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, decodeOpts)
-        } ?: throw IOException("Failed to decode image")
-
-        var transformed: Bitmap? = null
+        val prepared = decodeAndTransformBitmap(
+            context = context,
+            uri = uri,
+            maxLongSide = MAX_IMAGE_LONG_SIDE,
+            extraRotationDegrees = extraRotationDegrees
+        )
         try {
-            val rotated = if (totalRotation != 0) {
-                val matrix = Matrix().apply { postRotate(totalRotation.toFloat()) }
-                Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
-            } else {
-                decoded
-            }
-            if (rotated !== decoded) {
-                decoded.recycle()
-            }
-            transformed = scaleDownToLongSide(rotated, MAX_IMAGE_LONG_SIDE)
-            if (transformed !== rotated) {
-                rotated.recycle()
-            }
-
             val baos = ByteArrayOutputStream()
-            transformed.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, baos)
+            val ok = prepared.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, baos)
+            if (!ok) {
+                throw ImageLoadException(
+                    ImageErrorDetail(
+                        userMessage = RegisterImageUtils.MSG_FORMAT_NOT_SUPPORTED,
+                        technicalReason = "JPEG compression returned false"
+                    )
+                )
+            }
             baos.toByteArray()
         } finally {
-            if (transformed != null && !transformed.isRecycled) {
-                transformed.recycle()
-            }
-            if (!decoded.isRecycled && transformed !== decoded) {
-                decoded.recycle()
+            if (!prepared.isRecycled) {
+                prepared.recycle()
             }
         }
     }
@@ -291,37 +366,199 @@ object GeminiRegisterScanner {
         context: Context,
         uri: Uri,
         extraRotationDegrees: Int,
-        maxSidePx: Int = 360
-    ): Bitmap? = withContext(Dispatchers.IO) {
-        runCatching {
-            val exifRotation = readExifRotationDegrees(context, uri)
-            val totalRotation = ((exifRotation + extraRotationDegrees) % 360 + 360) % 360
+        maxSidePx: Int = 300
+    ): ThumbnailLoadResult = withContext(Dispatchers.IO) {
+        try {
+            val bitmap = decodeAndTransformBitmap(
+                context = context,
+                uri = uri,
+                maxLongSide = maxSidePx,
+                extraRotationDegrees = extraRotationDegrees
+            )
+            ThumbnailLoadResult.Success(bitmap)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            val detail = RegisterImageUtils.mapImageLoadError(t)
+            ThumbnailLoadResult.Error(
+                userMessage = detail.userMessage,
+                technicalReason = detail.technicalReason
+            )
+        }
+    }
 
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, bounds)
-            }
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+    private fun decodeAndTransformBitmap(
+        context: Context,
+        uri: Uri,
+        maxLongSide: Int,
+        extraRotationDegrees: Int
+    ): Bitmap {
+        var decodedBitmap: Bitmap? = null
+        var scaledBitmap: Bitmap? = null
+        var finalBitmap: Bitmap? = null
+        try {
+            val decodedResult = decodeSampledBitmap(context, uri, maxLongSide)
+            decodedBitmap = decodedResult.bitmap
 
-            val opts = BitmapFactory.Options().apply {
-                inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxSidePx)
-            }
-            val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, opts)
-            } ?: return@runCatching null
-
-            val rotated = if (totalRotation != 0) {
-                val matrix = Matrix().apply { postRotate(totalRotation.toFloat()) }
-                val out = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
-                if (out !== decoded) decoded.recycle()
-                out
+            val exifOrientation = if (decodedResult.exifAlreadyApplied) {
+                RegisterImageUtils.EXIF_NORMAL
             } else {
-                decoded
+                readExifOrientation(context, uri)
             }
-            val scaled = scaleDownToLongSide(rotated, maxSidePx)
-            if (scaled !== rotated) rotated.recycle()
-            scaled
-        }.getOrNull()
+
+            // Downscale first so subsequent matrix rotation uses minimal memory
+            scaledBitmap = scaleDownToLongSide(decodedBitmap, maxLongSide)
+            if (scaledBitmap !== decodedBitmap && !decodedBitmap.isRecycled) {
+                decodedBitmap.recycle()
+            }
+
+            val exifDegrees = if (decodedResult.exifAlreadyApplied) {
+                0
+            } else {
+                RegisterImageUtils.exifOrientationToDegrees(exifOrientation)
+            }
+            val needsFlip = !decodedResult.exifAlreadyApplied &&
+                RegisterImageUtils.exifNeedsHorizontalFlip(exifOrientation)
+            val totalRotation = ((exifDegrees + extraRotationDegrees) % 360 + 360) % 360
+
+            finalBitmap = if (totalRotation != 0 || needsFlip) {
+                val matrix = Matrix()
+                if (needsFlip) {
+                    matrix.postScale(-1f, 1f)
+                }
+                if (totalRotation != 0) {
+                    matrix.postRotate(totalRotation.toFloat())
+                }
+                val rotated = Bitmap.createBitmap(
+                    scaledBitmap,
+                    0,
+                    0,
+                    scaledBitmap.width,
+                    scaledBitmap.height,
+                    matrix,
+                    true
+                )
+                if (rotated !== scaledBitmap && !scaledBitmap.isRecycled) {
+                    scaledBitmap.recycle()
+                }
+                rotated
+            } else {
+                scaledBitmap
+            }
+            return finalBitmap
+        } catch (ce: CancellationException) {
+            cleanupUnusedBitmaps(decodedBitmap, scaledBitmap, finalBitmap)
+            throw ce
+        } catch (t: Throwable) {
+            cleanupUnusedBitmaps(decodedBitmap, scaledBitmap, finalBitmap)
+            if (t is ImageLoadException) throw t
+            throw ImageLoadException(RegisterImageUtils.mapImageLoadError(t), t)
+        }
+    }
+
+    private fun cleanupUnusedBitmaps(vararg bitmaps: Bitmap?) {
+        bitmaps.forEach { bmp ->
+            if (bmp != null && !bmp.isRecycled) {
+                bmp.recycle()
+            }
+        }
+    }
+
+    private fun decodeSampledBitmap(
+        context: Context,
+        uri: Uri,
+        targetLongSide: Int
+    ): DecodedBitmapResult {
+        val resolver = context.contentResolver
+
+        // Step 1: Probe bounds with BitmapFactory (inJustDecodeBounds = true)
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        val boundsStream = resolver.openInputStream(uri)
+            ?: throw FileNotFoundException("ContentResolver openInputStream returned null for $uri")
+        boundsStream.use { stream ->
+            BitmapFactory.decodeStream(stream, null, bounds)
+        }
+
+        val hasValidBounds = bounds.outWidth > 0 && bounds.outHeight > 0
+        val initialSampleSize = if (hasValidBounds) {
+            RegisterImageUtils.computeSampleSize(bounds.outWidth, bounds.outHeight, targetLongSide)
+        } else {
+            1
+        }
+
+        var lastOom: OutOfMemoryError? = null
+
+        // Step 2: Re-open stream and decode with BitmapFactory (with OOM retry increasing sampleSize)
+        if (hasValidBounds) {
+            var sampleSize = initialSampleSize
+            while (sampleSize <= MAX_RETRY_SAMPLE_SIZE) {
+                try {
+                    val decodeOpts = BitmapFactory.Options().apply {
+                        inSampleSize = sampleSize
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                    }
+                    val decodeStream = resolver.openInputStream(uri)
+                        ?: throw FileNotFoundException("ContentResolver openInputStream returned null for $uri")
+                    val bmp = decodeStream.use { stream ->
+                        BitmapFactory.decodeStream(stream, null, decodeOpts)
+                    }
+                    if (bmp != null) {
+                        return DecodedBitmapResult(bitmap = bmp, exifAlreadyApplied = false)
+                    }
+                    // BitmapFactory returned null: fall through to API 28+ ImageDecoder fallback
+                    break
+                } catch (oom: OutOfMemoryError) {
+                    lastOom = oom
+                    sampleSize *= 2
+                } catch (t: Throwable) {
+                    if (t is FileNotFoundException || t is SecurityException) {
+                        throw t
+                    }
+                    break
+                }
+            }
+        }
+
+        // Step 3: API 28+ ImageDecoder fallback (e.g. HEIC / HEIF / animated or unusual WEBP)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            var sampleSize = initialSampleSize
+            while (sampleSize <= MAX_RETRY_SAMPLE_SIZE) {
+                try {
+                    val source = ImageDecoder.createSource(resolver, uri)
+                    val bmp = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                        val computed = RegisterImageUtils.computeSampleSize(
+                            info.size.width,
+                            info.size.height,
+                            targetLongSide
+                        )
+                        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                        decoder.setTargetSampleSize(max(sampleSize, computed))
+                    }
+                    return DecodedBitmapResult(bitmap = bmp, exifAlreadyApplied = true)
+                } catch (oom: OutOfMemoryError) {
+                    lastOom = oom
+                    sampleSize *= 2
+                }
+            }
+        }
+
+        if (lastOom != null) {
+            throw ImageLoadException(
+                ImageErrorDetail(
+                    userMessage = RegisterImageUtils.MSG_IMAGE_TOO_LARGE,
+                    technicalReason = "OutOfMemoryError: failed even at sampleSize=$MAX_RETRY_SAMPLE_SIZE"
+                ),
+                lastOom
+            )
+        }
+
+        val mimeHint = bounds.outMimeType ?: "unknown"
+        throw ImageLoadException(
+            ImageErrorDetail(
+                userMessage = RegisterImageUtils.MSG_FORMAT_NOT_SUPPORTED,
+                technicalReason = "BitmapFactory returned null (mime=$mimeHint, sdk=${Build.VERSION.SDK_INT})"
+            )
+        )
     }
 
     suspend fun scanPageImage(
@@ -342,9 +579,10 @@ object GeminiRegisterScanner {
             preprocessRegisterImageToJpegBytes(context, uri, extraRotationDegrees)
         } catch (ce: CancellationException) {
             throw ce
-        } catch (e: Exception) {
+        } catch (t: Throwable) {
+            val detail = RegisterImageUtils.mapImageLoadError(t)
             return@withContext GeminiScanPageResult(
-                errorMessage = "Image error: ${e.message ?: "Unable to read photo"}"
+                errorMessage = "${detail.userMessage} (${detail.technicalReason})"
             )
         }
 
@@ -411,27 +649,16 @@ object GeminiRegisterScanner {
         }
     }
 
-    private fun readExifRotationDegrees(context: Context, uri: Uri): Int {
+    private fun readExifOrientation(context: Context, uri: Uri): Int {
         return runCatching {
             context.contentResolver.openInputStream(uri)?.use { stream ->
                 val exif = ExifInterface(stream)
-                when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
-                    ExifInterface.ORIENTATION_ROTATE_90 -> 90
-                    ExifInterface.ORIENTATION_ROTATE_180 -> 180
-                    ExifInterface.ORIENTATION_ROTATE_270 -> 270
-                    else -> 0
-                }
-            } ?: 0
-        }.getOrDefault(0)
-    }
-
-    private fun calculateInSampleSize(width: Int, height: Int, maxLongSide: Int): Int {
-        val longSide = max(width, height)
-        var sampleSize = 1
-        while (longSide / (sampleSize * 2) >= maxLongSide) {
-            sampleSize *= 2
-        }
-        return sampleSize.coerceAtLeast(1)
+                exif.getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
+            } ?: RegisterImageUtils.EXIF_NORMAL
+        }.getOrDefault(RegisterImageUtils.EXIF_NORMAL)
     }
 
     private fun scaleDownToLongSide(bitmap: Bitmap, maxLongSide: Int): Bitmap {

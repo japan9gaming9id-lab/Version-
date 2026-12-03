@@ -10,10 +10,15 @@ import com.example.domain.RegisterMerger
 import com.example.domain.RegisterPageType
 import com.example.domain.SourcePatientRow
 import com.example.domain.TestMatchResult
+import com.example.scan.ImageErrorDetail
+import com.example.scan.ImageLoadException
+import com.example.scan.RegisterImageUtils
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.FileNotFoundException
+import java.io.IOException
 
 class ScanRegisterMatcherMergerTest {
 
@@ -251,5 +256,72 @@ class ScanRegisterMatcherMergerTest {
         // Sunita rows remained separate due to different doctors
         val sunitas = merged.filter { it.patientName == "Sunita Devi" }
         assertEquals(2, sunitas.size)
+    }
+
+    @Test
+    fun `computeSampleSize returns power-of-two downsampling for large images and 1 for small images`() {
+        // Small & invalid sizes -> 1
+        assertEquals(1, RegisterImageUtils.computeSampleSize(800, 600, 1600))
+        assertEquals(1, RegisterImageUtils.computeSampleSize(1600, 1200, 1600))
+        assertEquals(1, RegisterImageUtils.computeSampleSize(0, 0, 1600))
+        assertEquals(1, RegisterImageUtils.computeSampleSize(300, 200, 300))
+
+        // Full 1600px upload target
+        assertEquals(2, RegisterImageUtils.computeSampleSize(3200, 2400, 1600))
+        assertEquals(2, RegisterImageUtils.computeSampleSize(4000, 3000, 1600))
+        assertEquals(4, RegisterImageUtils.computeSampleSize(8000, 6000, 1600))
+        assertEquals(4, RegisterImageUtils.computeSampleSize(12000, 9000, 1600))
+
+        // Portrait orientation uses height as long side
+        assertEquals(4, RegisterImageUtils.computeSampleSize(4500, 6400, 1600))
+
+        // Thumbnail 300px target
+        assertEquals(8, RegisterImageUtils.computeSampleSize(4000, 3000, 300))
+        assertEquals(4, RegisterImageUtils.computeSampleSize(1200, 900, 300))
+    }
+
+    @Test
+    fun `exifOrientationToDegrees and horizontal flip map all EXIF orientations correctly`() {
+        assertEquals(0, RegisterImageUtils.exifOrientationToDegrees(RegisterImageUtils.EXIF_UNDEFINED))
+        assertEquals(0, RegisterImageUtils.exifOrientationToDegrees(RegisterImageUtils.EXIF_NORMAL))
+        assertEquals(0, RegisterImageUtils.exifOrientationToDegrees(RegisterImageUtils.EXIF_FLIP_HORIZONTAL))
+        assertEquals(180, RegisterImageUtils.exifOrientationToDegrees(RegisterImageUtils.EXIF_ROTATE_180))
+        assertEquals(180, RegisterImageUtils.exifOrientationToDegrees(RegisterImageUtils.EXIF_FLIP_VERTICAL))
+        assertEquals(90, RegisterImageUtils.exifOrientationToDegrees(RegisterImageUtils.EXIF_TRANSPOSE))
+        assertEquals(90, RegisterImageUtils.exifOrientationToDegrees(RegisterImageUtils.EXIF_ROTATE_90))
+        assertEquals(270, RegisterImageUtils.exifOrientationToDegrees(RegisterImageUtils.EXIF_TRANSVERSE))
+        assertEquals(270, RegisterImageUtils.exifOrientationToDegrees(RegisterImageUtils.EXIF_ROTATE_270))
+        assertEquals(0, RegisterImageUtils.exifOrientationToDegrees(99))
+
+        assertFalse(RegisterImageUtils.exifNeedsHorizontalFlip(RegisterImageUtils.EXIF_NORMAL))
+        assertFalse(RegisterImageUtils.exifNeedsHorizontalFlip(RegisterImageUtils.EXIF_ROTATE_90))
+        assertTrue(RegisterImageUtils.exifNeedsHorizontalFlip(RegisterImageUtils.EXIF_FLIP_HORIZONTAL))
+        assertTrue(RegisterImageUtils.exifNeedsHorizontalFlip(RegisterImageUtils.EXIF_FLIP_VERTICAL))
+        assertTrue(RegisterImageUtils.exifNeedsHorizontalFlip(RegisterImageUtils.EXIF_TRANSPOSE))
+        assertTrue(RegisterImageUtils.exifNeedsHorizontalFlip(RegisterImageUtils.EXIF_TRANSVERSE))
+    }
+
+    @Test
+    fun `mapImageLoadError classifies FileNotFound PermissionDenied OOM and unsupported format`() {
+        val fnf = RegisterImageUtils.mapImageLoadError(FileNotFoundException("No entry for content://media/1"))
+        assertEquals(RegisterImageUtils.MSG_FILE_NOT_FOUND, fnf.userMessage)
+        assertTrue(fnf.technicalReason.contains("FileNotFoundException"))
+
+        val sec = RegisterImageUtils.mapImageLoadError(SecurityException("Permission Denial: reading provider"))
+        assertEquals(RegisterImageUtils.MSG_PERMISSION_DENIED, sec.userMessage)
+        assertTrue(sec.technicalReason.contains("SecurityException"))
+
+        val wrappedOom = RegisterImageUtils.mapImageLoadError(RuntimeException("decode fail", OutOfMemoryError("bitmap too big")))
+        assertEquals(RegisterImageUtils.MSG_IMAGE_TOO_LARGE, wrappedOom.userMessage)
+
+        val unsupported = RegisterImageUtils.mapImageLoadError(IOException("Corrupt HEIC stream"))
+        assertEquals(RegisterImageUtils.MSG_FORMAT_NOT_SUPPORTED, unsupported.userMessage)
+        assertTrue(unsupported.technicalReason.contains("Corrupt HEIC stream"))
+
+        val prebuilt = RegisterImageUtils.mapImageLoadError(
+            ImageLoadException(ImageErrorDetail(RegisterImageUtils.MSG_FORMAT_NOT_SUPPORTED, "mime=image/heic"))
+        )
+        assertEquals(RegisterImageUtils.MSG_FORMAT_NOT_SUPPORTED, prebuilt.userMessage)
+        assertEquals("mime=image/heic", prebuilt.technicalReason)
     }
 }

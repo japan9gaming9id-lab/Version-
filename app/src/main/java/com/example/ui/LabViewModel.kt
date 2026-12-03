@@ -9,9 +9,12 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.widget.Toast
 import androidx.annotation.RequiresApi
+import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.MedicoApp
 import com.example.backup.CsvBackupManager
 import com.example.backup.ParsedBackupPayload
@@ -131,7 +134,10 @@ data class SnackbarActionEvent(
     val mimeType: String = "application/pdf"
 )
 
-class LabViewModel(application: Application) : AndroidViewModel(application) {
+class LabViewModel(
+    application: Application,
+    private val savedStateHandle: SavedStateHandle
+) : AndroidViewModel(application) {
     private val app = application as MedicoApp
     private val repository = app.repository
     private val settingsStore = app.settingsDataStore
@@ -296,6 +302,7 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DashboardState())
 
     init {
+        restoreSavedScanPhotosIfNeeded()
         viewModelScope.launch {
             val initialPrefs = settingsStore.preferencesFlow.first()
             _isAppLocked.value = initialPrefs.appLockEnabled && initialPrefs.hasPinConfigured
@@ -1382,6 +1389,60 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
         _scanState.update { it.copy(payCommissionNow = enabled, payCheckboxTouched = true) }
     }
 
+    fun prepareCameraCapture(pageType: RegisterPageType): Uri? {
+        markIgnoreNextLock()
+        return try {
+            val dir = File(app.cacheDir, "scan").apply { mkdirs() }
+            val photoFile = File(dir, "register_${UUID.randomUUID()}.jpg")
+            val uri = FileProvider.getUriForFile(app, "${BuildConfig.APPLICATION_ID}.fileprovider", photoFile)
+            savedStateHandle[KEY_SCAN_PENDING_CAMERA_URI] = uri.toString()
+            savedStateHandle[KEY_SCAN_PENDING_CAMERA_TYPE] = pageType.name
+            uri
+        } catch (e: Exception) {
+            savedStateHandle.remove<String>(KEY_SCAN_PENDING_CAMERA_URI)
+            savedStateHandle.remove<String>(KEY_SCAN_PENDING_CAMERA_TYPE)
+            emitMessage("Unable to open camera output file: ${e.message ?: e::class.java.simpleName}")
+            null
+        }
+    }
+
+    fun onCameraCaptureResult(success: Boolean) {
+        val uriString = savedStateHandle.remove<String>(KEY_SCAN_PENDING_CAMERA_URI)
+        val pageTypeName = savedStateHandle.remove<String>(KEY_SCAN_PENDING_CAMERA_TYPE)
+        if (uriString.isNullOrBlank()) return
+        if (success) {
+            val pageType = pageTypeName?.let {
+                runCatching { RegisterPageType.valueOf(it) }.getOrNull()
+            } ?: RegisterPageType.USG
+            addScanPhotos(pageType, listOf(Uri.parse(uriString)))
+        } else {
+            // Cancelled: delete unused empty temp file silently
+            deleteTempScanUriIfOwned(uriString)
+        }
+    }
+
+    fun prepareGalleryPick(pageType: RegisterPageType) {
+        markIgnoreNextLock()
+        savedStateHandle[KEY_SCAN_PENDING_GALLERY_TYPE] = pageType.name
+    }
+
+    fun onGalleryPickResult(uris: List<Uri>) {
+        val pageTypeName = savedStateHandle.remove<String>(KEY_SCAN_PENDING_GALLERY_TYPE)
+        if (uris.isEmpty()) return
+        val pageType = pageTypeName?.let {
+            runCatching { RegisterPageType.valueOf(it) }.getOrNull()
+        } ?: RegisterPageType.USG
+        uris.forEach { uri ->
+            runCatching {
+                app.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+        }
+        addScanPhotos(pageType, uris)
+    }
+
     fun addScanPhotos(pageType: RegisterPageType, uris: List<Uri>) {
         if (uris.isEmpty()) return
         val added = uris.map { uri ->
@@ -1397,6 +1458,7 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
                 RegisterPageType.PATHOLOGY -> state.copy(pathologyPages = state.pathologyPages + added, savedCount = null, saveError = null)
             }
         }
+        persistScanUrisToSavedState()
     }
 
     fun rotateScanPhoto90(pageId: String) {
@@ -1430,6 +1492,7 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
                 pathologyPages = state.pathologyPages.filterNot { it.id == pageId }
             )
         }
+        persistScanUrisToSavedState()
     }
 
     fun startReadScanPages(retryOnlyPageId: String? = null) {
@@ -1825,6 +1888,7 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
                         payCommissionNow = commSettingsSnapshot.autoPayOnEntrySave
                     )
                 }
+                persistScanUrisToSavedState()
                 emitMessage("${results.size} entries saved")
             } catch (e: MonthLockedException) {
                 _scanState.update {
@@ -1853,18 +1917,65 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
         _scanState.value.allPages.forEach { deleteTempScanUriIfOwned(it.uriString) }
         val autoPayDefault = commissionSettings.value.autoPayOnEntrySave
         _scanState.value = ScanRegisterUiState(payCommissionNow = autoPayDefault)
+        persistScanUrisToSavedState()
+    }
+
+    private fun restoreSavedScanPhotosIfNeeded() {
+        val current = _scanState.value
+        if (current.usgPages.isNotEmpty() || current.pathologyPages.isNotEmpty()) return
+        val savedUsg = savedStateHandle.get<ArrayList<String>>(KEY_SCAN_USG_URIS).orEmpty()
+        val savedPath = savedStateHandle.get<ArrayList<String>>(KEY_SCAN_PATHOLOGY_URIS).orEmpty()
+        if (savedUsg.isEmpty() && savedPath.isEmpty()) return
+        _scanState.update { state ->
+            state.copy(
+                usgPages = savedUsg.map { uriStr ->
+                    RegisterPagePhoto(
+                        id = UUID.randomUUID().toString(),
+                        uriString = uriStr,
+                        pageType = RegisterPageType.USG
+                    )
+                },
+                pathologyPages = savedPath.map { uriStr ->
+                    RegisterPagePhoto(
+                        id = UUID.randomUUID().toString(),
+                        uriString = uriStr,
+                        pageType = RegisterPageType.PATHOLOGY
+                    )
+                }
+            )
+        }
+    }
+
+    private fun persistScanUrisToSavedState() {
+        val current = _scanState.value
+        savedStateHandle[KEY_SCAN_USG_URIS] = ArrayList(current.usgPages.map { it.uriString })
+        savedStateHandle[KEY_SCAN_PATHOLOGY_URIS] = ArrayList(current.pathologyPages.map { it.uriString })
     }
 
     private fun deleteTempScanUriIfOwned(uriString: String) {
         runCatching {
             val uri = Uri.parse(uriString)
             val seg = uri.lastPathSegment ?: return@runCatching
-            if (uriString.contains("scan_temp")) {
-                val file = File(File(app.cacheDir, "scan_temp"), seg)
-                if (file.exists()) {
-                    file.delete()
+            if (uri.authority == "${BuildConfig.APPLICATION_ID}.fileprovider" &&
+                (uriString.contains("/scan/") || uriString.contains("scan_temp"))
+            ) {
+                val scanFile = File(File(app.cacheDir, "scan"), seg)
+                if (scanFile.exists()) {
+                    scanFile.delete()
+                }
+                val legacyFile = File(File(app.cacheDir, "scan_temp"), seg)
+                if (legacyFile.exists()) {
+                    legacyFile.delete()
                 }
             }
         }
+    }
+
+    companion object {
+        private const val KEY_SCAN_PENDING_CAMERA_URI = "scan_pending_camera_uri"
+        private const val KEY_SCAN_PENDING_CAMERA_TYPE = "scan_pending_camera_type"
+        private const val KEY_SCAN_PENDING_GALLERY_TYPE = "scan_pending_gallery_type"
+        private const val KEY_SCAN_USG_URIS = "scan_usg_uris"
+        private const val KEY_SCAN_PATHOLOGY_URIS = "scan_pathology_uris"
     }
 }

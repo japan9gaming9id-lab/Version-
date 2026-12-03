@@ -317,6 +317,12 @@
     <string name="scan_discard_msg">You have unsaved scanned patient rows. Leave this screen and discard them?</string>
     <string name="scan_pay_commission_now">Pay commission now on save</string>
     <string name="scan_saving_entries">Saving entries…</string>
+    <string name="scan_try_again">Try again</string>
+    <string name="scan_remove_photo">Remove photo</string>
+    <string name="scan_err_file_not_found">File not found</string>
+    <string name="scan_err_format_unsupported">Format not supported</string>
+    <string name="scan_err_image_too_large">Image too large</string>
+    <string name="scan_err_permission_denied">Permission denied</string>
 
     <!-- General -->
     <string name="ok">OK</string>
