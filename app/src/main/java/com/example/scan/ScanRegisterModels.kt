@@ -1,0 +1,51 @@
+package com.example.scan
+
+import com.example.domain.DateUtils
+import com.example.domain.MergedPatientEntry
+import com.example.domain.RegisterPageType
+
+enum class PageReadStatus {
+    PENDING,
+    READING,
+    DONE,
+    ERROR
+}
+
+data class RegisterPagePhoto(
+    val id: String,
+    val uriString: String,
+    val pageType: RegisterPageType,
+    val rotationDegrees: Int = 0,
+    val status: PageReadStatus = PageReadStatus.PENDING,
+    val errorMessage: String? = null,
+    val extractedRows: List<GeminiRegisterRow> = emptyList()
+)
+
+data class ScanRegisterUiState(
+    val entryDate: String = DateUtils.todayIso(),
+    val isDateValid: Boolean = true,
+    val usgPages: List<RegisterPagePhoto> = emptyList(),
+    val pathologyPages: List<RegisterPagePhoto> = emptyList(),
+    val isReading: Boolean = false,
+    val readingCurrent: Int = 0,
+    val readingTotal: Int = 0,
+    val reviewEntries: List<MergedPatientEntry> = emptyList(),
+    val hasReadAtLeastOnce: Boolean = false,
+    val isSaving: Boolean = false,
+    val savedCount: Int? = null,
+    val saveError: String? = null,
+    val payCommissionNow: Boolean = true,
+    val payCheckboxTouched: Boolean = false
+) {
+    val allPages: List<RegisterPagePhoto> get() = usgPages + pathologyPages
+    val failedPages: List<RegisterPagePhoto> get() = allPages.filter { it.status == PageReadStatus.ERROR }
+    val hasPages: Boolean get() = usgPages.isNotEmpty() || pathologyPages.isNotEmpty()
+    val problemRowCount: Int get() = reviewEntries.count { it.hasProblem }
+    val hasUnsavedReviewData: Boolean get() = reviewEntries.isNotEmpty() && savedCount == null
+    val canSaveAll: Boolean
+        get() = reviewEntries.isNotEmpty() &&
+            problemRowCount == 0 &&
+            isDateValid &&
+            !isReading &&
+            !isSaving
+}

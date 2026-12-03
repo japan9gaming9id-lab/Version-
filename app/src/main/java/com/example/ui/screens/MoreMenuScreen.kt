@@ -21,6 +21,7 @@ import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.CleaningServices
+import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.EventBusy
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Groups
@@ -58,6 +59,7 @@ data class MoreRouteItem(
 object MoreRoutes {
     const val DOCTOR_COMMISSION = "doctor_commission"
     const val ALL_DOCTORS_COMMISSION = "all_doctors_commission"
+    const val SCAN_REGISTER_PAGES = "scan_register_pages"
     const val TESTS_CATALOG = "tests_catalog"
     const val SPECIAL_RATES = "special_rates"
     const val REPORTS = "reports"
@@ -81,6 +83,7 @@ fun MoreMenuScreen(
     val items = listOf(
         MoreRouteItem(MoreRoutes.DOCTOR_COMMISSION, R.string.doctor_commission_title, R.string.doctor_commission_sub, Icons.AutoMirrored.Outlined.ReceiptLong),
         MoreRouteItem(MoreRoutes.ALL_DOCTORS_COMMISSION, R.string.all_doctors_commission_title, R.string.all_doctors_commission_sub, Icons.Outlined.Groups),
+        MoreRouteItem(MoreRoutes.SCAN_REGISTER_PAGES, R.string.scan_register_pages_title, R.string.scan_register_pages_sub, Icons.Outlined.DocumentScanner),
         MoreRouteItem(MoreRoutes.TESTS_CATALOG, R.string.tests_catalog, R.string.tests_catalog_sub, Icons.Outlined.MedicalServices),
         MoreRouteItem(MoreRoutes.SPECIAL_RATES, R.string.special_rates_title, R.string.special_rates_sub, Icons.Outlined.Percent),
         MoreRouteItem(MoreRoutes.REPORTS, R.string.reports_title, R.string.reports_sub, Icons.Outlined.Assessment),

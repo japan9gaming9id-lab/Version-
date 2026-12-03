@@ -27,6 +27,7 @@ import com.example.data.local.entity.PatientEntryWithDetails
 import com.example.data.local.entity.PaymentEntity
 import com.example.data.local.entity.TestCatalogEntity
 import com.example.data.model.CommissionRateType
+import com.example.data.model.Gender
 import com.example.data.model.PaymentMethod
 import com.example.data.repository.DoctorBalanceSummary
 import com.example.data.repository.DoctorDebugSnapshot
@@ -34,20 +35,35 @@ import com.example.data.repository.DuplicateCleanupResult
 import com.example.data.repository.DuplicateScanPreview
 import com.example.data.repository.EntrySaveRequest
 import com.example.data.repository.EntrySaveResult
+import com.example.data.repository.EntryTestDraft
 import com.example.data.repository.MonthLockedException
 import com.example.data.repository.OverpaymentException
 import com.example.domain.AllDoctorsCommissionReport
 import com.example.domain.DateUtils
 import com.example.domain.DoctorCommissionReport
+import com.example.domain.DoctorMatchResult
+import com.example.domain.MatchedTestLine
+import com.example.domain.MergedPatientEntry
 import com.example.domain.MoneyUtils
+import com.example.domain.RegisterMatcher
+import com.example.domain.RegisterMerger
+import com.example.domain.RegisterPageType
+import com.example.domain.SourcePatientRow
+import com.example.domain.TestMatchResult
 import com.example.pdf.AllDoctorsPdfGenerator
 import com.example.pdf.DoctorStatementPdfGenerator
 import com.example.pdf.ReportPdfGenerator
+import com.example.scan.GeminiRegisterScanner
+import com.example.scan.PageReadStatus
+import com.example.scan.RegisterPagePhoto
+import com.example.scan.ScanRegisterUiState
 import com.example.security.PinHasher
 import com.example.ui.theme.AppLanguage
 import com.example.ui.theme.ThemeMode
 import com.example.worker.AutoBackupWorker
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -59,10 +75,12 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.YearMonth
+import java.util.UUID
 
 data class DayCountPoint(
     val dateIso: String,
@@ -156,6 +174,10 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isCleaningDuplicates = MutableStateFlow(false)
     val isCleaningDuplicates: StateFlow<Boolean> = _isCleaningDuplicates.asStateFlow()
+
+    private val _scanState = MutableStateFlow(ScanRegisterUiState())
+    val scanState: StateFlow<ScanRegisterUiState> = _scanState.asStateFlow()
+    private var scanPagesJob: Job? = null
 
     @Volatile
     private var ignoreNextLock: Boolean = false
@@ -279,6 +301,9 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
             _isAppLocked.value = initialPrefs.appLockEnabled && initialPrefs.hasPinConfigured
             val roomSettings = repository.getSettings()
             settingsStore.setAutoPaySettings(roomSettings.autoPayOnEntrySave, roomSettings.autoPayMethod)
+            _scanState.update { state ->
+                if (state.payCheckboxTouched) state else state.copy(payCommissionNow = roomSettings.autoPayOnEntrySave)
+            }
             repository.seedStandardTestsOnFreshInstallIfEmpty(initialPrefs.standardCatalogSeeded) {
                 settingsStore.markStandardCatalogSeeded()
             }
@@ -384,6 +409,13 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setLanguage(language: AppLanguage) {
         viewModelScope.launch { settingsStore.setLanguage(language) }
+    }
+
+    fun setGeminiSettings(apiKey: String, model: String) {
+        viewModelScope.launch {
+            settingsStore.setGeminiSettings(apiKey, model)
+            emitMessage("Gemini settings saved")
+        }
     }
 
     fun updateCommissionSettings(
@@ -1334,5 +1366,505 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
         val current = YearMonth.now()
         val rolling = (0..11).map { current.minusMonths(it.toLong()).toString() }
         return (rolling + fromEntries + fromPayments + fromLocked).distinct().sortedDescending()
+    }
+
+    // ---- Scan Register Pages Workflow ----
+
+    fun setScanEntryDate(dateIso: String) {
+        _scanState.update { it.copy(entryDate = dateIso, saveError = null) }
+    }
+
+    fun setScanDateValid(valid: Boolean) {
+        _scanState.update { it.copy(isDateValid = valid) }
+    }
+
+    fun setScanPayCommissionNow(enabled: Boolean) {
+        _scanState.update { it.copy(payCommissionNow = enabled, payCheckboxTouched = true) }
+    }
+
+    fun addScanPhotos(pageType: RegisterPageType, uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val added = uris.map { uri ->
+            RegisterPagePhoto(
+                id = UUID.randomUUID().toString(),
+                uriString = uri.toString(),
+                pageType = pageType
+            )
+        }
+        _scanState.update { state ->
+            when (pageType) {
+                RegisterPageType.USG -> state.copy(usgPages = state.usgPages + added, savedCount = null, saveError = null)
+                RegisterPageType.PATHOLOGY -> state.copy(pathologyPages = state.pathologyPages + added, savedCount = null, saveError = null)
+            }
+        }
+    }
+
+    fun rotateScanPhoto90(pageId: String) {
+        _scanState.update { state ->
+            val updater: (RegisterPagePhoto) -> RegisterPagePhoto = { p ->
+                if (p.id == pageId) {
+                    p.copy(
+                        rotationDegrees = (p.rotationDegrees + 90) % 360,
+                        status = PageReadStatus.PENDING,
+                        errorMessage = null
+                    )
+                } else {
+                    p
+                }
+            }
+            state.copy(
+                usgPages = state.usgPages.map(updater),
+                pathologyPages = state.pathologyPages.map(updater)
+            )
+        }
+    }
+
+    fun removeScanPhoto(pageId: String) {
+        val target = _scanState.value.allPages.firstOrNull { it.id == pageId }
+        if (target != null) {
+            deleteTempScanUriIfOwned(target.uriString)
+        }
+        _scanState.update { state ->
+            state.copy(
+                usgPages = state.usgPages.filterNot { it.id == pageId },
+                pathologyPages = state.pathologyPages.filterNot { it.id == pageId }
+            )
+        }
+    }
+
+    fun startReadScanPages(retryOnlyPageId: String? = null) {
+        if (_scanState.value.isReading) return
+        val prefs = preferences.value
+        val apiKey = prefs.geminiApiKey.trim()
+        val model = prefs.geminiModel.trim().ifBlank { AppPreferences.DEFAULT_GEMINI_MODEL }
+        if (apiKey.isBlank()) {
+            emitMessage("Add API key in Settings")
+            return
+        }
+
+        val currentAll = _scanState.value.allPages
+        if (currentAll.isEmpty()) return
+
+        val forceAll = retryOnlyPageId == null && currentAll.all { it.status == PageReadStatus.DONE }
+        val targetIds: Set<String> = when {
+            retryOnlyPageId != null -> setOf(retryOnlyPageId)
+            forceAll -> currentAll.map { it.id }.toSet()
+            else -> currentAll.filter { it.status != PageReadStatus.DONE }.map { it.id }.toSet()
+        }
+        if (targetIds.isEmpty()) return
+
+        val pagesToRead = currentAll.filter { it.id in targetIds }
+        scanPagesJob?.cancel()
+        scanPagesJob = viewModelScope.launch {
+            _scanState.update { state ->
+                val resetStatus: (RegisterPagePhoto) -> RegisterPagePhoto = { p ->
+                    if (p.id in targetIds) {
+                        p.copy(status = PageReadStatus.PENDING, errorMessage = null, extractedRows = emptyList())
+                    } else {
+                        p
+                    }
+                }
+                state.copy(
+                    usgPages = state.usgPages.map(resetStatus),
+                    pathologyPages = state.pathologyPages.map(resetStatus),
+                    isReading = true,
+                    readingCurrent = 0,
+                    readingTotal = pagesToRead.size,
+                    savedCount = null,
+                    saveError = null
+                )
+            }
+
+            try {
+                pagesToRead.forEachIndexed { idx, page ->
+                    _scanState.update { state ->
+                        val markReading: (RegisterPagePhoto) -> RegisterPagePhoto = { p ->
+                            if (p.id == page.id) p.copy(status = PageReadStatus.READING, errorMessage = null) else p
+                        }
+                        state.copy(
+                            usgPages = state.usgPages.map(markReading),
+                            pathologyPages = state.pathologyPages.map(markReading),
+                            readingCurrent = idx + 1,
+                            readingTotal = pagesToRead.size
+                        )
+                    }
+
+                    val result = GeminiRegisterScanner.scanPageImage(
+                        context = app,
+                        uri = Uri.parse(page.uriString),
+                        extraRotationDegrees = page.rotationDegrees,
+                        apiKey = apiKey,
+                        model = model
+                    )
+
+                    _scanState.update { state ->
+                        val markResult: (RegisterPagePhoto) -> RegisterPagePhoto = { p ->
+                            if (p.id == page.id) {
+                                if (result.isSuccess) {
+                                    p.copy(
+                                        status = PageReadStatus.DONE,
+                                        errorMessage = null,
+                                        extractedRows = result.rows
+                                    )
+                                } else {
+                                    p.copy(
+                                        status = PageReadStatus.ERROR,
+                                        errorMessage = result.errorMessage ?: "Scan failed",
+                                        extractedRows = emptyList()
+                                    )
+                                }
+                            } else {
+                                p
+                            }
+                        }
+                        state.copy(
+                            usgPages = state.usgPages.map(markResult),
+                            pathologyPages = state.pathologyPages.map(markResult)
+                        )
+                    }
+                }
+                rebuildMergedReviewRows()
+            } catch (_: CancellationException) {
+                _scanState.update { state ->
+                    val resetReading: (RegisterPagePhoto) -> RegisterPagePhoto = { p ->
+                        if (p.status == PageReadStatus.READING) p.copy(status = PageReadStatus.PENDING) else p
+                    }
+                    state.copy(
+                        usgPages = state.usgPages.map(resetReading),
+                        pathologyPages = state.pathologyPages.map(resetReading),
+                        isReading = false
+                    )
+                }
+                if (_scanState.value.allPages.any { it.status == PageReadStatus.DONE }) {
+                    rebuildMergedReviewRows()
+                }
+            } finally {
+                _scanState.update { it.copy(isReading = false) }
+            }
+        }
+    }
+
+    fun cancelScanReading() {
+        scanPagesJob?.cancel()
+        _scanState.update { state ->
+            val resetReading: (RegisterPagePhoto) -> RegisterPagePhoto = { p ->
+                if (p.status == PageReadStatus.READING) p.copy(status = PageReadStatus.PENDING) else p
+            }
+            state.copy(
+                usgPages = state.usgPages.map(resetReading),
+                pathologyPages = state.pathologyPages.map(resetReading),
+                isReading = false
+            )
+        }
+    }
+
+    private fun rebuildMergedReviewRows() {
+        val state = _scanState.value
+        val activeDocs = activeDoctors.value.ifEmpty { doctors.value }
+        val activeCatalog = activeTests.value.ifEmpty { tests.value }
+
+        fun convertPage(pages: List<RegisterPagePhoto>, pageType: RegisterPageType): List<SourcePatientRow> {
+            return pages.filter { it.status == PageReadStatus.DONE }.flatMapIndexed { pageIdx, page ->
+                page.extractedRows.map { rawRow ->
+                    val docMatch = RegisterMatcher.matchDoctor(rawRow.doctorName, activeDocs)
+                    val matchedTests = rawRow.tests.map { rawTest ->
+                        val testMatch = RegisterMatcher.matchTest(rawTest, pageType, activeCatalog)
+                        MatchedTestLine(
+                            pageType = pageType,
+                            rawTestName = rawTest,
+                            matchResult = testMatch
+                        )
+                    }
+                    SourcePatientRow(
+                        pageType = pageType,
+                        pageIndex = pageIdx,
+                        rawPatientName = rawRow.patientName,
+                        rawAge = rawRow.age,
+                        parsedAge = RegisterMerger.parseAgeInt(rawRow.age),
+                        rawDoctorName = rawRow.doctorName,
+                        doctorMatch = docMatch,
+                        tests = matchedTests
+                    )
+                }
+            }
+        }
+
+        val usgSources = convertPage(state.usgPages, RegisterPageType.USG)
+        val pathSources = convertPage(state.pathologyPages, RegisterPageType.PATHOLOGY)
+        val merged = RegisterMerger.mergeRegisterRows(usgSources, pathSources)
+
+        _scanState.update {
+            it.copy(
+                reviewEntries = merged,
+                hasReadAtLeastOnce = true
+            )
+        }
+    }
+
+    fun updateScannedPatientName(entryId: String, name: String) {
+        _scanState.update { state ->
+            state.copy(
+                reviewEntries = state.reviewEntries.map { entry ->
+                    if (entry.id == entryId) entry.copy(patientName = name) else entry
+                },
+                saveError = null
+            )
+        }
+    }
+
+    fun updateScannedPatientAge(entryId: String, age: String) {
+        val digitsOnly = age.filter { it.isDigit() }.take(3)
+        _scanState.update { state ->
+            state.copy(
+                reviewEntries = state.reviewEntries.map { entry ->
+                    if (entry.id == entryId) entry.copy(age = digitsOnly) else entry
+                },
+                saveError = null
+            )
+        }
+    }
+
+    fun updateScannedPatientGender(entryId: String, gender: Gender?) {
+        _scanState.update { state ->
+            state.copy(
+                reviewEntries = state.reviewEntries.map { entry ->
+                    if (entry.id == entryId) entry.copy(gender = gender) else entry
+                }
+            )
+        }
+    }
+
+    fun setScannedDoctor(entryId: String, doctor: DoctorEntity?) {
+        val nextMatch = if (doctor == null) DoctorMatchResult.Self else DoctorMatchResult.Matched(doctor)
+        _scanState.update { state ->
+            state.copy(
+                reviewEntries = state.reviewEntries.map { entry ->
+                    if (entry.id == entryId) entry.copy(doctorMatch = nextMatch) else entry
+                },
+                saveError = null
+            )
+        }
+    }
+
+    fun updateScannedTestMatch(entryId: String, lineId: String, test: TestCatalogEntity) {
+        _scanState.update { state ->
+            state.copy(
+                reviewEntries = state.reviewEntries.map { entry ->
+                    if (entry.id != entryId) entry else {
+                        entry.copy(
+                            tests = entry.tests.map { line ->
+                                if (line.lineId != lineId) line else {
+                                    line.copy(
+                                        matchResult = TestMatchResult.Matched(test),
+                                        matchedTest = test,
+                                        catalogPricePaise = test.defaultPricePaise,
+                                        entryPricePaise = test.defaultPricePaise
+                                    )
+                                }
+                            }
+                        )
+                    }
+                },
+                saveError = null
+            )
+        }
+    }
+
+    fun updateScannedTestPrice(entryId: String, lineId: String, pricePaise: Long) {
+        _scanState.update { state ->
+            state.copy(
+                reviewEntries = state.reviewEntries.map { entry ->
+                    if (entry.id != entryId) entry else {
+                        entry.copy(
+                            tests = entry.tests.map { line ->
+                                if (line.lineId != lineId) line else line.copy(entryPricePaise = pricePaise.coerceAtLeast(0L))
+                            }
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun addScannedTest(entryId: String, test: TestCatalogEntity) {
+        val pageType = if (test.department == com.example.data.model.TestDepartment.USG) {
+            RegisterPageType.USG
+        } else {
+            RegisterPageType.PATHOLOGY
+        }
+        val newLine = MatchedTestLine(
+            pageType = pageType,
+            rawTestName = test.name,
+            matchResult = TestMatchResult.Matched(test),
+            matchedTest = test,
+            catalogPricePaise = test.defaultPricePaise,
+            entryPricePaise = test.defaultPricePaise
+        )
+        _scanState.update { state ->
+            state.copy(
+                reviewEntries = state.reviewEntries.map { entry ->
+                    if (entry.id == entryId) entry.copy(tests = entry.tests + newLine) else entry
+                },
+                saveError = null
+            )
+        }
+    }
+
+    fun removeScannedTest(entryId: String, lineId: String) {
+        _scanState.update { state ->
+            state.copy(
+                reviewEntries = state.reviewEntries.map { entry ->
+                    if (entry.id == entryId) {
+                        entry.copy(tests = entry.tests.filterNot { it.lineId == lineId })
+                    } else {
+                        entry
+                    }
+                }
+            )
+        }
+    }
+
+    fun removeScannedEntry(entryId: String) {
+        _scanState.update { state ->
+            state.copy(
+                reviewEntries = state.reviewEntries.filterNot { it.id == entryId },
+                saveError = null
+            )
+        }
+    }
+
+    fun splitScannedEntry(entryId: String) {
+        _scanState.update { state ->
+            val updated = mutableListOf<MergedPatientEntry>()
+            state.reviewEntries.forEach { entry ->
+                if (entry.id == entryId && entry.canSplit) {
+                    updated.addAll(RegisterMerger.splitMergedEntry(entry))
+                } else {
+                    updated.add(entry)
+                }
+            }
+            state.copy(reviewEntries = updated)
+        }
+    }
+
+    fun mergeScannedEntries(sourceId: String, targetId: String) {
+        if (sourceId == targetId) return
+        _scanState.update { state ->
+            val source = state.reviewEntries.firstOrNull { it.id == sourceId } ?: return@update state
+            val target = state.reviewEntries.firstOrNull { it.id == targetId } ?: return@update state
+            val merged = RegisterMerger.mergeTwoEntries(primary = target, secondary = source)
+            val nextList = state.reviewEntries.mapNotNull { entry ->
+                when (entry.id) {
+                    targetId -> merged
+                    sourceId -> null
+                    else -> entry
+                }
+            }
+            state.copy(reviewEntries = nextList, saveError = null)
+        }
+    }
+
+    fun saveAllScannedEntries() {
+        val state = _scanState.value
+        if (!state.canSaveAll || state.isSaving) return
+
+        val commSettingsSnapshot = commissionSettings.value
+        val requests = try {
+            state.reviewEntries.map { row ->
+                val doctorId = when (val dm = row.doctorMatch) {
+                    is DoctorMatchResult.Matched -> dm.doctor.id
+                    DoctorMatchResult.Self -> null
+                    is DoctorMatchResult.ChooseDoctor,
+                    is DoctorMatchResult.NotMatched -> throw IllegalStateException("Resolve all doctors first")
+                }
+                val testDrafts = row.tests.map { line ->
+                    val matched = line.matchedTest ?: throw IllegalStateException("Resolve all tests first")
+                    EntryTestDraft(
+                        draftId = line.lineId,
+                        testId = matched.id,
+                        testName = matched.name,
+                        category = matched.category,
+                        level = matched.level,
+                        department = matched.department,
+                        catalogPricePaise = line.catalogPricePaise,
+                        entryPricePaise = line.entryPricePaise.coerceAtLeast(0L)
+                    )
+                }
+                EntrySaveRequest(
+                    existingEntryId = null,
+                    entryDate = state.entryDate,
+                    patientName = row.patientName.trim(),
+                    patientAge = RegisterMerger.parseAgeInt(row.age),
+                    patientGender = row.gender ?: Gender.OTHER,
+                    patientMobile = "",
+                    doctorId = doctorId,
+                    tests = testDrafts,
+                    discountPaise = 0L,
+                    manualOverrideType = CommissionRateType.NONE,
+                    manualOverrideValue = 0L,
+                    notes = "",
+                    payCommissionNow = state.payCommissionNow,
+                    autoPayMethod = commSettingsSnapshot.autoPayMethod
+                )
+            }
+        } catch (e: Exception) {
+            _scanState.update { it.copy(saveError = e.message ?: "Resolve issues before saving") }
+            return
+        }
+
+        viewModelScope.launch {
+            _scanState.update { it.copy(isSaving = true, saveError = null) }
+            try {
+                val results = repository.savePatientEntriesAtomic(requests)
+                state.allPages.forEach { deleteTempScanUriIfOwned(it.uriString) }
+                _scanState.update {
+                    ScanRegisterUiState(
+                        entryDate = it.entryDate,
+                        isDateValid = it.isDateValid,
+                        savedCount = results.size,
+                        payCommissionNow = commSettingsSnapshot.autoPayOnEntrySave
+                    )
+                }
+                emitMessage("${results.size} entries saved")
+            } catch (e: MonthLockedException) {
+                _scanState.update {
+                    it.copy(
+                        isSaving = false,
+                        saveError = "Month ${e.monthKey} is locked. Unlock it first."
+                    )
+                }
+            } catch (e: Exception) {
+                _scanState.update {
+                    it.copy(
+                        isSaving = false,
+                        saveError = e.message ?: "Failed to save scanned entries"
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissScanSavedDialog() {
+        _scanState.update { it.copy(savedCount = null) }
+    }
+
+    fun clearScanSession() {
+        scanPagesJob?.cancel()
+        _scanState.value.allPages.forEach { deleteTempScanUriIfOwned(it.uriString) }
+        val autoPayDefault = commissionSettings.value.autoPayOnEntrySave
+        _scanState.value = ScanRegisterUiState(payCommissionNow = autoPayDefault)
+    }
+
+    private fun deleteTempScanUriIfOwned(uriString: String) {
+        runCatching {
+            val uri = Uri.parse(uriString)
+            val seg = uri.lastPathSegment ?: return@runCatching
+            if (uriString.contains("scan_temp")) {
+                val file = File(File(app.cacheDir, "scan_temp"), seg)
+                if (file.exists()) {
+                    file.delete()
+                }
+            }
+        }
     }
 }

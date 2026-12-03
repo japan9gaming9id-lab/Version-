@@ -74,6 +74,7 @@ import com.example.ui.screens.PatientEntryScreen
 import com.example.ui.screens.PaymentsScreen
 import com.example.ui.screens.RemoveDuplicatesScreen
 import com.example.ui.screens.ReportsScreen
+import com.example.ui.screens.ScanRegisterScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SpecialRatesScreen
 import com.example.ui.screens.TestsCatalogScreen
@@ -250,6 +251,7 @@ fun MedicoRootApp(viewModel: LabViewModel) {
                                             onNewEntry = { navController.navigate(AppRoutes.PATIENT_ENTRY_NEW) },
                                             onOpenDoctorCommission = { navController.navigate(MoreRoutes.DOCTOR_COMMISSION) },
                                             onOpenAllDoctorsCommission = { navController.navigate(MoreRoutes.ALL_DOCTORS_COMMISSION) },
+                                            onOpenScanRegister = { navController.navigate(MoreRoutes.SCAN_REGISTER_PAGES) },
                                             onOpenBackup = { navController.navigate(MoreRoutes.BACKUP_RESTORE) },
                                             onOpenDoctorDetail = { docId -> navController.navigate("doctor_detail/$docId") },
                                             onOpenEntries = { navigateTab(AppRoutes.TAB_ENTRIES) }
@@ -352,6 +354,14 @@ fun MedicoRootApp(viewModel: LabViewModel) {
                                                     "${MoreRoutes.DOCTOR_COMMISSION}?doctorId=$encodedDocId&fromDate=$encodedFrom&toDate=$encodedTo&preset=${preset.name}&department=${dept.name}"
                                                 )
                                             },
+                                            onBack = { navController.popBackStack() }
+                                        )
+                                    }
+                                    composable(MoreRoutes.SCAN_REGISTER_PAGES) {
+                                        ScanRegisterScreen(
+                                            viewModel = viewModel,
+                                            onNavigateToSettings = { navController.navigate(MoreRoutes.SETTINGS) },
+                                            onOpenEntries = { navigateTab(AppRoutes.TAB_ENTRIES) },
                                             onBack = { navController.popBackStack() }
                                         )
                                     }

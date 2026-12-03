@@ -281,6 +281,43 @@
     <string name="date_error_future">भविष्य की तारीख की अनुमति नहीं है</string>
     <string name="date_error_month_locked">यह महीना लॉक है</string>
 
+    <!-- Scan Register Pages & Gemini Settings -->
+    <string name="scan_register_pages_title">रजिस्टर पेज स्कैन करें</string>
+    <string name="scan_register_pages_sub">हस्तलिखित USG व पैथोलॉजी रजिस्टर स्कैन करें</string>
+    <string name="gemini_settings_title">जेमिनी रजिस्टर स्कैनर</string>
+    <string name="gemini_api_key">जेमिनी API कुंजी</string>
+    <string name="gemini_model_name">जेमिनी मॉडल नाम</string>
+    <string name="scan_internet_note">हस्तलेखन पढ़ने के लिए फ़ोटो Google Gemini को भेजे जाते हैं। इंटरनेट आवश्यक है।</string>
+    <string name="scan_add_api_key_msg">सेटिंग्स में API कुंजी जोड़ें</string>
+    <string name="scan_open_settings">सेटिंग्स खोलें</string>
+    <string name="scan_usg_pages">USG पेज</string>
+    <string name="scan_pathology_pages">पैथोलॉजी पेज</string>
+    <string name="scan_camera">कैमरा</string>
+    <string name="scan_gallery">गैलरी</string>
+    <string name="scan_rotate_90">90° घुमाएँ</string>
+    <string name="scan_read_pages">पेज पढ़ें</string>
+    <string name="scan_reading_progress_fmt">पेज %1$d / %2$d पढ़ा जा रहा है</string>
+    <string name="scan_retry_page">पुनः प्रयास</string>
+    <string name="scan_clear_pages">सभी साफ़ करें</string>
+    <string name="scan_review_title">निकाले गए मरीज़ों की समीक्षा करें</string>
+    <string name="scan_empty_review">USG या पैथोलॉजी रजिस्टर पेज अपलोड करें और पेज पढ़ें पर टैप करें।</string>
+    <string name="scan_not_matched">मिलान नहीं हुआ</string>
+    <string name="scan_choose_doctor">डॉक्टर चुनें</string>
+    <string name="scan_check_badge">जांचें</string>
+    <string name="scan_split_row">अलग करें</string>
+    <string name="scan_merge_row">मर्ज करें</string>
+    <string name="scan_merge_with_title">मरीज़ पंक्ति किसके साथ मर्ज करें…</string>
+    <string name="scan_problem_rows_fmt">सहेजने से पहले %1$d पंक्तियों को ठीक करें</string>
+    <string name="scan_save_all_fmt">सभी सहेजें (%1$d)</string>
+    <string name="scan_save_confirm_title">स्कैन की गई प्रविष्टियाँ सहेजें?</string>
+    <string name="scan_save_confirm_msg_fmt">%2$s के लिए %1$d प्रविष्टियाँ सहेजें?</string>
+    <string name="scan_saved_success_fmt">%1$d प्रविष्टियाँ सहेजी गईं</string>
+    <string name="scan_open_entries">प्रविष्टियाँ खोलें</string>
+    <string name="scan_discard_title">स्कैन की गई प्रविष्टियाँ छोड़ें?</string>
+    <string name="scan_discard_msg">आपके पास असहेजी स्कैन की गई मरीज़ प्रविष्टियाँ हैं। क्या आप बाहर जाना चाहते हैं?</string>
+    <string name="scan_pay_commission_now">सहेजते समय कमीशन स्वतः भुगतान करें</string>
+    <string name="scan_saving_entries">प्रविष्टियाँ सहेजी जा रही हैं…</string>
+
     <!-- General -->
     <string name="ok">ठीक है</string>
     <string name="confirm">पुष्टि करें</string>

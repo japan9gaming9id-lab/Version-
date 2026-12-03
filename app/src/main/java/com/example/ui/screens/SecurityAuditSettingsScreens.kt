@@ -29,6 +29,8 @@ import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -57,6 +59,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
@@ -91,6 +94,9 @@ fun SettingsScreen(
     var pathologyPct by remember(commSettings) { mutableStateOf(MoneyUtils.bpsToEditablePercent(commSettings.pathologyPercentBps)) }
     var xrayPct by remember(commSettings) { mutableStateOf(MoneyUtils.bpsToEditablePercent(commSettings.xrayPercentBps)) }
     var globalPct by remember(commSettings) { mutableStateOf(MoneyUtils.bpsToEditablePercent(commSettings.globalPercentBps)) }
+    var geminiApiKeyInput by remember(prefs.geminiApiKey) { mutableStateOf(prefs.geminiApiKey) }
+    var geminiModelInput by remember(prefs.geminiModel) { mutableStateOf(prefs.geminiModel) }
+    var showGeminiApiKey by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -268,6 +274,64 @@ fun SettingsScreen(
                                 onClick = { viewModel.setLanguage(AppLanguage.HINDI) },
                                 label = { Text(str(R.string.lang_hindi)) }
                             )
+                        }
+                    }
+                }
+            }
+
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 1.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = str(R.string.gemini_settings_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = str(R.string.scan_internet_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedTextField(
+                            value = geminiApiKeyInput,
+                            onValueChange = { geminiApiKeyInput = it },
+                            label = { Text(str(R.string.gemini_api_key)) },
+                            visualTransformation = if (showGeminiApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(onClick = { showGeminiApiKey = !showGeminiApiKey }) {
+                                    Icon(
+                                        imageVector = if (showGeminiApiKey) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                        contentDescription = str(R.string.gemini_api_key)
+                                    )
+                                }
+                            },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_gemini_api_key_input")
+                        )
+                        OutlinedTextField(
+                            value = geminiModelInput,
+                            onValueChange = { geminiModelInput = it },
+                            label = { Text(str(R.string.gemini_model_name)) },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_gemini_model_input")
+                        )
+                        Button(
+                            onClick = { viewModel.setGeminiSettings(geminiApiKeyInput, geminiModelInput) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_save_gemini_btn")
+                        ) {
+                            Text(str(R.string.save))
                         }
                     }
                 }

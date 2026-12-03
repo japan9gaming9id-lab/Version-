@@ -1,0 +1,877 @@
+package com.example.ui.screens
+
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.CallSplit
+import androidx.compose.material.icons.automirrored.outlined.RotateRight
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Merge
+import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.local.entity.DoctorEntity
+import com.example.data.model.Gender
+import com.example.domain.CommissionEngine
+import com.example.domain.DoctorMatchResult
+import com.example.domain.MatchedTestLine
+import com.example.domain.MergedPatientEntry
+import com.example.domain.MoneyUtils
+import com.example.domain.RegisterPageType
+import com.example.scan.GeminiRegisterScanner
+import com.example.scan.PageReadStatus
+import com.example.scan.RegisterPagePhoto
+import com.example.ui.components.DepartmentBadge
+import com.example.ui.theme.JetBrainsMono
+import com.example.ui.theme.MedicoAmberTertiary
+import com.example.ui.theme.MedicoEmerald
+import com.example.ui.theme.str
+
+@Composable
+fun ScanPageSectionCard(
+    title: String,
+    pageType: RegisterPageType,
+    pages: List<RegisterPagePhoto>,
+    isReading: Boolean,
+    onCameraClick: () -> Unit,
+    onGalleryClick: () -> Unit,
+    onRotate90: (String) -> Unit,
+    onRemovePage: (String) -> Unit,
+    onRetryPage: (String) -> Unit,
+    tagPrefix: String
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 1.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "$title (${pages.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = onCameraClick,
+                        enabled = !isReading,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("${tagPrefix}_camera_btn")
+                    ) {
+                        Icon(
+                            Icons.Outlined.CameraAlt,
+                            contentDescription = str(R.string.scan_camera),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(str(R.string.scan_camera))
+                    }
+                    OutlinedButton(
+                        onClick = onGalleryClick,
+                        enabled = !isReading,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("${tagPrefix}_gallery_btn")
+                    ) {
+                        Icon(
+                            Icons.Outlined.PhotoLibrary,
+                            contentDescription = str(R.string.scan_gallery),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(str(R.string.scan_gallery))
+                    }
+                }
+            }
+
+            if (pages.isNotEmpty()) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(pages, key = { it.id }) { photo ->
+                        RegisterPhotoThumbnailCard(
+                            photo = photo,
+                            pageType = pageType,
+                            isReading = isReading,
+                            onRotate90 = { onRotate90(photo.id) },
+                            onRemove = { onRemovePage(photo.id) },
+                            onRetry = { onRetryPage(photo.id) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RegisterPhotoThumbnailCard(
+    photo: RegisterPagePhoto,
+    pageType: RegisterPageType,
+    isReading: Boolean,
+    onRotate90: () -> Unit,
+    onRemove: () -> Unit,
+    onRetry: () -> Unit
+) {
+    val context = LocalContext.current
+    var thumbBitmap by remember(photo.id, photo.uriString, photo.rotationDegrees) {
+        mutableStateOf<Bitmap?>(null)
+    }
+
+    LaunchedEffect(photo.id, photo.uriString, photo.rotationDegrees) {
+        val loaded = GeminiRegisterScanner.loadThumbnailBitmap(
+            context = context,
+            uri = Uri.parse(photo.uriString),
+            extraRotationDegrees = photo.rotationDegrees,
+            maxSidePx = 320
+        )
+        thumbBitmap = loaded
+    }
+
+    DisposableEffect(photo.id, thumbBitmap) {
+        val toDispose = thumbBitmap
+        onDispose {
+            if (toDispose != null && !toDispose.isRecycled) {
+                toDispose.recycle()
+            }
+        }
+    }
+
+    val borderColor = when (photo.status) {
+        PageReadStatus.ERROR -> MaterialTheme.colorScheme.error
+        PageReadStatus.DONE -> MedicoEmerald
+        PageReadStatus.READING -> MaterialTheme.colorScheme.primary
+        PageReadStatus.PENDING -> MaterialTheme.colorScheme.outlineVariant
+    }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        modifier = Modifier
+            .width(132.dp)
+            .border(1.5.dp, borderColor, RoundedCornerShape(12.dp))
+    ) {
+        Column(modifier = Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(112.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center
+            ) {
+                val bmp = thumbBitmap
+                if (bmp != null && !bmp.isRecycled) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = "${pageType.name} page",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                }
+
+                if (photo.status == PageReadStatus.READING) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(26.dp),
+                            strokeWidth = 2.5.dp
+                        )
+                    }
+                } else if (photo.status == PageReadStatus.DONE) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MedicoEmerald,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Outlined.CheckCircle,
+                                contentDescription = "Done",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = "${photo.extractedRows.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        }
+                    }
+                } else if (photo.status == PageReadStatus.ERROR) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(4.dp)
+                    ) {
+                        Icon(
+                            Icons.Outlined.ErrorOutline,
+                            contentDescription = "Error",
+                            tint = MaterialTheme.colorScheme.onError,
+                            modifier = Modifier
+                                .padding(3.dp)
+                                .size(14.dp)
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onRotate90,
+                    enabled = !isReading,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Outlined.RotateRight,
+                        contentDescription = str(R.string.scan_rotate_90),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                if (photo.status == PageReadStatus.ERROR && !isReading) {
+                    IconButton(
+                        onClick = onRetry,
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            Icons.Outlined.Refresh,
+                            contentDescription = str(R.string.scan_retry_page),
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onRemove,
+                    enabled = !isReading,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        Icons.Outlined.Close,
+                        contentDescription = str(R.string.delete_action),
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            if (!photo.errorMessage.isNullOrBlank()) {
+                Text(
+                    text = photo.errorMessage,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ScanPatientReviewCard(
+    index: Int,
+    entry: MergedPatientEntry,
+    totalRowCount: Int,
+    previewResult: CommissionEngine.EntryCommissionResult,
+    onNameChange: (String) -> Unit,
+    onAgeChange: (String) -> Unit,
+    onGenderChange: (Gender?) -> Unit,
+    onSelectCandidateDoctor: (DoctorEntity) -> Unit,
+    onOpenDoctorPicker: () -> Unit,
+    onPickTestForLine: (String) -> Unit,
+    onTestPriceChange: (String, Long) -> Unit,
+    onRemoveTestLine: (String) -> Unit,
+    onAddTestClick: () -> Unit,
+    onSplitClick: () -> Unit,
+    onMergeClick: () -> Unit,
+    onRemoveRowClick: () -> Unit
+) {
+    val hasIssue = entry.hasProblem
+    val cardBorderColor = if (hasIssue) {
+        MaterialTheme.colorScheme.error
+    } else if (entry.needsCheck) {
+        MedicoAmberTertiary
+    } else {
+        MaterialTheme.colorScheme.outlineVariant
+    }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 1.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, cardBorderColor, RoundedCornerShape(16.dp))
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Card Header: Row #, Check badge, Split, Merge, Delete
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = "#${index + 1}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = JetBrainsMono
+                    )
+                    if (entry.needsCheck) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MedicoAmberTertiary.copy(alpha = 0.2f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    Icons.Outlined.WarningAmber,
+                                    contentDescription = str(R.string.scan_check_badge),
+                                    tint = MedicoAmberTertiary,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = str(R.string.scan_check_badge),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MedicoAmberTertiary
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (entry.canSplit) {
+                        TextButton(
+                            onClick = onSplitClick,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Outlined.CallSplit,
+                                contentDescription = str(R.string.scan_split_row),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(str(R.string.scan_split_row), style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                    if (totalRowCount > 1) {
+                        TextButton(
+                            onClick = onMergeClick,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Icon(
+                                Icons.Outlined.Merge,
+                                contentDescription = str(R.string.scan_merge_row),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(str(R.string.scan_merge_row), style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                    IconButton(onClick = onRemoveRowClick, modifier = Modifier.size(38.dp)) {
+                        Icon(
+                            Icons.Outlined.DeleteOutline,
+                            contentDescription = str(R.string.delete_action),
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+
+            if (!entry.checkReason.isNullOrBlank()) {
+                Text(
+                    text = entry.checkReason,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MedicoAmberTertiary
+                )
+            }
+
+            // Patient Name + Age Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = entry.patientName,
+                    onValueChange = onNameChange,
+                    label = { Text(str(R.string.patient_name)) },
+                    isError = entry.patientName.isBlank(),
+                    singleLine = true,
+                    modifier = Modifier.weight(2.2f)
+                )
+                OutlinedTextField(
+                    value = entry.age,
+                    onValueChange = onAgeChange,
+                    label = { Text(str(R.string.patient_age)) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            // Optional Gender pills (default empty / null)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "${str(R.string.patient_gender)}:",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.align(Alignment.CenterVertically)
+                )
+                listOf(
+                    Gender.MALE to str(R.string.gender_male),
+                    Gender.FEMALE to str(R.string.gender_female),
+                    Gender.OTHER to str(R.string.gender_other)
+                ).forEach { (g, label) ->
+                    FilterChip(
+                        selected = entry.gender == g,
+                        onClick = { onGenderChange(if (entry.gender == g) null else g) },
+                        label = { Text(label) }
+                    )
+                }
+            }
+
+            // Referring Doctor section
+            DoctorResolutionBlock(
+                doctorMatch = entry.doctorMatch,
+                rawDoctorName = entry.rawDoctorName,
+                onSelectCandidate = onSelectCandidateDoctor,
+                onOpenDoctorPicker = onOpenDoctorPicker
+            )
+
+            HorizontalDivider()
+
+            // Tests list
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "${str(R.string.tests_performed)} (${entry.tests.size})",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                TextButton(
+                    onClick = onAddTestClick,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(str(R.string.add_test).removePrefix("+ "))
+                }
+            }
+
+            if (entry.tests.isEmpty()) {
+                Text(
+                    text = str(R.string.scan_not_matched),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    entry.tests.forEach { line ->
+                        ScannedTestLineEditor(
+                            line = line,
+                            onPickTest = { onPickTestForLine(line.lineId) },
+                            onPriceChange = { newPaise -> onTestPriceChange(line.lineId, newPaise) },
+                            onRemove = { onRemoveTestLine(line.lineId) }
+                        )
+                    }
+                }
+            }
+
+            // Live Total & Commission footer
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${str(R.string.total_billed)}: ${MoneyUtils.formatPaise(previewResult.finalCollectedPaise)}",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontFamily = JetBrainsMono,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "${str(R.string.total_commission)}: ${MoneyUtils.formatPaise(previewResult.totalCommissionPaise)}",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontFamily = JetBrainsMono,
+                        fontWeight = FontWeight.Bold,
+                        color = MedicoEmerald
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DoctorResolutionBlock(
+    doctorMatch: DoctorMatchResult,
+    rawDoctorName: String,
+    onSelectCandidate: (DoctorEntity) -> Unit,
+    onOpenDoctorPicker: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        val statusLabel: String
+        val isError: Boolean
+        val isWarning: Boolean
+        when (doctorMatch) {
+            is DoctorMatchResult.Matched -> {
+                val clinicSuffix = if (doctorMatch.doctor.clinic.isNotBlank()) " (${doctorMatch.doctor.clinic})" else ""
+                statusLabel = "${doctorMatch.doctor.name}$clinicSuffix"
+                isError = false
+                isWarning = false
+            }
+            DoctorMatchResult.Self -> {
+                statusLabel = str(R.string.self_no_doctor)
+                isError = false
+                isWarning = false
+            }
+            is DoctorMatchResult.ChooseDoctor -> {
+                statusLabel = "${str(R.string.scan_choose_doctor)}: ${doctorMatch.rawName}"
+                isError = false
+                isWarning = true
+            }
+            is DoctorMatchResult.NotMatched -> {
+                val rawInfo = if (doctorMatch.rawName.isNotBlank()) " (${doctorMatch.rawName})" else ""
+                statusLabel = "${str(R.string.scan_not_matched)}$rawInfo"
+                isError = true
+                isWarning = false
+            }
+        }
+
+        val containerColor = when {
+            isError -> MaterialTheme.colorScheme.errorContainer
+            isWarning -> MedicoAmberTertiary.copy(alpha = 0.16f)
+            else -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+        }
+        val textColor = when {
+            isError -> MaterialTheme.colorScheme.error
+            isWarning -> MedicoAmberTertiary
+            else -> MaterialTheme.colorScheme.onSecondaryContainer
+        }
+
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = containerColor,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onOpenDoctorPicker)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = str(R.string.referring_doctor),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = statusLabel,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = textColor
+                    )
+                    if (rawDoctorName.isNotBlank() && doctorMatch is DoctorMatchResult.Matched &&
+                        !doctorMatch.doctor.name.equals(rawDoctorName.trim(), ignoreCase = true)
+                    ) {
+                        Text(
+                            text = rawDoctorName,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Text(
+                    text = str(R.string.edit_action),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+
+        if (doctorMatch is DoctorMatchResult.ChooseDoctor) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                doctorMatch.candidates.forEach { candidate ->
+                    val label = if (candidate.clinic.isNotBlank()) {
+                        "${candidate.name} (${candidate.clinic})"
+                    } else {
+                        candidate.name
+                    }
+                    FilterChip(
+                        selected = false,
+                        onClick = { onSelectCandidate(candidate) },
+                        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScannedTestLineEditor(
+    line: MatchedTestLine,
+    onPickTest: () -> Unit,
+    onPriceChange: (Long) -> Unit,
+    onRemove: () -> Unit
+) {
+    var priceText by remember(line.lineId, line.matchedTest?.id) {
+        mutableStateOf(MoneyUtils.paiseToEditableRupees(line.entryPricePaise))
+    }
+
+    val matchedTest = line.matchedTest
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                color = if (matchedTest == null) {
+                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                },
+                shape = RoundedCornerShape(10.dp)
+            )
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .clickable(onClick = onPickTest),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            if (matchedTest != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    DepartmentBadge(department = matchedTest.department)
+                    Text(
+                        text = matchedTest.name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (!line.rawTestName.equals(matchedTest.name, ignoreCase = true)) {
+                    Text(
+                        text = line.rawTestName,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            } else {
+                Text(
+                    text = "${str(R.string.scan_not_matched)}: ${line.rawTestName}",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.error
+                )
+                Text(
+                    text = str(R.string.pick_test),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+
+        if (matchedTest != null) {
+            OutlinedTextField(
+                value = priceText,
+                onValueChange = { raw ->
+                    priceText = raw
+                    val parsed = MoneyUtils.parseRupeesToPaise(raw) ?: 0L
+                    onPriceChange(parsed)
+                },
+                label = { Text("₹") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                modifier = Modifier.width(86.dp)
+            )
+        }
+
+        IconButton(onClick = onRemove, modifier = Modifier.size(36.dp)) {
+            Icon(
+                Icons.Outlined.Close,
+                contentDescription = str(R.string.delete_action),
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun MergeTargetPickerDialog(
+    sourceEntry: MergedPatientEntry,
+    candidates: List<MergedPatientEntry>,
+    onPickTarget: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(str(R.string.scan_merge_with_title)) },
+        text = {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 320.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(candidates, key = { it.id }) { target ->
+                    val docLabel = when (val dm = target.doctorMatch) {
+                        is DoctorMatchResult.Matched -> dm.doctor.name
+                        DoctorMatchResult.Self -> str(R.string.self_no_doctor)
+                        is DoctorMatchResult.ChooseDoctor -> dm.rawName
+                        is DoctorMatchResult.NotMatched -> dm.rawName.ifBlank { str(R.string.scan_not_matched) }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        onClick = { onPickTarget(target.id) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(
+                                text = "${target.patientName.ifBlank { "Unnamed" }} ${if (target.age.isNotBlank()) "(${target.age})" else ""}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "$docLabel • ${target.tests.size} test(s)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(str(R.string.cancel)) }
+        }
+    )
+}

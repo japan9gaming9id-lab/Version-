@@ -34,10 +34,16 @@ data class AppPreferences(
     val standardCatalogSeeded: Boolean = false,
     val standardDoctorsSeeded: Boolean = false,
     val autoPayOnEntrySave: Boolean = true,
-    val autoPayMethod: PaymentMethod = PaymentMethod.CASH
+    val autoPayMethod: PaymentMethod = PaymentMethod.CASH,
+    val geminiApiKey: String = "",
+    val geminiModel: String = DEFAULT_GEMINI_MODEL
 ) {
     val hasPinConfigured: Boolean
         get() = pinSaltBase64.isNotBlank() && pinHashBase64.isNotBlank()
+
+    companion object {
+        const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+    }
 }
 
 class SettingsDataStore(private val context: Context) {
@@ -60,6 +66,8 @@ class SettingsDataStore(private val context: Context) {
         val STANDARD_DOCTORS_SEEDED = booleanPreferencesKey("standard_doctors_seeded")
         val AUTO_PAY_ON_ENTRY_SAVE = booleanPreferencesKey("auto_pay_on_entry_save")
         val AUTO_PAY_METHOD = stringPreferencesKey("auto_pay_method")
+        val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
+        val GEMINI_MODEL = stringPreferencesKey("gemini_model")
     }
 
     val preferencesFlow: Flow<AppPreferences> = context.settingsDataStore.data.map { prefs ->
@@ -82,7 +90,9 @@ class SettingsDataStore(private val context: Context) {
             autoPayOnEntrySave = prefs[Keys.AUTO_PAY_ON_ENTRY_SAVE] ?: true,
             autoPayMethod = prefs[Keys.AUTO_PAY_METHOD]?.let { raw ->
                 runCatching { PaymentMethod.valueOf(raw) }.getOrDefault(PaymentMethod.CASH)
-            } ?: PaymentMethod.CASH
+            } ?: PaymentMethod.CASH,
+            geminiApiKey = prefs[Keys.GEMINI_API_KEY] ?: "",
+            geminiModel = prefs[Keys.GEMINI_MODEL]?.takeIf { it.isNotBlank() } ?: AppPreferences.DEFAULT_GEMINI_MODEL
         )
     }
 
@@ -159,6 +169,13 @@ class SettingsDataStore(private val context: Context) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.AUTO_PAY_ON_ENTRY_SAVE] = enabled
             prefs[Keys.AUTO_PAY_METHOD] = method.name
+        }
+    }
+
+    suspend fun setGeminiSettings(apiKey: String, model: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.GEMINI_API_KEY] = apiKey.trim()
+            prefs[Keys.GEMINI_MODEL] = model.trim().ifBlank { AppPreferences.DEFAULT_GEMINI_MODEL }
         }
     }
 }

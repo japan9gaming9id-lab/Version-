@@ -281,6 +281,43 @@
     <string name="date_error_future">Future dates are not allowed</string>
     <string name="date_error_month_locked">This month is locked</string>
 
+    <!-- Scan Register Pages & Gemini Settings -->
+    <string name="scan_register_pages_title">Scan Register Pages</string>
+    <string name="scan_register_pages_sub">Scan handwritten USG &amp; Pathology registers</string>
+    <string name="gemini_settings_title">Gemini Register Scanner</string>
+    <string name="gemini_api_key">Gemini API key</string>
+    <string name="gemini_model_name">Gemini model name</string>
+    <string name="scan_internet_note">Photos are sent to Google Gemini to read handwriting. Needs internet.</string>
+    <string name="scan_add_api_key_msg">Add API key in Settings</string>
+    <string name="scan_open_settings">Open Settings</string>
+    <string name="scan_usg_pages">USG Page(s)</string>
+    <string name="scan_pathology_pages">Pathology Page(s)</string>
+    <string name="scan_camera">Camera</string>
+    <string name="scan_gallery">Gallery</string>
+    <string name="scan_rotate_90">Rotate 90°</string>
+    <string name="scan_read_pages">Read Pages</string>
+    <string name="scan_reading_progress_fmt">Reading page %1$d of %2$d</string>
+    <string name="scan_retry_page">Retry</string>
+    <string name="scan_clear_pages">Clear All</string>
+    <string name="scan_review_title">Review Extracted Patients</string>
+    <string name="scan_empty_review">Upload USG or Pathology register pages and tap Read Pages.</string>
+    <string name="scan_not_matched">Not matched</string>
+    <string name="scan_choose_doctor">Choose doctor</string>
+    <string name="scan_check_badge">Check</string>
+    <string name="scan_split_row">Split</string>
+    <string name="scan_merge_row">Merge</string>
+    <string name="scan_merge_with_title">Merge Patient Row With…</string>
+    <string name="scan_problem_rows_fmt">%1$d row(s) need attention before saving</string>
+    <string name="scan_save_all_fmt">Save All (%1$d)</string>
+    <string name="scan_save_confirm_title">Save Scanned Entries?</string>
+    <string name="scan_save_confirm_msg_fmt">Save %1$d entries for %2$s?</string>
+    <string name="scan_saved_success_fmt">%1$d entries saved</string>
+    <string name="scan_open_entries">Open Entries</string>
+    <string name="scan_discard_title">Discard Scanned Entries?</string>
+    <string name="scan_discard_msg">You have unsaved scanned patient rows. Leave this screen and discard them?</string>
+    <string name="scan_pay_commission_now">Pay commission now on save</string>
+    <string name="scan_saving_entries">Saving entries…</string>
+
     <!-- General -->
     <string name="ok">OK</string>
     <string name="confirm">Confirm</string>

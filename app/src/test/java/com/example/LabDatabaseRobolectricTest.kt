@@ -1156,4 +1156,201 @@ class LabDatabaseRobolectricTest {
             groupedPdf.delete()
         }
     }
+
+    @Test
+    fun `gemini register response parser handles valid markdown wrapped empty invalid and error json`() {
+        // 1. Valid structured JSON response
+        val validJson = """
+            {
+              "candidates": [
+                {
+                  "content": {
+                    "parts": [
+                      {
+                        "text": "{\"rows\":[{\"patientName\":\"Ram Kumar\",\"age\":\"35\",\"doctorName\":\"P.K Sarkar\",\"tests\":[\"W/A\",\"LFT\"]},{\"patientName\":\"Sita Devi\",\"age\":\"\",\"doctorName\":\"\",\"tests\":[\"CBC\"]}]}"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsedValid = com.example.scan.GeminiRegisterScanner.parseGeminiRegisterResponse(validJson)
+        assertTrue(parsedValid.isSuccess)
+        assertEquals(2, parsedValid.rows.size)
+        assertEquals("Ram Kumar", parsedValid.rows[0].patientName)
+        assertEquals("35", parsedValid.rows[0].age)
+        assertEquals(listOf("W/A", "LFT"), parsedValid.rows[0].tests)
+
+        // 2. Markdown-wrapped JSON inside text part
+        val fencedJson = """
+            {
+              "candidates": [
+                {
+                  "content": {
+                    "parts": [
+                      {
+                        "text": "```json\n{\"rows\":[{\"patientName\":\"Raju\",\"age\":\"22\",\"doctorName\":\"Self\",\"tests\":[\"HB %\"]}]}\n```"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsedFenced = com.example.scan.GeminiRegisterScanner.parseGeminiRegisterResponse(fencedJson)
+        assertTrue(parsedFenced.isSuccess)
+        assertEquals(1, parsedFenced.rows.size)
+        assertEquals("Raju", parsedFenced.rows[0].patientName)
+
+        // 3. Empty rows list is valid
+        val emptyRowsJson = """{"candidates":[{"content":{"parts":[{"text":"{\"rows\":[]}"}]}}]}"""
+        val parsedEmpty = com.example.scan.GeminiRegisterScanner.parseGeminiRegisterResponse(emptyRowsJson)
+        assertTrue(parsedEmpty.isSuccess)
+        assertTrue(parsedEmpty.rows.isEmpty())
+
+        // 4. Invalid / corrupted JSON returns friendly error without crashing
+        val malformed = com.example.scan.GeminiRegisterScanner.parseGeminiRegisterResponse("{not json")
+        assertFalse(malformed.isSuccess)
+        assertTrue(!malformed.errorMessage.isNullOrBlank())
+
+        // 5. Gemini API error payload maps HTTP status cleanly
+        val apiError = """{"error":{"code":403,"message":"API key invalid"}}"""
+        val parsedErr = com.example.scan.GeminiRegisterScanner.parseGeminiRegisterResponse(apiError)
+        assertFalse(parsedErr.isSuccess)
+        assertTrue(parsedErr.errorMessage!!.contains("403"))
+    }
+
+    @Test
+    fun `savePatientEntriesAtomic assigns gap-filled serials in order creates auto payments and rolls back completely on failure`() = runTest {
+        val doc = DoctorEntity(
+            id = "doc_batch",
+            name = "Dr. Batch",
+            defaultCommissionType = CommissionRateType.PERCENT,
+            defaultCommissionValue = 5000L
+        )
+        repo.saveDoctor(doc)
+        val usgTest = TestCatalogEntity(
+            id = "t_usg",
+            name = "USG - W/A",
+            category = "Ultrasound",
+            defaultPricePaise = 800_00L,
+            level = TestLevel.NORMAL,
+            department = TestDepartment.USG
+        )
+        repo.saveTest(usgTest)
+
+        // Pre-seed serials 1 & 2 on 2026-11-28 then delete serial 1 to create a gap at #1
+        val existing1 = repo.savePatientEntry(
+            EntrySaveRequest(
+                entryDate = "2026-11-28",
+                patientName = "Pre 1",
+                patientAge = 20,
+                patientGender = Gender.MALE,
+                patientMobile = "",
+                doctorId = doc.id,
+                tests = listOf(EntryTestDraft(testId = usgTest.id, testName = usgTest.name, category = usgTest.category, level = usgTest.level, department = usgTest.department, catalogPricePaise = 800_00L, entryPricePaise = 800_00L)),
+                discountPaise = 0L,
+                manualOverrideType = CommissionRateType.NONE,
+                manualOverrideValue = 0L,
+                payCommissionNow = false
+            )
+        )
+        repo.savePatientEntry(
+            EntrySaveRequest(
+                entryDate = "2026-11-28",
+                patientName = "Pre 2",
+                patientAge = 25,
+                patientGender = Gender.FEMALE,
+                patientMobile = "",
+                doctorId = doc.id,
+                tests = listOf(EntryTestDraft(testId = usgTest.id, testName = usgTest.name, category = usgTest.category, level = usgTest.level, department = usgTest.department, catalogPricePaise = 800_00L, entryPricePaise = 800_00L)),
+                discountPaise = 0L,
+                manualOverrideType = CommissionRateType.NONE,
+                manualOverrideValue = 0L,
+                payCommissionNow = false
+            )
+        )
+        repo.deletePatientEntry(existing1.entry.id)
+
+        // Atomic batch save of 2 entries: should fill serial #1 then #3 in exact list order + auto-pay 400 each
+        val batchResults = repo.savePatientEntriesAtomic(
+            listOf(
+                EntrySaveRequest(
+                    entryDate = "2026-11-28",
+                    patientName = "Batch Alpha",
+                    patientAge = 35,
+                    patientGender = Gender.OTHER,
+                    patientMobile = "",
+                    doctorId = doc.id,
+                    tests = listOf(EntryTestDraft(testId = usgTest.id, testName = usgTest.name, category = usgTest.category, level = usgTest.level, department = usgTest.department, catalogPricePaise = 800_00L, entryPricePaise = 800_00L)),
+                    discountPaise = 0L,
+                    manualOverrideType = CommissionRateType.NONE,
+                    manualOverrideValue = 0L,
+                    payCommissionNow = true
+                ),
+                EntrySaveRequest(
+                    entryDate = "2026-11-28",
+                    patientName = "Batch Beta",
+                    patientAge = null,
+                    patientGender = Gender.FEMALE,
+                    patientMobile = "",
+                    doctorId = doc.id,
+                    tests = listOf(EntryTestDraft(testId = usgTest.id, testName = usgTest.name, category = usgTest.category, level = usgTest.level, department = usgTest.department, catalogPricePaise = 800_00L, entryPricePaise = 1000_00L)),
+                    discountPaise = 0L,
+                    manualOverrideType = CommissionRateType.NONE,
+                    manualOverrideValue = 0L,
+                    payCommissionNow = true
+                )
+            )
+        )
+        assertEquals(2, batchResults.size)
+        assertEquals(1, batchResults[0].details.entry.serialNo)
+        assertEquals(400_00L, batchResults[0].autoPaidPaise)
+        assertEquals(3, batchResults[1].details.entry.serialNo)
+        assertEquals(500_00L, batchResults[1].autoPaidPaise)
+
+        val entriesCountBeforeFail = db.patientEntryDao().getAllEntries().size
+        val paymentsCountBeforeFail = db.paymentDao().observeAll().first().size
+
+        // Failing 2nd entry (blank name) MUST roll back the 1st entry in the same transaction
+        var failedRolledBack = false
+        try {
+            repo.savePatientEntriesAtomic(
+                listOf(
+                    EntrySaveRequest(
+                        entryDate = "2026-11-29",
+                        patientName = "Valid First",
+                        patientAge = 30,
+                        patientGender = Gender.MALE,
+                        patientMobile = "",
+                        doctorId = doc.id,
+                        tests = listOf(EntryTestDraft(testId = usgTest.id, testName = usgTest.name, category = usgTest.category, level = usgTest.level, department = usgTest.department, catalogPricePaise = 800_00L, entryPricePaise = 800_00L)),
+                        discountPaise = 0L,
+                        manualOverrideType = CommissionRateType.NONE,
+                        manualOverrideValue = 0L,
+                        payCommissionNow = true
+                    ),
+                    EntrySaveRequest(
+                        entryDate = "2026-11-29",
+                        patientName = "", // triggers failure inside transaction
+                        patientAge = 40,
+                        patientGender = Gender.MALE,
+                        patientMobile = "",
+                        doctorId = doc.id,
+                        tests = listOf(EntryTestDraft(testId = usgTest.id, testName = usgTest.name, category = usgTest.category, level = usgTest.level, department = usgTest.department, catalogPricePaise = 800_00L, entryPricePaise = 800_00L)),
+                        discountPaise = 0L,
+                        manualOverrideType = CommissionRateType.NONE,
+                        manualOverrideValue = 0L,
+                        payCommissionNow = true
+                    )
+                )
+            )
+        } catch (_: IllegalArgumentException) {
+            failedRolledBack = true
+        }
+        assertTrue(failedRolledBack)
+        assertEquals(entriesCountBeforeFail, db.patientEntryDao().getAllEntries().size)
+        assertEquals(paymentsCountBeforeFail, db.paymentDao().observeAll().first().size)
+    }
 }

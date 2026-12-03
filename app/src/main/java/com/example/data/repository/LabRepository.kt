@@ -268,256 +268,272 @@ class LabRepository(private val db: AppDatabase) {
     }
 
     suspend fun savePatientEntryWithResult(request: EntrySaveRequest): EntrySaveResult {
+        return db.withTransaction {
+            saveSingleEntryInsideTx(request, System.currentTimeMillis())
+        }
+    }
+
+    suspend fun savePatientEntriesAtomic(requests: List<EntrySaveRequest>): List<EntrySaveResult> {
+        require(requests.isNotEmpty()) { "At least one entry is required" }
+        return db.withTransaction {
+            val now = System.currentTimeMillis()
+            requests.map { request ->
+                saveSingleEntryInsideTx(request, now)
+            }
+        }
+    }
+
+    private suspend fun saveSingleEntryInsideTx(
+        request: EntrySaveRequest,
+        now: Long
+    ): EntrySaveResult {
         require(request.patientName.isNotBlank()) { "Patient name is required" }
         require(request.tests.isNotEmpty()) { "At least one test is required" }
 
         val targetMonth = DateUtils.monthKeyOf(request.entryDate)
-        return db.withTransaction {
-            if (lockedMonthDao.getByMonthKey(targetMonth) != null) {
-                throw MonthLockedException(targetMonth)
+        if (lockedMonthDao.getByMonthKey(targetMonth) != null) {
+            throw MonthLockedException(targetMonth)
+        }
+
+        val existing = request.existingEntryId?.let { entryDao.getWithDetailsById(it) }
+        if (existing != null) {
+            val oldMonth = DateUtils.monthKeyOf(existing.entry.entryDate)
+            if (lockedMonthDao.getByMonthKey(oldMonth) != null) {
+                throw MonthLockedException(oldMonth)
             }
+        }
 
-            val existing = request.existingEntryId?.let { entryDao.getWithDetailsById(it) }
-            if (existing != null) {
-                val oldMonth = DateUtils.monthKeyOf(existing.entry.entryDate)
-                if (lockedMonthDao.getByMonthKey(oldMonth) != null) {
-                    throw MonthLockedException(oldMonth)
-                }
-            }
+        val doctor = request.doctorId?.let { doctorDao.getById(it) }
+        val settings = getSettings()
+        val ratesMap = if (doctor != null) {
+            rateDao.getRatesForDoctor(doctor.id).associateBy { it.testId }
+        } else {
+            emptyMap()
+        }
 
-            val doctor = request.doctorId?.let { doctorDao.getById(it) }
-            val settings = getSettings()
-            val ratesMap = if (doctor != null) {
-                rateDao.getRatesForDoctor(doctor.id).associateBy { it.testId }
-            } else {
-                emptyMap()
-            }
+        val engineResult = CommissionEngine.calculateEntryCommissions(
+            doctor = doctor,
+            lines = request.tests.map {
+                CommissionEngine.TestLineInput(
+                    tempLineId = it.draftId,
+                    testId = it.testId,
+                    testName = it.testName,
+                    level = it.level,
+                    originalPricePaise = it.entryPricePaise,
+                    department = it.department
+                )
+            },
+            discountPaise = request.discountPaise,
+            manualOverrideType = request.manualOverrideType,
+            manualOverrideValue = request.manualOverrideValue,
+            doctorTestRates = ratesMap,
+            settings = settings
+        )
 
-            val engineResult = CommissionEngine.calculateEntryCommissions(
-                doctor = doctor,
-                lines = request.tests.map {
-                    CommissionEngine.TestLineInput(
-                        tempLineId = it.draftId,
-                        testId = it.testId,
-                        testName = it.testName,
-                        level = it.level,
-                        originalPricePaise = it.entryPricePaise,
-                        department = it.department
-                    )
-                },
-                discountPaise = request.discountPaise,
-                manualOverrideType = request.manualOverrideType,
-                manualOverrideValue = request.manualOverrideValue,
-                doctorTestRates = ratesMap,
-                settings = settings
-            )
+        val entryId = existing?.entry?.id ?: UUID.randomUUID().toString()
+        val serialNo = if (existing != null && existing.entry.entryDate == request.entryDate) {
+            existing.entry.serialNo
+        } else {
+            val existingSerials = entryDao.getSerialsForDate(request.entryDate)
+            SerialManager.nextAvailableSerial(existingSerials)
+        }
 
-            val now = System.currentTimeMillis()
-            val entryId = existing?.entry?.id ?: UUID.randomUUID().toString()
-            val serialNo = if (existing != null && existing.entry.entryDate == request.entryDate) {
-                existing.entry.serialNo
-            } else {
-                val existingSerials = entryDao.getSerialsForDate(request.entryDate)
-                SerialManager.nextAvailableSerial(existingSerials)
-            }
+        val entryEntity = PatientEntryEntity(
+            id = entryId,
+            entryDate = request.entryDate,
+            serialNo = serialNo,
+            patientName = request.patientName.trim(),
+            patientAge = request.patientAge,
+            patientGender = request.patientGender,
+            patientMobile = request.patientMobile.trim(),
+            doctorId = doctor?.id,
+            doctorNameSnapshot = doctor?.name ?: "Self / No Doctor",
+            totalOriginalPricePaise = engineResult.totalOriginalPricePaise,
+            discountPaise = engineResult.discountPaise,
+            finalCollectedPaise = engineResult.finalCollectedPaise,
+            totalCommissionPaise = engineResult.totalCommissionPaise,
+            manualOverrideType = request.manualOverrideType,
+            manualOverrideValue = request.manualOverrideValue,
+            notes = request.notes.trim(),
+            createdAt = existing?.entry?.createdAt ?: now,
+            updatedAt = now
+        )
 
-            val entryEntity = PatientEntryEntity(
-                id = entryId,
-                entryDate = request.entryDate,
-                serialNo = serialNo,
-                patientName = request.patientName.trim(),
-                patientAge = request.patientAge,
-                patientGender = request.patientGender,
-                patientMobile = request.patientMobile.trim(),
-                doctorId = doctor?.id,
-                doctorNameSnapshot = doctor?.name ?: "Self / No Doctor",
-                totalOriginalPricePaise = engineResult.totalOriginalPricePaise,
-                discountPaise = engineResult.discountPaise,
-                finalCollectedPaise = engineResult.finalCollectedPaise,
-                totalCommissionPaise = engineResult.totalCommissionPaise,
-                manualOverrideType = request.manualOverrideType,
-                manualOverrideValue = request.manualOverrideValue,
-                notes = request.notes.trim(),
-                createdAt = existing?.entry?.createdAt ?: now,
+        val entryTestEntities = request.tests.map { draft ->
+            EntryTestEntity(
+                id = UUID.randomUUID().toString(),
+                entryId = entryId,
+                testId = draft.testId,
+                testNameSnapshot = draft.testName,
+                categorySnapshot = draft.category,
+                levelSnapshot = draft.level,
+                departmentSnapshot = draft.department,
+                catalogPricePaise = draft.catalogPricePaise,
+                entryPricePaise = draft.entryPricePaise.coerceAtLeast(0L),
                 updatedAt = now
             )
+        }
 
-            val entryTestEntities = request.tests.map { draft ->
-                EntryTestEntity(
-                    id = UUID.randomUUID().toString(),
-                    entryId = entryId,
-                    testId = draft.testId,
-                    testNameSnapshot = draft.testName,
-                    categorySnapshot = draft.category,
-                    levelSnapshot = draft.level,
-                    departmentSnapshot = draft.department,
-                    catalogPricePaise = draft.catalogPricePaise,
-                    entryPricePaise = draft.entryPricePaise.coerceAtLeast(0L),
-                    updatedAt = now
-                )
-            }
-
-            val resultByDraft = engineResult.lineResults.associateBy { it.tempLineId }
-            val commissionEntities = request.tests.mapIndexed { idx, draft ->
-                val testEntity = entryTestEntities[idx]
-                val lineComm = resultByDraft[draft.draftId]!!
-                EntryCommissionEntity(
-                    id = UUID.randomUUID().toString(),
-                    entryId = entryId,
-                    entryTestId = testEntity.id,
-                    doctorId = doctor?.id,
-                    sourceRule = lineComm.sourceRule,
-                    rateType = lineComm.rateType,
-                    rateValue = lineComm.rateValue,
-                    basePricePaise = lineComm.basePricePaise,
-                    commissionPaise = lineComm.commissionPaise,
-                    updatedAt = now
-                )
-            }
-
-            if (existing != null) {
-                entryDao.deleteEntryCommissionsForEntry(entryId)
-                entryDao.deleteEntryTestsForEntry(entryId)
-                entryDao.updateEntry(entryEntity)
-                auditDao.insert(
-                    AuditLogEntity(
-                        action = AuditAction.ENTRY_EDIT,
-                        entityType = "PATIENT_ENTRY",
-                        entityId = entryId,
-                        summary = "Edited Serial #${entryEntity.serialNo} (${entryEntity.entryDate}) - ${entryEntity.patientName}",
-                        snapshotJson = buildEntrySnapshotJson(existing)
-                    )
-                )
-            } else {
-                entryDao.insertEntry(entryEntity)
-            }
-            entryDao.insertEntryTests(entryTestEntities)
-            entryDao.insertEntryCommissions(commissionEntities)
-
-            val existingCounter = serialCounterDao.getForDate(request.entryDate)
-            val maxSerial = maxOf(existingCounter?.highestSerial ?: 0, serialNo)
-            serialCounterDao.upsert(
-                SerialCounterEntity(
-                    id = existingCounter?.id ?: UUID.randomUUID().toString(),
-                    entryDate = request.entryDate,
-                    highestSerial = maxSerial,
-                    updatedAt = now
-                )
-            )
-
-            val payMethod = request.autoPayMethod ?: settings.autoPayMethod
-            val reversedIds = paymentDao.getAllReversedPaymentIds().toHashSet()
-            val existingActiveAuto = if (existing != null) {
-                paymentDao.getByEntryId(entryId).filter {
-                    it.source == PaymentSource.AUTO &&
-                        !it.isReversal &&
-                        it.amountPaise > 0L &&
-                        !reversedIds.contains(it.id)
-                }
-            } else {
-                emptyList()
-            }
-
-            var insertedAutoPayment: PaymentEntity? = null
-            if (existing != null) {
-                val hasExistingActiveAuto = existingActiveAuto.isNotEmpty()
-                val wantAutoPayNow = settings.autoPayOnEntrySave &&
-                    (request.payCommissionNow ?: hasExistingActiveAuto)
-                val doctorChanged = doctor?.id != existing.entry.doctorId
-                val commissionChanged = engineResult.totalCommissionPaise != existing.entry.totalCommissionPaise
-                val dateChanged = entryEntity.entryDate != existing.entry.entryDate
-
-                if (hasExistingActiveAuto) {
-                    if (doctorChanged || commissionChanged || dateChanged || !wantAutoPayNow) {
-                        existingActiveAuto.forEach { orig ->
-                            val reversal = PaymentEntity(
-                                doctorId = orig.doctorId,
-                                paymentDate = orig.paymentDate,
-                                amountPaise = -orig.amountPaise,
-                                method = orig.method,
-                                reference = "AUTO REVERSAL #${existing.entry.serialNo}",
-                                notes = "Auto-payment reversed on entry edit (#${existing.entry.serialNo} ${entryEntity.patientName})",
-                                isReversal = true,
-                                reversedPaymentId = orig.id,
-                                entryId = entryId,
-                                source = PaymentSource.AUTO,
-                                createdAt = now,
-                                updatedAt = now
-                            )
-                            paymentDao.insert(reversal)
-                        }
-                        if (wantAutoPayNow && doctor != null && engineResult.totalCommissionPaise > 0L) {
-                            val newAuto = PaymentEntity(
-                                doctorId = doctor.id,
-                                paymentDate = entryEntity.entryDate,
-                                amountPaise = engineResult.totalCommissionPaise,
-                                method = payMethod,
-                                reference = "AUTO #${entryEntity.serialNo} ${entryEntity.patientName}",
-                                notes = "Auto-paid on entry save (#${entryEntity.serialNo})",
-                                isReversal = false,
-                                reversedPaymentId = null,
-                                entryId = entryId,
-                                source = PaymentSource.AUTO,
-                                createdAt = now,
-                                updatedAt = now
-                            )
-                            paymentDao.insert(newAuto)
-                            insertedAutoPayment = newAuto
-                        }
-                    }
-                } else if (wantAutoPayNow && doctor != null && engineResult.totalCommissionPaise > 0L) {
-                    val newAuto = PaymentEntity(
-                        doctorId = doctor.id,
-                        paymentDate = entryEntity.entryDate,
-                        amountPaise = engineResult.totalCommissionPaise,
-                        method = payMethod,
-                        reference = "AUTO #${entryEntity.serialNo} ${entryEntity.patientName}",
-                        notes = "Auto-paid on entry save (#${entryEntity.serialNo})",
-                        isReversal = false,
-                        reversedPaymentId = null,
-                        entryId = entryId,
-                        source = PaymentSource.AUTO,
-                        createdAt = now,
-                        updatedAt = now
-                    )
-                    paymentDao.insert(newAuto)
-                    insertedAutoPayment = newAuto
-                }
-            } else {
-                val shouldAutoPay = doctor != null &&
-                    engineResult.totalCommissionPaise > 0L &&
-                    settings.autoPayOnEntrySave &&
-                    (request.payCommissionNow ?: true)
-                if (shouldAutoPay) {
-                    val newAuto = PaymentEntity(
-                        doctorId = doctor!!.id,
-                        paymentDate = entryEntity.entryDate,
-                        amountPaise = engineResult.totalCommissionPaise,
-                        method = payMethod,
-                        reference = "AUTO #${entryEntity.serialNo} ${entryEntity.patientName}",
-                        notes = "Auto-paid on entry save (#${entryEntity.serialNo})",
-                        isReversal = false,
-                        reversedPaymentId = null,
-                        entryId = entryId,
-                        source = PaymentSource.AUTO,
-                        createdAt = now,
-                        updatedAt = now
-                    )
-                    paymentDao.insert(newAuto)
-                    insertedAutoPayment = newAuto
-                }
-            }
-
-            EntrySaveResult(
-                details = PatientEntryWithDetails(
-                    entry = entryEntity,
-                    tests = entryTestEntities,
-                    commissions = commissionEntities
-                ),
-                autoPaidPaise = insertedAutoPayment?.amountPaise ?: 0L,
-                autoPayment = insertedAutoPayment
+        val resultByDraft = engineResult.lineResults.associateBy { it.tempLineId }
+        val commissionEntities = request.tests.mapIndexed { idx, draft ->
+            val testEntity = entryTestEntities[idx]
+            val lineComm = resultByDraft[draft.draftId]!!
+            EntryCommissionEntity(
+                id = UUID.randomUUID().toString(),
+                entryId = entryId,
+                entryTestId = testEntity.id,
+                doctorId = doctor?.id,
+                sourceRule = lineComm.sourceRule,
+                rateType = lineComm.rateType,
+                rateValue = lineComm.rateValue,
+                basePricePaise = lineComm.basePricePaise,
+                commissionPaise = lineComm.commissionPaise,
+                updatedAt = now
             )
         }
+
+        if (existing != null) {
+            entryDao.deleteEntryCommissionsForEntry(entryId)
+            entryDao.deleteEntryTestsForEntry(entryId)
+            entryDao.updateEntry(entryEntity)
+            auditDao.insert(
+                AuditLogEntity(
+                    action = AuditAction.ENTRY_EDIT,
+                    entityType = "PATIENT_ENTRY",
+                    entityId = entryId,
+                    summary = "Edited Serial #${entryEntity.serialNo} (${entryEntity.entryDate}) - ${entryEntity.patientName}",
+                    snapshotJson = buildEntrySnapshotJson(existing)
+                )
+            )
+        } else {
+            entryDao.insertEntry(entryEntity)
+        }
+        entryDao.insertEntryTests(entryTestEntities)
+        entryDao.insertEntryCommissions(commissionEntities)
+
+        val existingCounter = serialCounterDao.getForDate(request.entryDate)
+        val maxSerial = maxOf(existingCounter?.highestSerial ?: 0, serialNo)
+        serialCounterDao.upsert(
+            SerialCounterEntity(
+                id = existingCounter?.id ?: UUID.randomUUID().toString(),
+                entryDate = request.entryDate,
+                highestSerial = maxSerial,
+                updatedAt = now
+            )
+        )
+
+        val payMethod = request.autoPayMethod ?: settings.autoPayMethod
+        val reversedIds = paymentDao.getAllReversedPaymentIds().toHashSet()
+        val existingActiveAuto = if (existing != null) {
+            paymentDao.getByEntryId(entryId).filter {
+                it.source == PaymentSource.AUTO &&
+                    !it.isReversal &&
+                    it.amountPaise > 0L &&
+                    !reversedIds.contains(it.id)
+            }
+        } else {
+            emptyList()
+        }
+
+        var insertedAutoPayment: PaymentEntity? = null
+        if (existing != null) {
+            val hasExistingActiveAuto = existingActiveAuto.isNotEmpty()
+            val wantAutoPayNow = settings.autoPayOnEntrySave &&
+                (request.payCommissionNow ?: hasExistingActiveAuto)
+            val doctorChanged = doctor?.id != existing.entry.doctorId
+            val commissionChanged = engineResult.totalCommissionPaise != existing.entry.totalCommissionPaise
+            val dateChanged = entryEntity.entryDate != existing.entry.entryDate
+
+            if (hasExistingActiveAuto) {
+                if (doctorChanged || commissionChanged || dateChanged || !wantAutoPayNow) {
+                    existingActiveAuto.forEach { orig ->
+                        val reversal = PaymentEntity(
+                            doctorId = orig.doctorId,
+                            paymentDate = orig.paymentDate,
+                            amountPaise = -orig.amountPaise,
+                            method = orig.method,
+                            reference = "AUTO REVERSAL #${existing.entry.serialNo}",
+                            notes = "Auto-payment reversed on entry edit (#${existing.entry.serialNo} ${entryEntity.patientName})",
+                            isReversal = true,
+                            reversedPaymentId = orig.id,
+                            entryId = entryId,
+                            source = PaymentSource.AUTO,
+                            createdAt = now,
+                            updatedAt = now
+                        )
+                        paymentDao.insert(reversal)
+                    }
+                    if (wantAutoPayNow && doctor != null && engineResult.totalCommissionPaise > 0L) {
+                        val newAuto = PaymentEntity(
+                            doctorId = doctor.id,
+                            paymentDate = entryEntity.entryDate,
+                            amountPaise = engineResult.totalCommissionPaise,
+                            method = payMethod,
+                            reference = "AUTO #${entryEntity.serialNo} ${entryEntity.patientName}",
+                            notes = "Auto-paid on entry save (#${entryEntity.serialNo})",
+                            isReversal = false,
+                            reversedPaymentId = null,
+                            entryId = entryId,
+                            source = PaymentSource.AUTO,
+                            createdAt = now,
+                            updatedAt = now
+                        )
+                        paymentDao.insert(newAuto)
+                        insertedAutoPayment = newAuto
+                    }
+                }
+            } else if (wantAutoPayNow && doctor != null && engineResult.totalCommissionPaise > 0L) {
+                val newAuto = PaymentEntity(
+                    doctorId = doctor.id,
+                    paymentDate = entryEntity.entryDate,
+                    amountPaise = engineResult.totalCommissionPaise,
+                    method = payMethod,
+                    reference = "AUTO #${entryEntity.serialNo} ${entryEntity.patientName}",
+                    notes = "Auto-paid on entry save (#${entryEntity.serialNo})",
+                    isReversal = false,
+                    reversedPaymentId = null,
+                    entryId = entryId,
+                    source = PaymentSource.AUTO,
+                    createdAt = now,
+                    updatedAt = now
+                )
+                paymentDao.insert(newAuto)
+                insertedAutoPayment = newAuto
+            }
+        } else {
+            if (doctor != null &&
+                engineResult.totalCommissionPaise > 0L &&
+                settings.autoPayOnEntrySave &&
+                (request.payCommissionNow ?: true)
+            ) {
+                val newAuto = PaymentEntity(
+                    doctorId = doctor.id,
+                    paymentDate = entryEntity.entryDate,
+                    amountPaise = engineResult.totalCommissionPaise,
+                    method = payMethod,
+                    reference = "AUTO #${entryEntity.serialNo} ${entryEntity.patientName}",
+                    notes = "Auto-paid on entry save (#${entryEntity.serialNo})",
+                    isReversal = false,
+                    reversedPaymentId = null,
+                    entryId = entryId,
+                    source = PaymentSource.AUTO,
+                    createdAt = now,
+                    updatedAt = now
+                )
+                paymentDao.insert(newAuto)
+                insertedAutoPayment = newAuto
+            }
+        }
+
+        return EntrySaveResult(
+            details = PatientEntryWithDetails(
+                entry = entryEntity,
+                tests = entryTestEntities,
+                commissions = commissionEntities
+            ),
+            autoPaidPaise = insertedAutoPayment?.amountPaise ?: 0L,
+            autoPayment = insertedAutoPayment
+        )
     }
 
     suspend fun deletePatientEntry(entryId: String) {

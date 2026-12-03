@@ -1,0 +1,447 @@
+package com.example.scan
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
+import android.net.Uri
+import android.util.Base64
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.ConnectException
+import java.net.HttpURLConnection
+import java.net.NoRouteToHostException
+import java.net.SocketTimeoutException
+import java.net.URL
+import java.net.URLEncoder
+import java.net.UnknownHostException
+import kotlin.coroutines.cancellation.CancellationException
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+data class GeminiRegisterRow(
+    val patientName: String,
+    val age: String,
+    val doctorName: String,
+    val tests: List<String>
+)
+
+data class GeminiScanPageResult(
+    val rows: List<GeminiRegisterRow> = emptyList(),
+    val errorMessage: String? = null
+) {
+    val isSuccess: Boolean get() = errorMessage == null
+}
+
+object GeminiRegisterScanner {
+
+    private const val GEMINI_PROMPT =
+        "This is a handwritten diagnostic lab register page (Hindi and/or English). " +
+            "Extract every patient row. For each row return only: patientName, age, doctorName, " +
+            "tests (list of test names as written). Do not invent values. If unreadable use empty string. " +
+            "Ignore everything else (price, serial, date, phone)."
+
+    private const val MAX_IMAGE_LONG_SIDE = 1600
+    private const val JPEG_QUALITY = 85
+    private const val TIMEOUT_MS = 60_000
+
+    fun buildGeminiRequestBodyJson(base64Jpeg: String): String {
+        val rowProperties = JSONObject().apply {
+            put("patientName", JSONObject().put("type", "STRING"))
+            put("age", JSONObject().put("type", "STRING"))
+            put("doctorName", JSONObject().put("type", "STRING"))
+            put(
+                "tests",
+                JSONObject()
+                    .put("type", "ARRAY")
+                    .put("items", JSONObject().put("type", "STRING"))
+            )
+        }
+        val rowSchema = JSONObject().apply {
+            put("type", "OBJECT")
+            put("properties", rowProperties)
+            put("required", JSONArray(listOf("patientName", "age", "doctorName", "tests")))
+        }
+        val responseSchema = JSONObject().apply {
+            put("type", "OBJECT")
+            put(
+                "properties",
+                JSONObject().put(
+                    "rows",
+                    JSONObject()
+                        .put("type", "ARRAY")
+                        .put("items", rowSchema)
+                )
+            )
+            put("required", JSONArray(listOf("rows")))
+        }
+
+        val inlineData = JSONObject().apply {
+            put("mime_type", "image/jpeg")
+            put("data", base64Jpeg)
+        }
+        val parts = JSONArray().apply {
+            put(JSONObject().put("inline_data", inlineData))
+            put(JSONObject().put("text", GEMINI_PROMPT))
+        }
+        val contents = JSONArray().apply {
+            put(JSONObject().put("parts", parts))
+        }
+        val generationConfig = JSONObject().apply {
+            put("temperature", 0.1)
+            put("responseMimeType", "application/json")
+            put("responseSchema", responseSchema)
+        }
+        return JSONObject().apply {
+            put("contents", contents)
+            put("generationConfig", generationConfig)
+        }.toString()
+    }
+
+    fun parseGeminiRegisterResponse(responseBody: String): GeminiScanPageResult {
+        if (responseBody.isBlank()) {
+            return GeminiScanPageResult(errorMessage = "Empty response from Gemini.")
+        }
+        val root = try {
+            JSONObject(responseBody)
+        } catch (_: Exception) {
+            return GeminiScanPageResult(errorMessage = "Invalid response format from Gemini.")
+        }
+
+        if (root.has("error") && !root.isNull("error")) {
+            val errObj = root.optJSONObject("error")
+            val code = errObj?.optInt("code", 0) ?: 0
+            val msg = errObj?.optString("message", "")?.takeIf { it.isNotBlank() }
+            return GeminiScanPageResult(
+                errorMessage = if (code > 0) mapHttpError(code, responseBody) else (msg ?: "Gemini API error.")
+            )
+        }
+
+        val candidates = root.optJSONArray("candidates")
+        if (candidates == null || candidates.length() == 0) {
+            val blockReason = root.optJSONObject("promptFeedback")?.optString("blockReason", "").orEmpty()
+            val reasonHint = if (blockReason.isNotBlank()) " ($blockReason)" else ""
+            return GeminiScanPageResult(errorMessage = "Gemini returned no candidates$reasonHint.")
+        }
+
+        val firstCandidate = candidates.optJSONObject(0)
+        val contentObj = firstCandidate?.optJSONObject("content")
+        val parts = contentObj?.optJSONArray("parts")
+        if (parts == null || parts.length() == 0) {
+            val finishReason = firstCandidate?.optString("finishReason", "").orEmpty()
+            val hint = if (finishReason.isNotBlank()) " ($finishReason)" else ""
+            return GeminiScanPageResult(errorMessage = "No extracted text returned by Gemini$hint.")
+        }
+
+        val textBuilder = StringBuilder()
+        for (i in 0 until parts.length()) {
+            val partText = parts.optJSONObject(i)?.optString("text", "").orEmpty()
+            if (partText.isNotBlank()) {
+                if (textBuilder.isNotEmpty()) textBuilder.append('\n')
+                textBuilder.append(partText)
+            }
+        }
+        val cleanedText = stripMarkdownFences(textBuilder.toString()).trim()
+        if (cleanedText.isBlank()) {
+            return GeminiScanPageResult(errorMessage = "Gemini returned blank JSON output.")
+        }
+
+        val rowsArray: JSONArray? = try {
+            if (cleanedText.startsWith("[")) {
+                JSONArray(cleanedText)
+            } else {
+                val obj = JSONObject(cleanedText)
+                when {
+                    obj.has("rows") && !obj.isNull("rows") -> obj.optJSONArray("rows")
+                    obj.has("patients") && !obj.isNull("patients") -> obj.optJSONArray("patients")
+                    else -> null
+                }
+            }
+        } catch (_: Exception) {
+            return GeminiScanPageResult(errorMessage = "Could not parse extracted rows JSON.")
+        }
+
+        if (rowsArray == null) {
+            return GeminiScanPageResult(errorMessage = "Missing 'rows' list in Gemini JSON.")
+        }
+
+        val parsedRows = mutableListOf<GeminiRegisterRow>()
+        for (i in 0 until rowsArray.length()) {
+            val rowObj = rowsArray.optJSONObject(i) ?: continue
+            val patientName = safeString(rowObj, "patientName")
+            val age = safeString(rowObj, "age")
+            val doctorName = safeString(rowObj, "doctorName")
+            val testsArray = rowObj.optJSONArray("tests")
+            val testNames = mutableListOf<String>()
+            if (testsArray != null) {
+                for (t in 0 until testsArray.length()) {
+                    if (!testsArray.isNull(t)) {
+                        val rawTest = testsArray.optString(t, "").trim()
+                        if (rawTest.isNotEmpty() && !rawTest.equals("null", ignoreCase = true)) {
+                            testNames.add(rawTest)
+                        }
+                    }
+                }
+            }
+            if (patientName.isNotBlank() || doctorName.isNotBlank() || testNames.isNotEmpty()) {
+                parsedRows.add(
+                    GeminiRegisterRow(
+                        patientName = patientName,
+                        age = age,
+                        doctorName = doctorName,
+                        tests = testNames
+                    )
+                )
+            }
+        }
+        return GeminiScanPageResult(rows = parsedRows, errorMessage = null)
+    }
+
+    fun mapHttpError(statusCode: Int, errorBody: String): String {
+        val apiMessage = runCatching {
+            JSONObject(errorBody).optJSONObject("error")?.optString("message", "").orEmpty()
+        }.getOrDefault("").trim()
+        return when (statusCode) {
+            401, 403 -> "Invalid Gemini API key or permission denied (HTTP $statusCode). Check Settings."
+            404 -> "Gemini model not found (HTTP 404). Check model name in Settings."
+            429 -> "Gemini quota or rate limit reached (HTTP 429). Please wait and retry."
+            400 -> if (apiMessage.isNotBlank()) "Request error: ${apiMessage.take(140)}" else "Invalid request to Gemini (HTTP 400)."
+            in 500..599 -> "Gemini server error (HTTP $statusCode). Tap Retry."
+            else -> if (apiMessage.isNotBlank()) "HTTP $statusCode: ${apiMessage.take(140)}" else "HTTP error $statusCode"
+        }
+    }
+
+    private fun stripMarkdownFences(raw: String): String {
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("```")) return trimmed
+        val firstNewline = trimmed.indexOf('\n')
+        val withoutStart = if (firstNewline >= 0) trimmed.substring(firstNewline + 1) else trimmed.removePrefix("```")
+        val endFence = withoutStart.lastIndexOf("```")
+        return if (endFence >= 0) withoutStart.substring(0, endFence).trim() else withoutStart.trim()
+    }
+
+    private fun safeString(obj: JSONObject, key: String): String {
+        if (!obj.has(key) || obj.isNull(key)) return ""
+        val value = obj.optString(key, "").trim()
+        return if (value.equals("null", ignoreCase = true)) "" else value
+    }
+
+    suspend fun preprocessRegisterImageToJpegBytes(
+        context: Context,
+        uri: Uri,
+        extraRotationDegrees: Int
+    ): ByteArray = withContext(Dispatchers.IO) {
+        val exifRotation = readExifRotationDegrees(context, uri)
+        val totalRotation = ((exifRotation + extraRotationDegrees) % 360 + 360) % 360
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, bounds)
+        } ?: throw IOException("Unable to open image")
+
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            throw IOException("Unreadable image file")
+        }
+
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, MAX_IMAGE_LONG_SIDE)
+        }
+        val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, decodeOpts)
+        } ?: throw IOException("Failed to decode image")
+
+        var transformed: Bitmap? = null
+        try {
+            val rotated = if (totalRotation != 0) {
+                val matrix = Matrix().apply { postRotate(totalRotation.toFloat()) }
+                Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+            } else {
+                decoded
+            }
+            if (rotated !== decoded) {
+                decoded.recycle()
+            }
+            transformed = scaleDownToLongSide(rotated, MAX_IMAGE_LONG_SIDE)
+            if (transformed !== rotated) {
+                rotated.recycle()
+            }
+
+            val baos = ByteArrayOutputStream()
+            transformed.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, baos)
+            baos.toByteArray()
+        } finally {
+            if (transformed != null && !transformed.isRecycled) {
+                transformed.recycle()
+            }
+            if (!decoded.isRecycled && transformed !== decoded) {
+                decoded.recycle()
+            }
+        }
+    }
+
+    suspend fun loadThumbnailBitmap(
+        context: Context,
+        uri: Uri,
+        extraRotationDegrees: Int,
+        maxSidePx: Int = 360
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        runCatching {
+            val exifRotation = readExifRotationDegrees(context, uri)
+            val totalRotation = ((exifRotation + extraRotationDegrees) % 360 + 360) % 360
+
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, bounds)
+            }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxSidePx)
+            }
+            val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, opts)
+            } ?: return@runCatching null
+
+            val rotated = if (totalRotation != 0) {
+                val matrix = Matrix().apply { postRotate(totalRotation.toFloat()) }
+                val out = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+                if (out !== decoded) decoded.recycle()
+                out
+            } else {
+                decoded
+            }
+            val scaled = scaleDownToLongSide(rotated, maxSidePx)
+            if (scaled !== rotated) rotated.recycle()
+            scaled
+        }.getOrNull()
+    }
+
+    suspend fun scanPageImage(
+        context: Context,
+        uri: Uri,
+        extraRotationDegrees: Int,
+        apiKey: String,
+        model: String
+    ): GeminiScanPageResult = withContext(Dispatchers.IO) {
+        currentCoroutineContext().ensureActive()
+        val trimmedKey = apiKey.trim()
+        if (trimmedKey.isBlank()) {
+            return@withContext GeminiScanPageResult(errorMessage = "Add API key in Settings")
+        }
+        val cleanModel = model.trim().ifBlank { "gemini-2.5-flash" }
+
+        val jpegBytes = try {
+            preprocessRegisterImageToJpegBytes(context, uri, extraRotationDegrees)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            return@withContext GeminiScanPageResult(
+                errorMessage = "Image error: ${e.message ?: "Unable to read photo"}"
+            )
+        }
+
+        currentCoroutineContext().ensureActive()
+        val base64Image = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
+        val payload = buildGeminiRequestBodyJson(base64Image)
+        val encodedModel = URLEncoder.encode(cleanModel, "UTF-8")
+        val endpoint = URL("https://generativelanguage.googleapis.com/v1beta/models/$encodedModel:generateContent")
+
+        var connection: HttpURLConnection? = null
+        var cancelHandle: kotlinx.coroutines.DisposableHandle? = null
+        try {
+            connection = (endpoint.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = TIMEOUT_MS
+                readTimeout = TIMEOUT_MS
+                doInput = true
+                doOutput = true
+                useCaches = false
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                setRequestProperty("x-goog-api-key", trimmedKey)
+            }
+            cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                if (cause != null) {
+                    runCatching { connection.disconnect() }
+                }
+            }
+
+            currentCoroutineContext().ensureActive()
+            connection.outputStream.use { out ->
+                out.write(payload.toByteArray(Charsets.UTF_8))
+                out.flush()
+            }
+
+            currentCoroutineContext().ensureActive()
+            val statusCode = connection.responseCode
+            val stream = if (statusCode in 200..299) connection.inputStream else connection.errorStream
+            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+
+            currentCoroutineContext().ensureActive()
+            if (statusCode !in 200..299) {
+                return@withContext GeminiScanPageResult(errorMessage = mapHttpError(statusCode, body))
+            }
+            parseGeminiRegisterResponse(body)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: UnknownHostException) {
+            GeminiScanPageResult(errorMessage = "No internet connection. Connect and tap Retry.")
+        } catch (_: ConnectException) {
+            GeminiScanPageResult(errorMessage = "Unable to connect to Gemini. Check internet and Retry.")
+        } catch (_: NoRouteToHostException) {
+            GeminiScanPageResult(errorMessage = "No network route to Gemini. Check connection and Retry.")
+        } catch (_: SocketTimeoutException) {
+            GeminiScanPageResult(errorMessage = "Request timed out (60s). Tap Retry.")
+        } catch (e: IOException) {
+            currentCoroutineContext().ensureActive()
+            GeminiScanPageResult(errorMessage = "Network error: ${e.message ?: "Request failed"}")
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            GeminiScanPageResult(errorMessage = "Scan error: ${e.message ?: e::class.java.simpleName}")
+        } finally {
+            cancelHandle?.dispose()
+            runCatching { connection?.disconnect() }
+        }
+    }
+
+    private fun readExifRotationDegrees(context: Context, uri: Uri): Int {
+        return runCatching {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                val exif = ExifInterface(stream)
+                when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                    ExifInterface.ORIENTATION_ROTATE_90 -> 90
+                    ExifInterface.ORIENTATION_ROTATE_180 -> 180
+                    ExifInterface.ORIENTATION_ROTATE_270 -> 270
+                    else -> 0
+                }
+            } ?: 0
+        }.getOrDefault(0)
+    }
+
+    private fun calculateInSampleSize(width: Int, height: Int, maxLongSide: Int): Int {
+        val longSide = max(width, height)
+        var sampleSize = 1
+        while (longSide / (sampleSize * 2) >= maxLongSide) {
+            sampleSize *= 2
+        }
+        return sampleSize.coerceAtLeast(1)
+    }
+
+    private fun scaleDownToLongSide(bitmap: Bitmap, maxLongSide: Int): Bitmap {
+        val w = bitmap.width
+        val h = bitmap.height
+        val longSide = max(w, h)
+        if (longSide <= maxLongSide || longSide <= 0) return bitmap
+        val ratio = maxLongSide.toDouble() / longSide.toDouble()
+        val targetW = (w * ratio).roundToInt().coerceAtLeast(1)
+        val targetH = (h * ratio).roundToInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+    }
+}

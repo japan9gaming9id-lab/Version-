@@ -1,0 +1,758 @@
+package com.example.ui.screens
+
+import android.content.Context
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.DocumentScanner
+import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
+import com.example.data.local.entity.DoctorEntity
+import com.example.data.local.entity.DoctorTestRateEntity
+import com.example.data.model.CommissionRateType
+import com.example.domain.CommissionEngine
+import com.example.domain.DateUtils
+import com.example.domain.DoctorMatchResult
+import com.example.domain.MergedPatientEntry
+import com.example.domain.MoneyUtils
+import com.example.domain.RegisterPageType
+import com.example.ui.LabViewModel
+import com.example.ui.components.DateInputField
+import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.SearchableDoctorPickerDialog
+import com.example.ui.components.SearchableTestPickerDialog
+import com.example.ui.theme.JetBrainsMono
+import com.example.ui.theme.MedicoEmerald
+import com.example.ui.theme.str
+import java.io.File
+import java.util.UUID
+
+private fun createTempScanCameraUri(context: Context): Uri {
+    val dir = File(context.cacheDir, "scan_temp").apply { mkdirs() }
+    val photoFile = File(dir, "register_${UUID.randomUUID()}.jpg")
+    return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photoFile)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ScanRegisterScreen(
+    viewModel: LabViewModel,
+    onNavigateToSettings: () -> Unit,
+    onOpenEntries: () -> Unit,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val scanState by viewModel.scanState.collectAsStateWithLifecycle()
+    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val activeDoctors by viewModel.activeDoctors.collectAsStateWithLifecycle()
+    val allDoctors by viewModel.doctors.collectAsStateWithLifecycle()
+    val activeTests by viewModel.activeTests.collectAsStateWithLifecycle()
+    val rates by viewModel.doctorTestRates.collectAsStateWithLifecycle()
+    val commSettings by viewModel.commissionSettings.collectAsStateWithLifecycle()
+    val lockedMonths by viewModel.lockedMonths.collectAsStateWithLifecycle()
+
+    val lockedMonthSet = remember(lockedMonths) { lockedMonths.map { it.monthKey }.toSet() }
+    val pickerDoctors = remember(activeDoctors, allDoctors) { activeDoctors.ifEmpty { allDoctors } }
+    val ratesByDoctor = remember(rates) {
+        rates.groupBy { it.doctorId }.mapValues { (_, list) -> list.associateBy { it.testId } }
+    }
+
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCameraType by remember { mutableStateOf(RegisterPageType.USG) }
+    var doctorPickerEntryId by remember { mutableStateOf<String?>(null) }
+    var testPickerTarget by remember { mutableStateOf<Pair<String, String?>?>(null) } // (entryId, lineId or null for Add)
+    var mergeSourceEntryId by remember { mutableStateOf<String?>(null) }
+    var showSaveConfirmDialog by remember { mutableStateOf(false) }
+    var showDiscardDialog by remember { mutableStateOf(false) }
+
+    val takePictureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val capturedUri = pendingCameraUri
+        pendingCameraUri = null
+        if (success && capturedUri != null) {
+            viewModel.addScanPhotos(pendingCameraType, listOf(capturedUri))
+        }
+    }
+
+    val pickUsgGalleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.addScanPhotos(RegisterPageType.USG, uris)
+        }
+    }
+
+    val pickPathGalleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.addScanPhotos(RegisterPageType.PATHOLOGY, uris)
+        }
+    }
+
+    val handleBack: () -> Unit = {
+        if (scanState.hasUnsavedReviewData) {
+            showDiscardDialog = true
+        } else {
+            viewModel.cancelScanReading()
+            onBack()
+        }
+    }
+
+    BackHandler(onBack = handleBack)
+
+    val rowPreviews: Map<String, CommissionEngine.EntryCommissionResult> = remember(
+        scanState.reviewEntries,
+        ratesByDoctor,
+        commSettings
+    ) {
+        scanState.reviewEntries.associate { entry ->
+            val doc: DoctorEntity? = (entry.doctorMatch as? DoctorMatchResult.Matched)?.doctor
+            val docRates: Map<String, DoctorTestRateEntity> =
+                if (doc != null) ratesByDoctor[doc.id].orEmpty() else emptyMap()
+            val lines = entry.tests.mapNotNull { line ->
+                val test = line.matchedTest ?: return@mapNotNull null
+                CommissionEngine.TestLineInput(
+                    tempLineId = line.lineId,
+                    testId = test.id,
+                    testName = test.name,
+                    level = test.level,
+                    originalPricePaise = line.entryPricePaise,
+                    department = test.department
+                )
+            }
+            entry.id to CommissionEngine.calculateEntryCommissions(
+                doctor = doc,
+                lines = lines,
+                discountPaise = 0L,
+                manualOverrideType = CommissionRateType.NONE,
+                manualOverrideValue = 0L,
+                doctorTestRates = docRates,
+                settings = commSettings
+            )
+        }
+    }
+
+    val grandBilledPaise = rowPreviews.values.sumOf { it.finalCollectedPaise }
+    val grandCommissionPaise = rowPreviews.values.sumOf { it.totalCommissionPaise }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(str(R.string.scan_register_pages_title), fontWeight = FontWeight.Bold) },
+                navigationIcon = {
+                    IconButton(onClick = handleBack) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    if (scanState.hasPages || scanState.reviewEntries.isNotEmpty()) {
+                        TextButton(
+                            onClick = { viewModel.clearScanSession() },
+                            enabled = !scanState.isReading && !scanState.isSaving
+                        ) {
+                            Text(str(R.string.scan_clear_pages))
+                        }
+                    }
+                }
+            )
+        },
+        bottomBar = {
+            if (scanState.reviewEntries.isNotEmpty()) {
+                Surface(
+                    tonalElevation = 3.dp,
+                    shadowElevation = 6.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (scanState.problemRowCount > 0) {
+                            Text(
+                                text = str(R.string.scan_problem_rows_fmt, scanState.problemRowCount),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        if (!scanState.saveError.isNullOrBlank()) {
+                            Text(
+                                text = scanState.saveError!!,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        Button(
+                            onClick = { showSaveConfirmDialog = true },
+                            enabled = scanState.canSaveAll,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("scan_save_all_btn")
+                        ) {
+                            if (scanState.isSaving) {
+                                CircularProgressIndicator(
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(str(R.string.scan_saving_entries))
+                            } else {
+                                Icon(Icons.Outlined.CloudUpload, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = str(R.string.scan_save_all_fmt, scanState.reviewEntries.size),
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Internet disclaimer note
+            item {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            Icons.Outlined.DocumentScanner,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        Text(
+                            text = str(R.string.scan_internet_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
+            }
+
+            // Missing API Key Warning
+            if (prefs.geminiApiKey.isBlank()) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Key,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                                Text(
+                                    text = str(R.string.scan_add_api_key_msg),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Button(
+                                onClick = onNavigateToSettings,
+                                modifier = Modifier.testTag("scan_open_settings_btn")
+                            ) {
+                                Text(str(R.string.scan_open_settings))
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Entry Date Picker (shared for all entries)
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 1.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        DateInputField(
+                            label = str(R.string.entry_date),
+                            dateIso = scanState.entryDate,
+                            onDateSelected = { viewModel.setScanEntryDate(it) },
+                            allowFutureDates = false,
+                            lockedMonthKeys = lockedMonthSet,
+                            showTodayButton = true,
+                            onValidityChange = { viewModel.setScanDateValid(it) },
+                            testTagPrefix = "scan_date_input"
+                        )
+                    }
+                }
+            }
+
+            // USG Page(s) Upload Section
+            item {
+                ScanPageSectionCard(
+                    title = str(R.string.scan_usg_pages),
+                    pageType = RegisterPageType.USG,
+                    pages = scanState.usgPages,
+                    isReading = scanState.isReading,
+                    onCameraClick = {
+                        viewModel.markIgnoreNextLock()
+                        val uri = createTempScanCameraUri(context)
+                        pendingCameraType = RegisterPageType.USG
+                        pendingCameraUri = uri
+                        takePictureLauncher.launch(uri)
+                    },
+                    onGalleryClick = {
+                        viewModel.markIgnoreNextLock()
+                        pickUsgGalleryLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    onRotate90 = { viewModel.rotateScanPhoto90(it) },
+                    onRemovePage = { viewModel.removeScanPhoto(it) },
+                    onRetryPage = { viewModel.startReadScanPages(retryOnlyPageId = it) },
+                    tagPrefix = "scan_usg"
+                )
+            }
+
+            // Pathology Page(s) Upload Section
+            item {
+                ScanPageSectionCard(
+                    title = str(R.string.scan_pathology_pages),
+                    pageType = RegisterPageType.PATHOLOGY,
+                    pages = scanState.pathologyPages,
+                    isReading = scanState.isReading,
+                    onCameraClick = {
+                        viewModel.markIgnoreNextLock()
+                        val uri = createTempScanCameraUri(context)
+                        pendingCameraType = RegisterPageType.PATHOLOGY
+                        pendingCameraUri = uri
+                        takePictureLauncher.launch(uri)
+                    },
+                    onGalleryClick = {
+                        viewModel.markIgnoreNextLock()
+                        pickPathGalleryLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    onRotate90 = { viewModel.rotateScanPhoto90(it) },
+                    onRemovePage = { viewModel.removeScanPhoto(it) },
+                    onRetryPage = { viewModel.startReadScanPages(retryOnlyPageId = it) },
+                    tagPrefix = "scan_path"
+                )
+            }
+
+            // Read Pages / Progress & Cancel
+            item {
+                if (scanState.isReading) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = str(
+                                        R.string.scan_reading_progress_fmt,
+                                        scanState.readingCurrent.coerceAtLeast(1),
+                                        scanState.readingTotal.coerceAtLeast(1)
+                                    ),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                OutlinedButton(
+                                    onClick = { viewModel.cancelScanReading() },
+                                    modifier = Modifier.testTag("scan_cancel_reading_btn")
+                                ) {
+                                    Text(str(R.string.cancel))
+                                }
+                            }
+                            LinearProgressIndicator(
+                                progress = {
+                                    if (scanState.readingTotal > 0) {
+                                        scanState.readingCurrent.toFloat() / scanState.readingTotal.toFloat()
+                                    } else {
+                                        0f
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                } else {
+                    Button(
+                        onClick = { viewModel.startReadScanPages() },
+                        enabled = scanState.hasPages && prefs.geminiApiKey.isNotBlank() && !scanState.isSaving,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("scan_read_pages_btn")
+                    ) {
+                        Icon(Icons.Outlined.DocumentScanner, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(str(R.string.scan_read_pages), fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            // Failed Pages Banner (if any)
+            if (scanState.failedPages.isNotEmpty() && !scanState.isReading) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            scanState.failedPages.forEachIndexed { idx, failed ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.WarningAmber,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = "${failed.pageType.name} #${idx + 1}: ${failed.errorMessage ?: "Failed"}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onErrorContainer
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = { viewModel.startReadScanPages(retryOnlyPageId = failed.id) }
+                                    ) {
+                                        Text(str(R.string.scan_retry_page))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Empty State OR Review Section
+            if (scanState.reviewEntries.isEmpty() && !scanState.isReading) {
+                item {
+                    EmptyStateCard(
+                        icon = Icons.Outlined.DocumentScanner,
+                        title = str(R.string.scan_review_title),
+                        subtitle = if (scanState.hasReadAtLeastOnce) {
+                            str(R.string.no_entries_found)
+                        } else {
+                            str(R.string.scan_empty_review)
+                        }
+                    )
+                }
+            } else if (scanState.reviewEntries.isNotEmpty()) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "${str(R.string.scan_review_title)} (${scanState.reviewEntries.size})",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "${str(R.string.total_billed)}: ${MoneyUtils.formatPaise(grandBilledPaise)}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontFamily = JetBrainsMono,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "${str(R.string.total_commission)}: ${MoneyUtils.formatPaise(grandCommissionPaise)}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontFamily = JetBrainsMono,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MedicoEmerald
+                                )
+                            }
+                            if (commSettings.autoPayOnEntrySave) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Checkbox(
+                                        checked = scanState.payCommissionNow,
+                                        onCheckedChange = { viewModel.setScanPayCommissionNow(it) }
+                                    )
+                                    Text(
+                                        text = str(R.string.scan_pay_commission_now),
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                itemsIndexed(scanState.reviewEntries, key = { _, row -> row.id }) { idx, row ->
+                    ScanPatientReviewCard(
+                        index = idx,
+                        entry = row,
+                        totalRowCount = scanState.reviewEntries.size,
+                        previewResult = rowPreviews[row.id] ?: CommissionEngine.EntryCommissionResult(
+                            totalOriginalPricePaise = 0L,
+                            discountPaise = 0L,
+                            finalCollectedPaise = 0L,
+                            totalCommissionPaise = 0L,
+                            lineResults = emptyList()
+                        ),
+                        onNameChange = { viewModel.updateScannedPatientName(row.id, it) },
+                        onAgeChange = { viewModel.updateScannedPatientAge(row.id, it) },
+                        onGenderChange = { viewModel.updateScannedPatientGender(row.id, it) },
+                        onSelectCandidateDoctor = { viewModel.setScannedDoctor(row.id, it) },
+                        onOpenDoctorPicker = { doctorPickerEntryId = row.id },
+                        onPickTestForLine = { lineId -> testPickerTarget = row.id to lineId },
+                        onTestPriceChange = { lineId, paise ->
+                            viewModel.updateScannedTestPrice(row.id, lineId, paise)
+                        },
+                        onRemoveTestLine = { lineId -> viewModel.removeScannedTest(row.id, lineId) },
+                        onAddTestClick = { testPickerTarget = row.id to null },
+                        onSplitClick = { viewModel.splitScannedEntry(row.id) },
+                        onMergeClick = { mergeSourceEntryId = row.id },
+                        onRemoveRowClick = { viewModel.removeScannedEntry(row.id) }
+                    )
+                }
+
+                item { Spacer(modifier = Modifier.height(16.dp)) }
+            }
+        }
+    }
+
+    // Doctor Picker Dialog (with Self / No Doctor option)
+    if (doctorPickerEntryId != null) {
+        val targetId = doctorPickerEntryId!!
+        SearchableDoctorPickerDialog(
+            doctors = pickerDoctors,
+            allowSelf = true,
+            onSelectDoctor = { picked ->
+                viewModel.setScannedDoctor(targetId, picked)
+                doctorPickerEntryId = null
+            },
+            onDismiss = { doctorPickerEntryId = null }
+        )
+    }
+
+    // Test Picker Dialog (fix Not matched or Add Test)
+    if (testPickerTarget != null) {
+        val (entryId, lineId) = testPickerTarget!!
+        SearchableTestPickerDialog(
+            tests = activeTests,
+            onReplaceStandardTests = { viewModel.replaceCatalogWithStandardTests() },
+            onSelect = { test ->
+                if (lineId == null) {
+                    viewModel.addScannedTest(entryId, test)
+                } else {
+                    viewModel.updateScannedTestMatch(entryId, lineId, test)
+                }
+                testPickerTarget = null
+            },
+            onDismiss = { testPickerTarget = null }
+        )
+    }
+
+    // Merge Target Dialog
+    val mergeSource: MergedPatientEntry? = mergeSourceEntryId?.let { srcId ->
+        scanState.reviewEntries.firstOrNull { it.id == srcId }
+    }
+    if (mergeSource != null) {
+        val targets = scanState.reviewEntries.filterNot { it.id == mergeSource.id }
+        if (targets.isNotEmpty()) {
+            MergeTargetPickerDialog(
+                sourceEntry = mergeSource,
+                candidates = targets,
+                onPickTarget = { targetId ->
+                    viewModel.mergeScannedEntries(sourceId = mergeSource.id, targetId = targetId)
+                    mergeSourceEntryId = null
+                },
+                onDismiss = { mergeSourceEntryId = null }
+            )
+        } else {
+            mergeSourceEntryId = null
+        }
+    }
+
+    // Save Confirmation Dialog
+    if (showSaveConfirmDialog) {
+        val formattedDate = DateUtils.formatDisplayDate(scanState.entryDate)
+        AlertDialog(
+            onDismissRequest = { showSaveConfirmDialog = false },
+            title = { Text(str(R.string.scan_save_confirm_title)) },
+            text = {
+                Text(
+                    str(
+                        R.string.scan_save_confirm_msg_fmt,
+                        scanState.reviewEntries.size,
+                        formattedDate
+                    )
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSaveConfirmDialog = false
+                        viewModel.saveAllScannedEntries()
+                    }
+                ) { Text(str(R.string.confirm)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSaveConfirmDialog = false }) { Text(str(R.string.cancel)) }
+            }
+        )
+    }
+
+    // Saved Success Dialog with button to open Entries list
+    val savedCount = scanState.savedCount
+    if (savedCount != null) {
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissScanSavedDialog() },
+            title = { Text(str(R.string.scan_saved_success_fmt, savedCount)) },
+            text = {
+                Text(str(R.string.scan_saved_success_fmt, savedCount))
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.dismissScanSavedDialog()
+                        onOpenEntries()
+                    },
+                    modifier = Modifier.testTag("scan_open_entries_btn")
+                ) { Text(str(R.string.scan_open_entries)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissScanSavedDialog() }) {
+                    Text(str(R.string.close))
+                }
+            }
+        )
+    }
+
+    // Unsaved-changes Back Confirmation Dialog
+    if (showDiscardDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiscardDialog = false },
+            title = { Text(str(R.string.scan_discard_title)) },
+            text = { Text(str(R.string.scan_discard_msg)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDiscardDialog = false
+                        viewModel.clearScanSession()
+                        onBack()
+                    }
+                ) { Text(str(R.string.discard)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardDialog = false }) {
+                    Text(str(R.string.keep_editing))
+                }
+            }
+        )
+    }
+}
