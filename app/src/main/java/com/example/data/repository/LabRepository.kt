@@ -121,6 +121,37 @@ data class EntryTestDraft(
     val manualCommissionValue: Long = 0L
 )
 
+data class EntryMergeRequest(
+    val targetEntryId: String,
+    val addedTests: List<EntryTestDraft>,
+    val incomingGender: Gender? = null,
+    val incomingMobile: String = "",
+    val payCommissionNow: Boolean? = null,
+    val autoPayMethod: PaymentMethod? = null
+)
+
+data class EntryMergeResult(
+    val details: PatientEntryWithDetails,
+    val addedTestsCount: Int,
+    val addedTotalPaise: Long,
+    val addedCommissionPaise: Long,
+    val autoPaidPaise: Long = 0L,
+    val autoPayment: PaymentEntity? = null
+)
+
+data class ScanBatchSaveRequest(
+    val newEntries: List<EntrySaveRequest>,
+    val mergeEntries: List<EntryMergeRequest>
+)
+
+data class ScanBatchSaveResult(
+    val savedResults: List<EntrySaveResult>,
+    val mergedResults: List<EntryMergeResult>
+) {
+    val newCount: Int get() = savedResults.size
+    val mergedCount: Int get() = mergedResults.size
+}
+
 class MonthLockedException(val monthKey: String) :
     IllegalStateException("Month $monthKey is locked and cannot be modified.")
 
@@ -330,6 +361,247 @@ class LabRepository(private val db: AppDatabase) {
                 saveSingleEntryInsideTx(request, now)
             }
         }
+    }
+
+    suspend fun mergeTestsIntoExistingEntry(request: EntryMergeRequest): EntryMergeResult {
+        return db.withTransaction {
+            mergeIntoExistingInsideTx(request, System.currentTimeMillis())
+        }
+    }
+
+    suspend fun saveAndMergeScannedEntriesAtomic(batch: ScanBatchSaveRequest): ScanBatchSaveResult {
+        require(batch.newEntries.isNotEmpty() || batch.mergeEntries.isNotEmpty()) {
+            "At least one new or merged entry is required"
+        }
+        return db.withTransaction {
+            val now = System.currentTimeMillis()
+            val savedResults = batch.newEntries.map { request ->
+                saveSingleEntryInsideTx(request, now)
+            }
+            val mergedResults = batch.mergeEntries.map { request ->
+                mergeIntoExistingInsideTx(request, now)
+            }
+            ScanBatchSaveResult(
+                savedResults = savedResults,
+                mergedResults = mergedResults
+            )
+        }
+    }
+
+    private suspend fun mergeIntoExistingInsideTx(
+        request: EntryMergeRequest,
+        now: Long
+    ): EntryMergeResult {
+        require(request.addedTests.isNotEmpty()) { "At least one test is required to merge" }
+        val existing = entryDao.getWithDetailsById(request.targetEntryId)
+            ?: throw IllegalArgumentException("Target patient entry not found")
+        val targetMonth = DateUtils.monthKeyOf(existing.entry.entryDate)
+        if (lockedMonthDao.getByMonthKey(monthKey = targetMonth) != null) {
+            throw MonthLockedException(targetMonth)
+        }
+
+        val doctor = existing.entry.doctorId?.let { doctorDao.getById(it) }
+        if (doctor != null) {
+            request.addedTests.forEach { draft ->
+                when (CommissionEngine.validateLineManualCommission(
+                    pricePaise = draft.entryPricePaise,
+                    manualType = draft.manualCommissionType,
+                    manualValue = draft.manualCommissionValue
+                )) {
+                    CommissionEngine.LineCommissionValidation.Negative ->
+                        throw IllegalArgumentException("Commission for ${draft.testName} cannot be negative")
+                    is CommissionEngine.LineCommissionValidation.ExceedsPrice ->
+                        throw IllegalArgumentException("Commission for ${draft.testName} cannot exceed test price")
+                    CommissionEngine.LineCommissionValidation.Valid -> Unit
+                }
+            }
+        }
+
+        val settings = getSettings()
+        val ratesMap = if (doctor != null) {
+            rateDao.getRatesForDoctor(doctor.id).associateBy { it.testId }
+        } else {
+            emptyMap()
+        }
+        val overrideType = if (existing.entry.manualOverrideType == CommissionRateType.FIXED) {
+            CommissionRateType.NONE
+        } else {
+            existing.entry.manualOverrideType
+        }
+        val overrideVal = if (existing.entry.manualOverrideType == CommissionRateType.FIXED) {
+            0L
+        } else {
+            existing.entry.manualOverrideValue
+        }
+
+        val addedEngineResult = CommissionEngine.calculateEntryCommissions(
+            doctor = doctor,
+            lines = request.addedTests.map {
+                CommissionEngine.TestLineInput(
+                    tempLineId = it.draftId,
+                    testId = it.testId,
+                    testName = it.testName,
+                    level = it.level,
+                    originalPricePaise = it.entryPricePaise,
+                    department = it.department,
+                    manualCommissionType = it.manualCommissionType,
+                    manualCommissionValue = it.manualCommissionValue
+                )
+            },
+            discountPaise = 0L,
+            manualOverrideType = overrideType,
+            manualOverrideValue = overrideVal,
+            doctorTestRates = ratesMap,
+            settings = settings
+        )
+
+        val entryId = existing.entry.id
+        val newTestEntities = request.addedTests.map { draft ->
+            EntryTestEntity(
+                id = UUID.randomUUID().toString(),
+                entryId = entryId,
+                testId = draft.testId,
+                testNameSnapshot = draft.testName,
+                categorySnapshot = draft.category,
+                levelSnapshot = draft.level,
+                departmentSnapshot = draft.department,
+                catalogPricePaise = draft.catalogPricePaise,
+                entryPricePaise = draft.entryPricePaise.coerceAtLeast(0L),
+                updatedAt = now
+            )
+        }
+        val resultByDraft = addedEngineResult.lineResults.associateBy { it.tempLineId }
+        val newCommissionEntities = request.addedTests.mapIndexed { idx, draft ->
+            val testEntity = newTestEntities[idx]
+            val lineComm = resultByDraft[draft.draftId]!!
+            EntryCommissionEntity(
+                id = UUID.randomUUID().toString(),
+                entryId = entryId,
+                entryTestId = testEntity.id,
+                doctorId = doctor?.id,
+                sourceRule = lineComm.sourceRule,
+                rateType = lineComm.rateType,
+                rateValue = lineComm.rateValue,
+                basePricePaise = lineComm.basePricePaise,
+                commissionPaise = lineComm.commissionPaise,
+                updatedAt = now,
+                commissionSource = lineComm.commissionSource
+            )
+        }
+
+        val updatedGender = if (
+            existing.entry.patientGender == Gender.OTHER &&
+            request.incomingGender != null &&
+            request.incomingGender != Gender.OTHER
+        ) {
+            request.incomingGender
+        } else {
+            existing.entry.patientGender
+        }
+        val updatedMobile = if (existing.entry.patientMobile.isBlank() && request.incomingMobile.isNotBlank()) {
+            request.incomingMobile.trim()
+        } else {
+            existing.entry.patientMobile
+        }
+
+        val newTotalOriginal = existing.entry.totalOriginalPricePaise + addedEngineResult.totalOriginalPricePaise
+        val newFinalCollected = (newTotalOriginal - existing.entry.discountPaise).coerceAtLeast(0L)
+        val newTotalCommission = existing.entry.totalCommissionPaise + addedEngineResult.totalCommissionPaise
+
+        val updatedEntry = existing.entry.copy(
+            patientGender = updatedGender,
+            patientMobile = updatedMobile,
+            totalOriginalPricePaise = newTotalOriginal,
+            finalCollectedPaise = newFinalCollected,
+            totalCommissionPaise = newTotalCommission,
+            updatedAt = now
+        )
+
+        entryDao.updateEntry(updatedEntry)
+        entryDao.insertEntryTests(newTestEntities)
+        entryDao.insertEntryCommissions(newCommissionEntities)
+
+        request.addedTests.forEach { draft ->
+            val lineComm = resultByDraft[draft.draftId] ?: return@forEach
+            if (lineComm.commissionSource == CommissionSource.MANUAL) {
+                auditDao.insert(
+                    AuditLogEntity(
+                        action = AuditAction.MANUAL_COMMISSION,
+                        entityType = "PATIENT_ENTRY",
+                        entityId = entryId,
+                        summary = "Manual commission for ${draft.testName} (#${existing.entry.serialNo} ${existing.entry.patientName}): Auto ${MoneyUtils.formatPaise(lineComm.autoCommissionPaise)} -> Manual ${MoneyUtils.formatPaise(lineComm.commissionPaise)}",
+                        snapshotJson = JSONObject().apply {
+                            put("entryId", entryId)
+                            put("testName", draft.testName)
+                            put("autoValue", lineComm.autoCommissionPaise)
+                            put("manualValue", lineComm.commissionPaise)
+                            put("rateType", lineComm.rateType.name)
+                            put("rateValue", lineComm.rateValue)
+                        }.toString()
+                    )
+                )
+            }
+        }
+
+        val addedTestNamesArr = JSONArray().apply {
+            newTestEntities.forEach { put(it.testNameSnapshot) }
+        }
+        auditDao.insert(
+            AuditLogEntity(
+                action = AuditAction.ENTRY_MERGE,
+                entityType = "PATIENT_ENTRY",
+                entityId = entryId,
+                summary = "Merged ${newTestEntities.size} test(s) into Serial #${existing.entry.serialNo} (${existing.entry.entryDate}) - ${existing.entry.patientName} (+${MoneyUtils.formatPaise(addedEngineResult.totalOriginalPricePaise)})",
+                snapshotJson = JSONObject().apply {
+                    put("entryId", entryId)
+                    put("serial", existing.entry.serialNo)
+                    put("addedTestNames", addedTestNamesArr)
+                    put("addedTotalPaise", addedEngineResult.totalOriginalPricePaise)
+                    put("addedCommissionPaise", addedEngineResult.totalCommissionPaise)
+                }.toString()
+            )
+        )
+
+        val payMethod = request.autoPayMethod ?: settings.autoPayMethod
+        var insertedAutoPayment: PaymentEntity? = null
+        if (doctor != null &&
+            addedEngineResult.totalCommissionPaise > 0L &&
+            settings.autoPayOnEntrySave &&
+            (request.payCommissionNow ?: true)
+        ) {
+            val newAuto = PaymentEntity(
+                doctorId = doctor.id,
+                paymentDate = existing.entry.entryDate,
+                amountPaise = addedEngineResult.totalCommissionPaise,
+                method = payMethod,
+                reference = "AUTO #${existing.entry.serialNo} ${existing.entry.patientName} (added)",
+                notes = "Auto-paid on merged tests (#${existing.entry.serialNo})",
+                isReversal = false,
+                reversedPaymentId = null,
+                entryId = entryId,
+                source = PaymentSource.AUTO,
+                createdAt = now,
+                updatedAt = now
+            )
+            paymentDao.insert(newAuto)
+            insertedAutoPayment = newAuto
+        }
+
+        val refreshed = entryDao.getWithDetailsById(entryId)
+            ?: PatientEntryWithDetails(
+                entry = updatedEntry,
+                tests = existing.tests + newTestEntities,
+                commissions = existing.commissions + newCommissionEntities
+            )
+
+        return EntryMergeResult(
+            details = refreshed,
+            addedTestsCount = newTestEntities.size,
+            addedTotalPaise = addedEngineResult.totalOriginalPricePaise,
+            addedCommissionPaise = addedEngineResult.totalCommissionPaise,
+            autoPaidPaise = insertedAutoPayment?.amountPaise ?: 0L,
+            autoPayment = insertedAutoPayment
+        )
     }
 
     private suspend fun saveSingleEntryInsideTx(
@@ -633,8 +905,9 @@ class LabRepository(private val db: AppDatabase) {
                 throw MonthLockedException(monthKey)
             }
             val now = System.currentTimeMillis()
+            val entryPayments = paymentDao.getByEntryId(entryId)
             val reversedIds = paymentDao.getAllReversedPaymentIds().toHashSet()
-            val activeAutoPayments = paymentDao.getByEntryId(entryId).filter {
+            val activeAutoPayments = entryPayments.filter {
                 it.source == PaymentSource.AUTO &&
                     !it.isReversal &&
                     it.amountPaise > 0L &&
@@ -657,8 +930,29 @@ class LabRepository(private val db: AppDatabase) {
                 )
                 paymentDao.insert(reversal)
                 reversal
+            }.toMutableList()
+            val remainingNetAuto = entryPayments
+                .filter { it.source == PaymentSource.AUTO }
+                .sumOf { it.amountPaise } + createdReversals.sumOf { it.amountPaise }
+            if (remainingNetAuto > 0L && existing.entry.doctorId != null) {
+                val residualReversal = PaymentEntity(
+                    doctorId = existing.entry.doctorId,
+                    paymentDate = existing.entry.entryDate,
+                    amountPaise = -remainingNetAuto,
+                    method = activeAutoPayments.lastOrNull()?.method ?: getSettings().autoPayMethod,
+                    reference = "AUTO REVERSAL #${existing.entry.serialNo}",
+                    notes = "Residual auto-payment reversed on entry delete (#${existing.entry.serialNo} ${existing.entry.patientName})",
+                    isReversal = true,
+                    reversedPaymentId = null,
+                    entryId = existing.entry.id,
+                    source = PaymentSource.AUTO,
+                    createdAt = now,
+                    updatedAt = now
+                )
+                paymentDao.insert(residualReversal)
+                createdReversals.add(residualReversal)
             }
-            val snapshotJson = buildEntrySnapshotJson(existing, createdReversals)
+            val snapshotJson = buildEntrySnapshotJson(existing, createdReversals, entryPayments)
             val revSuffix = if (createdReversals.isNotEmpty()) " + Auto-Pay Reversed" else ""
             auditDao.insert(
                 AuditLogEntity(
@@ -1259,7 +1553,8 @@ class LabRepository(private val db: AppDatabase) {
 
     private fun buildEntrySnapshotJson(
         details: PatientEntryWithDetails,
-        autoPaymentReversals: List<PaymentEntity> = emptyList()
+        autoPaymentReversals: List<PaymentEntity> = emptyList(),
+        entryPayments: List<PaymentEntity> = emptyList()
     ): String {
         val root = JSONObject()
         val e = details.entry
@@ -1304,6 +1599,22 @@ class LabRepository(private val db: AppDatabase) {
             })
         }
         root.put("commissions", commArr)
+        if (entryPayments.isNotEmpty()) {
+            val payArr = JSONArray()
+            entryPayments.forEach { p ->
+                payArr.put(JSONObject().apply {
+                    put("paymentId", p.id)
+                    put("doctorId", p.doctorId)
+                    put("paymentDate", p.paymentDate)
+                    put("amountPaise", p.amountPaise)
+                    put("method", p.method.name)
+                    put("reference", p.reference)
+                    put("source", p.source.name)
+                    put("isReversal", p.isReversal)
+                })
+            }
+            root.put("entryPayments", payArr)
+        }
         if (autoPaymentReversals.isNotEmpty()) {
             val revArr = JSONArray()
             autoPaymentReversals.forEach { rev ->

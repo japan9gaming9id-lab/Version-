@@ -83,14 +83,17 @@ import com.example.data.local.entity.TestCatalogEntity
 import com.example.data.model.CommissionRateType
 import com.example.data.model.CommissionSource
 import com.example.data.model.Gender
+import com.example.domain.AfterMergePreview
 import com.example.domain.CommissionEngine
 import com.example.ui.components.CommissionUnitToggle
 import com.example.ui.components.ManualCommissionBadge
 import com.example.domain.DoctorMatchResult
+import com.example.domain.ExistingMatchClassification
 import com.example.domain.MatchedTestLine
 import com.example.domain.MergedPatientEntry
 import com.example.domain.MoneyUtils
 import com.example.domain.RegisterPageType
+import com.example.domain.ScanMergeAction
 import com.example.domain.TestMatchResult
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -1101,6 +1104,7 @@ fun ScanPatientReviewCard(
     entry: MergedPatientEntry,
     totalRowCount: Int,
     previewResult: CommissionEngine.EntryCommissionResult,
+    afterMergePreview: AfterMergePreview? = null,
     onNameChange: (String) -> Unit,
     onAgeChange: (String) -> Unit,
     onMobileChange: (String) -> Unit,
@@ -1108,7 +1112,8 @@ fun ScanPatientReviewCard(
     onSelectCandidateDoctor: (DoctorEntity) -> Unit,
     onOpenDoctorPicker: () -> Unit,
     onSetBulkCommissionForDoctor: (DoctorEntity) -> Unit,
-    onDismissDuplicateWarning: () -> Unit,
+    onSelectTargetEntry: (String) -> Unit,
+    onSelectMergeAction: (ScanMergeAction) -> Unit,
     onSelectCandidateTest: (String, TestCatalogEntity) -> Unit,
     onPickTestForLine: (String) -> Unit,
     onTestPriceChange: (String, Long) -> Unit,
@@ -1121,9 +1126,12 @@ fun ScanPatientReviewCard(
     onRemoveRowClick: () -> Unit
 ) {
     val hasIssue = entry.hasProblem
+    val classification = entry.existingMatch.classification
+    val selectedCandidate = entry.existingMatch.selectedCandidate
     val cardBorderColor = when {
         hasIssue -> MaterialTheme.colorScheme.error
-        entry.needsCheck || entry.showDuplicateWarning -> MedicoAmberTertiary
+        classification == ExistingMatchClassification.MERGE_CANDIDATE -> MedicoEmerald
+        entry.needsCheck || classification == ExistingMatchClassification.TRUE_DUPLICATE -> MedicoAmberTertiary
         else -> MaterialTheme.colorScheme.outlineVariant
     }
     val lineResultById = remember(previewResult) {
@@ -1134,7 +1142,11 @@ fun ScanPatientReviewCard(
 
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
+        color = if (entry.isSkippedAction) {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
         tonalElevation = 1.dp,
         modifier = Modifier
             .fillMaxWidth()
@@ -1144,15 +1156,15 @@ fun ScanPatientReviewCard(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Card Header: Row #, Check badge, Split, Merge, Delete
+            // Card Header: Row #, status badges (Check / Add to Serial #N / Already entered), Split, Merge, Delete
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Text(
@@ -1187,7 +1199,54 @@ fun ScanPatientReviewCard(
                             }
                         }
                     }
-                    if (entry.needsCheck) {
+                    when {
+                        classification == ExistingMatchClassification.MERGE_CANDIDATE && selectedCandidate != null -> {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MedicoEmerald.copy(alpha = 0.16f),
+                                modifier = Modifier.testTag("scan_match_badge_${entry.id}")
+                            ) {
+                                Text(
+                                    text = str(R.string.scan_badge_add_to_serial_fmt, selectedCandidate.serialNo),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MedicoEmerald,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        classification == ExistingMatchClassification.TRUE_DUPLICATE -> {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MedicoAmberTertiary.copy(alpha = 0.2f),
+                                modifier = Modifier.testTag("scan_match_badge_${entry.id}")
+                            ) {
+                                Text(
+                                    text = str(R.string.scan_badge_already_entered),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MedicoAmberTertiary,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        classification == ExistingMatchClassification.UNSURE && !hasIssue -> {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.testTag("scan_match_badge_${entry.id}")
+                            ) {
+                                Text(
+                                    text = str(R.string.scan_check_badge),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onError,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (entry.needsCheck && !hasIssue && classification != ExistingMatchClassification.UNSURE) {
                         Surface(
                             shape = RoundedCornerShape(6.dp),
                             color = MedicoAmberTertiary.copy(alpha = 0.2f)
@@ -1254,52 +1313,144 @@ fun ScanPatientReviewCard(
                 }
             }
 
-            if (entry.showDuplicateWarning) {
+            // Existing Entry Match Card + Target Chips + Merge/Save as new/Skip actions + Preview
+            if (entry.existingMatch.isMatched && selectedCandidate != null) {
+                val cardBg = when {
+                    selectedCandidate.isMonthLocked -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
+                    classification == ExistingMatchClassification.MERGE_CANDIDATE -> MedicoEmerald.copy(alpha = 0.10f)
+                    classification == ExistingMatchClassification.UNSURE -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
+                    else -> MedicoAmberTertiary.copy(alpha = 0.12f)
+                }
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MedicoAmberTertiary.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(12.dp),
+                    color = cardBg,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("scan_duplicate_warning_${entry.id}")
+                        .testTag("scan_existing_match_card_${entry.id}")
                 ) {
                     Column(
                         modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                Icons.Outlined.WarningAmber,
-                                contentDescription = null,
-                                tint = MedicoAmberTertiary,
-                                modifier = Modifier.size(16.dp)
-                            )
+                        if (entry.existingMatch.candidates.size > 1) {
                             Text(
-                                text = str(R.string.scan_possible_duplicate),
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = MedicoAmberTertiary
+                                text = str(R.string.scan_pick_existing_target),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                entry.existingMatch.candidates.forEach { cand ->
+                                    val testsText = cand.existingTestNames.joinToString(", ").ifBlank { "-" }
+                                    FilterChip(
+                                        selected = cand.entryId == selectedCandidate.entryId,
+                                        onClick = { onSelectTargetEntry(cand.entryId) },
+                                        label = {
+                                            Text(
+                                                text = "#${cand.serialNo} • $testsText • ${MoneyUtils.formatPaise(cand.existingTotalPaise)}",
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("scan_target_chip_${entry.id}_${cand.serialNo}")
+                                    )
+                                }
+                            }
                         }
+
+                        val existingTestsDesc = selectedCandidate.existingTestNames.joinToString(", ").ifBlank { "-" }
                         Text(
-                            text = str(R.string.scan_possible_duplicate_msg),
+                            text = str(
+                                R.string.scan_existing_card_fmt,
+                                selectedCandidate.serialNo,
+                                existingTestsDesc,
+                                MoneyUtils.formatPaise(selectedCandidate.existingTotalPaise),
+                                MoneyUtils.formatPaise(selectedCandidate.existingCommissionPaise)
+                            ),
                             style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
-                                onClick = onDismissDuplicateWarning,
-                                modifier = Modifier.testTag("scan_duplicate_keep_${entry.id}")
+
+                        if (!selectedCandidate.unsureReason.isNullOrBlank()) {
+                            Text(
+                                text = "${selectedCandidate.unsureReason} — ${str(R.string.scan_unsure_resolve_hint)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+
+                        if (selectedCandidate.isMonthLocked) {
+                            Text(
+                                text = str(R.string.scan_month_locked_merge_msg),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.testTag("scan_locked_merge_msg_${entry.id}")
+                            )
+                        }
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            FilterChip(
+                                selected = entry.mergeAction == ScanMergeAction.MERGE,
+                                enabled = !selectedCandidate.isMonthLocked,
+                                onClick = { onSelectMergeAction(ScanMergeAction.MERGE) },
+                                label = { Text(str(R.string.scan_action_merge_existing)) },
+                                modifier = Modifier.testTag("scan_action_merge_${entry.id}")
+                            )
+                            if (classification == ExistingMatchClassification.TRUE_DUPLICATE &&
+                                selectedCandidate.newLineIds.isNotEmpty()
                             ) {
-                                Text(str(R.string.scan_keep_row))
+                                FilterChip(
+                                    selected = entry.mergeAction == ScanMergeAction.MERGE_NEW_ONLY,
+                                    enabled = !selectedCandidate.isMonthLocked,
+                                    onClick = { onSelectMergeAction(ScanMergeAction.MERGE_NEW_ONLY) },
+                                    label = { Text(str(R.string.scan_action_merge_new_only)) },
+                                    modifier = Modifier.testTag("scan_action_merge_new_${entry.id}")
+                                )
                             }
-                            TextButton(
-                                onClick = onRemoveRowClick,
-                                modifier = Modifier.testTag("scan_duplicate_remove_${entry.id}")
+                            FilterChip(
+                                selected = entry.mergeAction == ScanMergeAction.SAVE_AS_NEW,
+                                onClick = { onSelectMergeAction(ScanMergeAction.SAVE_AS_NEW) },
+                                label = { Text(str(R.string.scan_action_save_new)) },
+                                modifier = Modifier.testTag("scan_action_save_new_${entry.id}")
+                            )
+                            FilterChip(
+                                selected = entry.mergeAction == ScanMergeAction.SKIP,
+                                onClick = { onSelectMergeAction(ScanMergeAction.SKIP) },
+                                label = { Text(str(R.string.scan_action_skip)) },
+                                modifier = Modifier.testTag("scan_action_skip_${entry.id}")
+                            )
+                        }
+
+                        if (afterMergePreview != null && !selectedCandidate.isMonthLocked) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(str(R.string.scan_remove_row), color = MaterialTheme.colorScheme.error)
+                                Text(
+                                    text = str(
+                                        R.string.scan_after_merge_fmt,
+                                        afterMergePreview.totalTestCount,
+                                        MoneyUtils.formatPaise(afterMergePreview.totalAmountPaise),
+                                        MoneyUtils.formatPaise(afterMergePreview.totalCommissionPaise)
+                                    ),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontFamily = JetBrainsMono,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MedicoEmerald,
+                                    modifier = Modifier
+                                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                                        .testTag("scan_after_merge_preview_${entry.id}")
+                                )
                             }
                         }
                     }

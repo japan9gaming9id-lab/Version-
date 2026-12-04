@@ -63,9 +63,11 @@ import com.example.R
 import com.example.data.local.entity.DoctorEntity
 import com.example.data.local.entity.DoctorTestRateEntity
 import com.example.data.model.CommissionRateType
+import com.example.domain.AfterMergePreview
 import com.example.domain.CommissionEngine
 import com.example.domain.DateUtils
 import com.example.domain.DoctorMatchResult
+import com.example.domain.ExistingEntryMatcher
 import com.example.domain.MergedPatientEntry
 import com.example.domain.MoneyUtils
 import com.example.domain.RegisterPageType
@@ -220,8 +222,44 @@ fun ScanRegisterScreen(
         }
     }
 
-    val grandBilledPaise = rowPreviews.values.sumOf { it.finalCollectedPaise }
-    val grandCommissionPaise = rowPreviews.values.sumOf { it.totalCommissionPaise }
+    val afterMergePreviews: Map<String, AfterMergePreview?> = remember(
+        scanState.reviewEntries,
+        allDoctors,
+        rates,
+        commSettings
+    ) {
+        scanState.reviewEntries.associate { entry ->
+            val candidate = entry.existingMatch.selectedCandidate
+            val preview = if (candidate != null) {
+                ExistingEntryMatcher.computeAfterMergePreview(
+                    row = entry,
+                    candidate = candidate,
+                    action = entry.mergeAction,
+                    doctors = allDoctors,
+                    doctorTestRates = rates,
+                    commissionSettings = commSettings
+                )
+            } else {
+                null
+            }
+            entry.id to preview
+        }
+    }
+
+    val grandBilledPaise = scanState.reviewEntries.sumOf { entry ->
+        when {
+            entry.isSkippedAction -> 0L
+            entry.isMergeAction -> afterMergePreviews[entry.id]?.addedAmountPaise ?: 0L
+            else -> rowPreviews[entry.id]?.finalCollectedPaise ?: 0L
+        }
+    }
+    val grandCommissionPaise = scanState.reviewEntries.sumOf { entry ->
+        when {
+            entry.isSkippedAction -> 0L
+            entry.isMergeAction -> afterMergePreviews[entry.id]?.addedCommissionPaise ?: 0L
+            else -> rowPreviews[entry.id]?.totalCommissionPaise ?: 0L
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -292,7 +330,7 @@ fun ScanRegisterScreen(
                                 Icon(Icons.Outlined.CloudUpload, contentDescription = null)
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = str(R.string.scan_save_all_fmt, scanState.reviewEntries.size),
+                                    text = str(R.string.scan_save_all_fmt, scanState.actionableCount),
                                     fontWeight = FontWeight.Bold
                                 )
                             }
@@ -798,6 +836,43 @@ fun ScanRegisterScreen(
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 modifier = Modifier.testTag("scan_rows_count_text")
                             )
+                            Text(
+                                text = str(
+                                    R.string.scan_save_summary_fmt,
+                                    scanState.newEntryCount,
+                                    scanState.mergeEntryCount,
+                                    scanState.skipEntryCount
+                                ),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.testTag("scan_merge_summary_text")
+                            )
+                            if (scanState.reviewEntries.any { it.existingMatch.isMatched }) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { viewModel.mergeAllMatchedScanRows() },
+                                        enabled = scanState.hasPendingMergeCandidates,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("scan_bulk_merge_all_btn")
+                                    ) {
+                                        Text(str(R.string.scan_bulk_merge_all), maxLines = 1)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { viewModel.skipAllDuplicateScanRows() },
+                                        enabled = scanState.hasPendingDuplicates,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("scan_bulk_skip_dups_btn")
+                                    ) {
+                                        Text(str(R.string.scan_bulk_skip_duplicates), maxLines = 1)
+                                    }
+                                }
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
@@ -847,6 +922,7 @@ fun ScanRegisterScreen(
                             totalCommissionPaise = 0L,
                             lineResults = emptyList()
                         ),
+                        afterMergePreview = afterMergePreviews[row.id],
                         onNameChange = { viewModel.updateScannedPatientName(row.id, it) },
                         onAgeChange = { viewModel.updateScannedPatientAge(row.id, it) },
                         onMobileChange = { viewModel.updateScannedPatientMobile(row.id, it) },
@@ -854,7 +930,8 @@ fun ScanRegisterScreen(
                         onSelectCandidateDoctor = { viewModel.setScannedDoctor(row.id, it) },
                         onOpenDoctorPicker = { doctorPickerEntryId = row.id },
                         onSetBulkCommissionForDoctor = { doc -> bulkCommDoctor = doc },
-                        onDismissDuplicateWarning = { viewModel.dismissScanDuplicateWarning(row.id) },
+                        onSelectTargetEntry = { targetId -> viewModel.selectScannedMergeTarget(row.id, targetId) },
+                        onSelectMergeAction = { action -> viewModel.setScannedMergeAction(row.id, action) },
                         onSelectCandidateTest = { lineId, pickedTest ->
                             viewModel.updateScannedTestMatch(row.id, lineId, pickedTest)
                         },
@@ -943,8 +1020,10 @@ fun ScanRegisterScreen(
             text = {
                 Text(
                     str(
-                        R.string.scan_save_confirm_msg_fmt,
-                        scanState.reviewEntries.size,
+                        R.string.scan_save_confirm_summary_fmt,
+                        scanState.newEntryCount,
+                        scanState.mergeEntryCount,
+                        scanState.skipEntryCount,
                         formattedDate
                     )
                 )
@@ -964,13 +1043,19 @@ fun ScanRegisterScreen(
     }
 
     // Saved Success Dialog with button to open Entries list
-    val savedCount = scanState.savedCount
-    if (savedCount != null) {
+    val savedSummary = scanState.savedSummary
+    if (savedSummary != null) {
+        val summaryLine = str(
+            R.string.scan_save_summary_fmt,
+            savedSummary.newCount,
+            savedSummary.mergedCount,
+            savedSummary.skippedCount
+        )
         AlertDialog(
             onDismissRequest = { viewModel.dismissScanSavedDialog() },
-            title = { Text(str(R.string.scan_saved_success_fmt, savedCount)) },
+            title = { Text(str(R.string.scan_saved_success_fmt, savedSummary.newCount + savedSummary.mergedCount)) },
             text = {
-                Text(str(R.string.scan_saved_success_fmt, savedCount))
+                Text(summaryLine)
             },
             confirmButton = {
                 Button(

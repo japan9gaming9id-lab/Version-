@@ -13,11 +13,13 @@ import com.example.data.model.CommissionRuleSource
 import com.example.data.model.Gender
 import com.example.data.model.TestDepartment
 import com.example.domain.DoctorMatchResult
+import com.example.domain.ExistingMatchClassification
 import com.example.domain.MatchedTestLine
 import com.example.domain.MergedPatientEntry
 import com.example.domain.RegisterMatcher
 import com.example.domain.RegisterMerger
 import com.example.domain.RegisterPageType
+import com.example.domain.ScanMergeAction
 import com.example.domain.SourcePatientRow
 import com.example.domain.TestMatchResult
 import com.example.scan.GeminiHttpClient
@@ -1026,20 +1028,27 @@ class ScanRegisterMatcherMergerTest {
                 rawDoctorName = "Self",
                 doctorMatch = DoctorMatchResult.Self,
                 tests = emptyList(),
-                duplicateDismissed = true
+                mergeAction = ScanMergeAction.SAVE_AS_NEW,
+                mergeActionIsUserSelected = true
             )
         )
 
         val flaggedSameDate = ScanDraftCodec.flagPossibleDuplicates(rows, existing, "2026-12-01")
         assertTrue(flaggedSameDate[0].isPossibleDuplicate)
-        assertTrue(flaggedSameDate[0].showDuplicateWarning)
+        assertEquals(ExistingMatchClassification.MERGE_CANDIDATE, flaggedSameDate[0].existingMatch.classification)
+        assertEquals(1, flaggedSameDate[0].existingMatch.selectedCandidate?.serialNo)
+        assertEquals(ScanMergeAction.MERGE, flaggedSameDate[0].mergeAction)
+        assertFalse(flaggedSameDate[0].showDuplicateWarning)
         assertFalse(flaggedSameDate[1].isPossibleDuplicate)
-        assertFalse(flaggedSameDate[1].showDuplicateWarning)
+        assertEquals(ExistingMatchClassification.NEW, flaggedSameDate[1].existingMatch.classification)
+        assertNull(flaggedSameDate[1].mergeAction)
         assertTrue(flaggedSameDate[2].isPossibleDuplicate)
-        assertFalse(flaggedSameDate[2].showDuplicateWarning) // dismissed by "Keep"
+        assertEquals(ExistingMatchClassification.MERGE_CANDIDATE, flaggedSameDate[2].existingMatch.classification)
+        assertEquals(ScanMergeAction.SAVE_AS_NEW, flaggedSameDate[2].mergeAction)
 
         val flaggedOtherDate = ScanDraftCodec.flagPossibleDuplicates(rows, existing, "2026-12-02")
         assertTrue(flaggedOtherDate.none { it.isPossibleDuplicate })
+        assertTrue(flaggedOtherDate.all { it.existingMatch.classification == ExistingMatchClassification.NEW })
     }
 
     @Test

@@ -400,6 +400,31 @@
     <string name="scan_choose_test">जांच चुनें</string>
     <string name="scan_save_and_read">सहेजें और पढ़ें</string>
 
+    <!-- Merge Into Existing Entry -->
+    <string name="scan_badge_add_to_serial_fmt">सीरियल #%1$d में जोड़ें</string>
+    <string name="scan_badge_already_entered">पहले से दर्ज</string>
+    <string name="scan_existing_card_fmt">मौजूदा: सीरियल #%1$d, %2$s, कुल %3$s, कमीशन %4$s</string>
+    <string name="scan_action_merge_existing">मौजूदा में जोड़ें</string>
+    <string name="scan_action_merge_new_only">केवल नई जांच जोड़ें</string>
+    <string name="scan_action_save_new">नई प्रविष्टि सहेजें</string>
+    <string name="scan_action_skip">छोड़ें</string>
+    <string name="scan_bulk_merge_all">सभी मिलान मर्ज करें</string>
+    <string name="scan_bulk_skip_duplicates">सभी डुप्लीकेट छोड़ें</string>
+    <string name="scan_after_merge_fmt">मर्ज के बाद: %1$d जांचें, कुल %2$s, कमीशन %3$s</string>
+    <string name="scan_month_locked_merge_msg">माह लॉक है, नई प्रविष्टि सहेजें या छोड़ें</string>
+    <string name="scan_save_summary_fmt">%1$d नई प्रविष्टियाँ, %2$d मर्ज की गईं, %3$d छोड़ी गईं</string>
+    <string name="scan_save_confirm_summary_fmt">%4$s के लिए %1$d नई प्रविष्टियाँ सहेजें, %2$d मर्ज करें, %3$d छोड़ें?</string>
+    <string name="scan_pick_existing_target">मौजूदा प्रविष्टि चुनें:</string>
+    <string name="scan_unsure_resolve_hint">संभावित मिलान — जोड़ें, नई प्रविष्टि या छोड़ें चुनें</string>
+    <string name="add_tests_action">जांच जोड़ें</string>
+    <string name="add_tests_to_serial_fmt">सीरियल #%1$d में जांच जोड़ें</string>
+    <string name="add_tests_confirm">जोड़ें और मर्ज करें</string>
+    <string name="new_entry_same_patient_banner_fmt">आज यही मरीज़ (सीरियल #%1$d) पहले से है। उसी प्रविष्टि में जांच जोड़ें?</string>
+    <string name="new_entry_add_to_serial_fmt">सीरियल #%1$d में जोड़ें</string>
+    <string name="new_entry_create_new_btn">नई प्रविष्टि बनाएं</string>
+    <string name="add_tests_existing_count_fmt">प्रविष्टि में पहले से (%1$d): %2$s</string>
+    <string name="add_tests_duplicate_hint">यह जांच प्रविष्टि में पहले से है</string>
+
     <!-- General -->
     <string name="ok">ठीक है</string>
     <string name="confirm">पुष्टि करें</string>

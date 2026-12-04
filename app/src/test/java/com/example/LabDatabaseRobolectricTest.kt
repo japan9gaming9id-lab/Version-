@@ -25,11 +25,13 @@ import com.example.data.model.PaymentMethod
 import com.example.data.model.PaymentSource
 import com.example.data.model.TestDepartment
 import com.example.data.model.TestLevel
+import com.example.data.repository.EntryMergeRequest
 import com.example.data.repository.EntrySaveRequest
 import com.example.data.repository.EntryTestDraft
 import com.example.data.repository.LabRepository
 import com.example.data.repository.MonthLockedException
 import com.example.data.repository.OverpaymentException
+import com.example.data.repository.ScanBatchSaveRequest
 import com.example.security.PinHasher
 import org.json.JSONObject
 import kotlinx.coroutines.flow.first
@@ -45,7 +47,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [36], application = android.app.Application::class)
 class LabDatabaseRobolectricTest {
 
     private lateinit var db: AppDatabase
@@ -1352,5 +1354,362 @@ class LabDatabaseRobolectricTest {
         assertTrue(failedRolledBack)
         assertEquals(entriesCountBeforeFail, db.patientEntryDao().getAllEntries().size)
         assertEquals(paymentsCountBeforeFail, db.paymentDao().observeAll().first().size)
+    }
+
+    @Test
+    fun `mergeTestsIntoExistingEntry preserves serial and existing lines updates totals fills blank fields and writes audit log`() = runTest {
+        val doc = DoctorEntity(
+            id = "doc_merge_1",
+            name = "Dr. Merge",
+            defaultCommissionType = CommissionRateType.PERCENT,
+            defaultCommissionValue = 2500L // 25%
+        )
+        repo.saveDoctor(doc)
+        val usgTest = TestCatalogEntity(
+            id = "t_usg_m",
+            name = "USG Whole Abdomen",
+            category = "Ultrasound",
+            defaultPricePaise = 800_00L,
+            level = TestLevel.NORMAL,
+            department = TestDepartment.USG
+        )
+        val cbcTest = TestCatalogEntity(
+            id = "t_cbc_m",
+            name = "CBC",
+            category = "Pathology",
+            defaultPricePaise = 400_00L,
+            level = TestLevel.NORMAL,
+            department = TestDepartment.PATHOLOGY
+        )
+        repo.saveTest(usgTest)
+        repo.saveTest(cbcTest)
+        repo.updateAutoPaySettings(enabled = false, method = PaymentMethod.CASH)
+
+        val initial = repo.savePatientEntry(
+            EntrySaveRequest(
+                entryDate = "2026-12-03",
+                patientName = "Ramesh Kumar",
+                patientAge = 34,
+                patientGender = Gender.OTHER,
+                patientMobile = "",
+                doctorId = doc.id,
+                tests = listOf(
+                    EntryTestDraft(
+                        testId = usgTest.id,
+                        testName = usgTest.name,
+                        category = usgTest.category,
+                        level = usgTest.level,
+                        department = usgTest.department,
+                        catalogPricePaise = 800_00L,
+                        entryPricePaise = 800_00L
+                    )
+                ),
+                discountPaise = 50_00L,
+                manualOverrideType = CommissionRateType.NONE,
+                manualOverrideValue = 0L
+            )
+        )
+        val origTestId = initial.tests.single().id
+        val origCommId = initial.commissions.single().id
+        val origCommPaise = initial.commissions.single().commissionPaise
+
+        val mergeRes = repo.mergeTestsIntoExistingEntry(
+            EntryMergeRequest(
+                targetEntryId = initial.entry.id,
+                addedTests = listOf(
+                    EntryTestDraft(
+                        testId = cbcTest.id,
+                        testName = cbcTest.name,
+                        category = cbcTest.category,
+                        level = cbcTest.level,
+                        department = cbcTest.department,
+                        catalogPricePaise = 400_00L,
+                        entryPricePaise = 400_00L
+                    )
+                ),
+                incomingGender = Gender.MALE,
+                incomingMobile = "9876543210",
+                payCommissionNow = false
+            )
+        )
+
+        val merged = mergeRes.details
+        assertEquals(initial.entry.serialNo, merged.entry.serialNo)
+        assertEquals("Ramesh Kumar", merged.entry.patientName)
+        assertEquals(Gender.MALE, merged.entry.patientGender)
+        assertEquals("9876543210", merged.entry.patientMobile)
+        assertEquals(2, merged.tests.size)
+        assertEquals(2, merged.commissions.size)
+        // Original test & commission untouched
+        val keptTest = merged.tests.first { it.id == origTestId }
+        val keptComm = merged.commissions.first { it.id == origCommId }
+        assertEquals(800_00L, keptTest.entryPricePaise)
+        assertEquals(origCommPaise, keptComm.commissionPaise)
+        // Totals equal old + new (preserving existing discount 50)
+        assertEquals(1200_00L, merged.entry.totalOriginalPricePaise)
+        assertEquals(1150_00L, merged.entry.finalCollectedPaise)
+        assertEquals(origCommPaise + mergeRes.addedCommissionPaise, merged.entry.totalCommissionPaise)
+
+        // AuditLog ENTRY_MERGE present
+        val mergeAudit = db.auditLogDao().observeAll().first().first { it.action == AuditAction.ENTRY_MERGE }
+        assertEquals(initial.entry.id, mergeAudit.entityId)
+        val snap = JSONObject(mergeAudit.snapshotJson)
+        assertEquals(initial.entry.serialNo, snap.getInt("serial"))
+        assertEquals(400_00L, snap.getLong("addedTotalPaise"))
+        assertEquals(100_00L, snap.getLong("addedCommissionPaise"))
+        assertEquals("CBC", snap.getJSONArray("addedTestNames").getString(0))
+    }
+
+    @Test
+    fun `mergeTestsIntoExistingEntry with auto-pay inserts ONE incremental AUTO payment leaving earlier payment intact`() = runTest {
+        val doc = DoctorEntity(
+            id = "doc_merge_pay",
+            name = "Dr. AutoMerge",
+            defaultCommissionType = CommissionRateType.PERCENT,
+            defaultCommissionValue = 5000L // 50%
+        )
+        repo.saveDoctor(doc)
+        val usgTest = TestCatalogEntity(
+            id = "t_usg_ap",
+            name = "USG Pelvis",
+            category = "Ultrasound",
+            defaultPricePaise = 600_00L,
+            level = TestLevel.NORMAL,
+            department = TestDepartment.USG
+        )
+        val pathTest = TestCatalogEntity(
+            id = "t_path_ap",
+            name = "Lipid Profile",
+            category = "Pathology",
+            defaultPricePaise = 500_00L,
+            level = TestLevel.NORMAL,
+            department = TestDepartment.PATHOLOGY
+        )
+        repo.saveTest(usgTest)
+        repo.saveTest(pathTest)
+        repo.updateAutoPaySettings(enabled = true, method = PaymentMethod.UPI)
+
+        val initialRes = repo.savePatientEntryWithResult(
+            EntrySaveRequest(
+                entryDate = "2026-12-03",
+                patientName = "Sita",
+                patientAge = 29,
+                patientGender = Gender.FEMALE,
+                patientMobile = "",
+                doctorId = doc.id,
+                tests = listOf(
+                    EntryTestDraft(
+                        testId = usgTest.id,
+                        testName = usgTest.name,
+                        category = usgTest.category,
+                        level = usgTest.level,
+                        department = usgTest.department,
+                        catalogPricePaise = 600_00L,
+                        entryPricePaise = 600_00L
+                    )
+                ),
+                discountPaise = 0L,
+                manualOverrideType = CommissionRateType.NONE,
+                manualOverrideValue = 0L,
+                payCommissionNow = true
+            )
+        )
+        val firstAutoPayment = initialRes.autoPayment!!
+        assertEquals(300_00L, firstAutoPayment.amountPaise)
+
+        val mergeRes = repo.mergeTestsIntoExistingEntry(
+            EntryMergeRequest(
+                targetEntryId = initialRes.details.entry.id,
+                addedTests = listOf(
+                    EntryTestDraft(
+                        testId = pathTest.id,
+                        testName = pathTest.name,
+                        category = pathTest.category,
+                        level = pathTest.level,
+                        department = pathTest.department,
+                        catalogPricePaise = 500_00L,
+                        entryPricePaise = 500_00L
+                    )
+                ),
+                payCommissionNow = true
+            )
+        )
+        assertEquals(250_00L, mergeRes.addedCommissionPaise)
+        assertEquals(250_00L, mergeRes.autoPaidPaise)
+
+        val entryPayments = db.paymentDao().getByEntryId(initialRes.details.entry.id)
+        assertEquals(2, entryPayments.size)
+        val earlier = entryPayments.first { it.id == firstAutoPayment.id }
+        val added = entryPayments.first { it.id != firstAutoPayment.id }
+        assertEquals(300_00L, earlier.amountPaise)
+        assertEquals("AUTO #1 Sita", earlier.reference)
+        assertEquals(250_00L, added.amountPaise)
+        assertEquals(PaymentSource.AUTO, added.source)
+        assertEquals("AUTO #1 Sita (added)", added.reference)
+        assertEquals(550_00L, entryPayments.sumOf { it.amountPaise })
+    }
+
+    @Test
+    fun `deletePatientEntry after merge reverses ALL AUTO payments and saves entryPayments in AuditLog snapshot`() = runTest {
+        val doc = DoctorEntity(
+            id = "doc_merge_del",
+            name = "Dr. DelMerge",
+            defaultCommissionType = CommissionRateType.PERCENT,
+            defaultCommissionValue = 5000L
+        )
+        repo.saveDoctor(doc)
+        val t1 = TestCatalogEntity(id = "td1", name = "USG KUB", category = "Ultrasound", defaultPricePaise = 600_00L, level = TestLevel.NORMAL, department = TestDepartment.USG)
+        val t2 = TestCatalogEntity(id = "td2", name = "KFT", category = "Pathology", defaultPricePaise = 400_00L, level = TestLevel.NORMAL, department = TestDepartment.PATHOLOGY)
+        repo.saveTest(t1)
+        repo.saveTest(t2)
+        repo.updateAutoPaySettings(enabled = true, method = PaymentMethod.CASH)
+
+        val initial = repo.savePatientEntryWithResult(
+            EntrySaveRequest(
+                entryDate = "2026-12-03",
+                patientName = "Mohan",
+                patientAge = 45,
+                patientGender = Gender.MALE,
+                patientMobile = "",
+                doctorId = doc.id,
+                tests = listOf(EntryTestDraft(testId = t1.id, testName = t1.name, category = t1.category, level = t1.level, department = t1.department, catalogPricePaise = 600_00L, entryPricePaise = 600_00L)),
+                discountPaise = 0L,
+                manualOverrideType = CommissionRateType.NONE,
+                manualOverrideValue = 0L,
+                payCommissionNow = true
+            )
+        )
+        repo.mergeTestsIntoExistingEntry(
+            EntryMergeRequest(
+                targetEntryId = initial.details.entry.id,
+                addedTests = listOf(EntryTestDraft(testId = t2.id, testName = t2.name, category = t2.category, level = t2.level, department = t2.department, catalogPricePaise = 400_00L, entryPricePaise = 400_00L)),
+                payCommissionNow = true
+            )
+        )
+
+        // Delete merged entry
+        repo.deletePatientEntry(initial.details.entry.id)
+
+        val allEntryAuto = db.paymentDao().getByEntryId(initial.details.entry.id).filter { it.source == PaymentSource.AUTO }
+        assertEquals(4, allEntryAuto.size) // 2 original + 2 reversals
+        assertEquals(0L, allEntryAuto.sumOf { it.amountPaise })
+
+        val deleteAudit = db.auditLogDao().observeAll().first().first { it.action == AuditAction.ENTRY_DELETE }
+        val snap = JSONObject(deleteAudit.snapshotJson)
+        assertTrue(snap.has("entryPayments"))
+        assertTrue(snap.has("autoPaymentReversals"))
+        assertEquals(2, snap.getJSONArray("entryPayments").length())
+        assertEquals(2, snap.getJSONArray("autoPaymentReversals").length())
+    }
+
+    @Test
+    fun `mergeTestsIntoExistingEntry blocks locked month with MonthLockedException`() = runTest {
+        val doc = DoctorEntity(id = "doc_ml", name = "Dr. Lock")
+        repo.saveDoctor(doc)
+        val t1 = TestCatalogEntity(id = "tl1", name = "USG", category = "Ultrasound", defaultPricePaise = 500_00L, level = TestLevel.NORMAL, department = TestDepartment.USG)
+        val t2 = TestCatalogEntity(id = "tl2", name = "CBC", category = "Pathology", defaultPricePaise = 300_00L, level = TestLevel.NORMAL, department = TestDepartment.PATHOLOGY)
+        repo.saveTest(t1)
+        repo.saveTest(t2)
+
+        val entry = repo.savePatientEntry(
+            EntrySaveRequest(
+                entryDate = "2026-10-12",
+                patientName = "Locked Patient",
+                patientAge = 30,
+                patientGender = Gender.MALE,
+                patientMobile = "",
+                doctorId = doc.id,
+                tests = listOf(EntryTestDraft(testId = t1.id, testName = t1.name, category = t1.category, level = t1.level, department = t1.department, catalogPricePaise = 500_00L, entryPricePaise = 500_00L)),
+                discountPaise = 0L,
+                manualOverrideType = CommissionRateType.NONE,
+                manualOverrideValue = 0L
+            )
+        )
+        repo.lockMonth("2026-10")
+
+        var blocked = false
+        try {
+            repo.mergeTestsIntoExistingEntry(
+                EntryMergeRequest(
+                    targetEntryId = entry.entry.id,
+                    addedTests = listOf(EntryTestDraft(testId = t2.id, testName = t2.name, category = t2.category, level = t2.level, department = t2.department, catalogPricePaise = 300_00L, entryPricePaise = 300_00L))
+                )
+            )
+        } catch (e: MonthLockedException) {
+            blocked = e.monthKey == "2026-10"
+        }
+        assertTrue(blocked)
+    }
+
+    @Test
+    fun `saveAndMergeScannedEntriesAtomic rolls back merge and new entries completely if any item fails`() = runTest {
+        val doc = DoctorEntity(id = "doc_atomic_m", name = "Dr. Atomic", defaultCommissionType = CommissionRateType.PERCENT, defaultCommissionValue = 5000L)
+        repo.saveDoctor(doc)
+        val t1 = TestCatalogEntity(id = "tam1", name = "USG", category = "Ultrasound", defaultPricePaise = 500_00L, level = TestLevel.NORMAL, department = TestDepartment.USG)
+        val t2 = TestCatalogEntity(id = "tam2", name = "CBC", category = "Pathology", defaultPricePaise = 300_00L, level = TestLevel.NORMAL, department = TestDepartment.PATHOLOGY)
+        repo.saveTest(t1)
+        repo.saveTest(t2)
+        repo.updateAutoPaySettings(enabled = true, method = PaymentMethod.CASH)
+
+        val existing = repo.savePatientEntry(
+            EntrySaveRequest(
+                entryDate = "2026-12-04",
+                patientName = "Pre Existing",
+                patientAge = 40,
+                patientGender = Gender.MALE,
+                patientMobile = "",
+                doctorId = doc.id,
+                tests = listOf(EntryTestDraft(testId = t1.id, testName = t1.name, category = t1.category, level = t1.level, department = t1.department, catalogPricePaise = 500_00L, entryPricePaise = 500_00L)),
+                discountPaise = 0L,
+                manualOverrideType = CommissionRateType.NONE,
+                manualOverrideValue = 0L,
+                payCommissionNow = true
+            )
+        )
+        val initialEntriesCount = db.patientEntryDao().getAllEntries().size
+        val initialPaymentsCount = db.paymentDao().observeAll().first().size
+
+        // Valid new entry + invalid merge (empty addedTests triggers require() inside transaction after first new entry & valid merge)
+        val anotherValidEntry = EntrySaveRequest(
+            entryDate = "2026-12-04",
+            patientName = "Second Patient",
+            patientAge = 22,
+            patientGender = Gender.FEMALE,
+            patientMobile = "",
+            doctorId = doc.id,
+            tests = listOf(EntryTestDraft(testId = t2.id, testName = t2.name, category = t2.category, level = t2.level, department = t2.department, catalogPricePaise = 300_00L, entryPricePaise = 300_00L)),
+            discountPaise = 0L,
+            manualOverrideType = CommissionRateType.NONE,
+            manualOverrideValue = 0L,
+            payCommissionNow = true
+        )
+        val validMerge = EntryMergeRequest(
+            targetEntryId = existing.entry.id,
+            addedTests = listOf(EntryTestDraft(testId = t2.id, testName = t2.name, category = t2.category, level = t2.level, department = t2.department, catalogPricePaise = 300_00L, entryPricePaise = 300_00L)),
+            payCommissionNow = true
+        )
+        val failingMerge = EntryMergeRequest(
+            targetEntryId = existing.entry.id,
+            addedTests = emptyList(),
+            payCommissionNow = true
+        )
+
+        var rolledBack = false
+        try {
+            repo.saveAndMergeScannedEntriesAtomic(
+                ScanBatchSaveRequest(
+                    newEntries = listOf(anotherValidEntry),
+                    mergeEntries = listOf(validMerge, failingMerge)
+                )
+            )
+        } catch (_: IllegalArgumentException) {
+            rolledBack = true
+        }
+        assertTrue(rolledBack)
+        assertEquals(initialEntriesCount, db.patientEntryDao().getAllEntries().size)
+        assertEquals(initialPaymentsCount, db.paymentDao().observeAll().first().size)
+        val reloaded = db.patientEntryDao().getWithDetailsById(existing.entry.id)!!
+        assertEquals(1, reloaded.tests.size)
+        assertEquals(500_00L, reloaded.entry.finalCollectedPaise)
     }
 }

@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.local.entity.DoctorEntity
+import com.example.data.local.entity.PatientEntryWithDetails
 import com.example.data.model.CommissionRateType
 import com.example.data.model.CommissionSource
 import com.example.data.model.Gender
@@ -72,8 +73,10 @@ import com.example.data.repository.EntryTestDraft
 import com.example.domain.CommissionEngine
 import com.example.domain.DateUtils
 import com.example.domain.DoctorCommissionCalculator
+import com.example.domain.ExistingEntryMatcher
 import com.example.domain.MoneyUtils
 import com.example.ui.LabViewModel
+import com.example.ui.components.AddTestsToEntryDialog
 import com.example.ui.components.CommissionUnitToggle
 import com.example.ui.components.DateInputField
 import com.example.ui.components.DepartmentBadge
@@ -82,6 +85,7 @@ import com.example.ui.components.ManualCommissionBadge
 import com.example.ui.components.SearchableDoctorPickerDialog
 import com.example.ui.components.SearchableTestPickerDialog
 import com.example.ui.theme.JetBrainsMono
+import com.example.ui.theme.MedicoAmberTertiary
 import com.example.ui.theme.str
 import java.util.UUID
 
@@ -144,6 +148,8 @@ fun PatientEntryScreen(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var serialPreview by remember { mutableStateOf(1) }
     var isDateValid by remember { mutableStateOf(true) }
+    var dismissedSameDayEntryIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var addTestsTargetEntry by remember { mutableStateOf<PatientEntryWithDetails?>(null) }
 
     LaunchedEffect(settings.autoPayOnEntrySave, editingEntryId, existingHasActiveAutoPayment) {
         if (!payCheckboxTouched) {
@@ -303,6 +309,32 @@ fun PatientEntryScreen(
         } else {
             DoctorCommissionCalculator.suggestPatients(entries, patientName, limit = 6)
         }
+    }
+
+    val sameDayMatch = remember(
+        editingEntryId,
+        isMonthLocked,
+        isDateValid,
+        entries,
+        patientName,
+        patientAge,
+        selectedDoctorId,
+        entryDate
+    ) {
+        if (editingEntryId != null || isMonthLocked || !isDateValid || patientName.isBlank()) {
+            null
+        } else {
+            ExistingEntryMatcher.findMatchesForNewEntryForm(
+                patientName = patientName,
+                patientAge = patientAge.toIntOrNull(),
+                doctorId = selectedDoctorId,
+                entryDate = entryDate,
+                existingEntries = entries
+            ).firstOrNull()
+        }
+    }
+    val visibleSameDayMatch = remember(sameDayMatch, dismissedSameDayEntryIds) {
+        sameDayMatch?.takeIf { it.targetEntry.entry.id !in dismissedSameDayEntryIds }
     }
 
     val handleBack = {
@@ -566,6 +598,59 @@ fun PatientEntryScreen(
                             .matchParentSize()
                             .clickable { showDoctorPicker = true }
                     )
+                }
+            }
+
+            if (visibleSameDayMatch != null) {
+                item {
+                    val matchedEntry = visibleSameDayMatch.targetEntry
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MedicoAmberTertiary.copy(alpha = 0.14f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("new_entry_same_patient_banner")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = str(R.string.new_entry_same_patient_banner_fmt, matchedEntry.entry.serialNo),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "${matchedEntry.entry.patientName} • ${matchedEntry.tests.joinToString(", ") { it.testNameSnapshot }} • ${MoneyUtils.formatPaise(matchedEntry.entry.finalCollectedPaise)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = { addTestsTargetEntry = matchedEntry },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("new_entry_add_to_serial_btn")
+                                ) {
+                                    Text(str(R.string.new_entry_add_to_serial_fmt, matchedEntry.entry.serialNo))
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        dismissedSameDayEntryIds = dismissedSameDayEntryIds + matchedEntry.entry.id
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("new_entry_create_new_btn")
+                                ) {
+                                    Text(str(R.string.new_entry_create_new_btn))
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1084,6 +1169,42 @@ fun PatientEntryScreen(
                 showTestPicker = false
             },
             onDismiss = { showTestPicker = false }
+        )
+    }
+
+    if (addTestsTargetEntry != null) {
+        val target = addTestsTargetEntry!!
+        val targetDoc = target.entry.doctorId?.let { id -> allDoctors.firstOrNull { it.id == id } }
+        val targetDocRates = remember(targetDoc, rates) {
+            if (targetDoc == null) emptyMap()
+            else rates.filter { it.doctorId == targetDoc.id }.associateBy { it.testId }
+        }
+        AddTestsToEntryDialog(
+            targetEntry = target,
+            doctor = targetDoc,
+            activeTests = activeTests,
+            doctorRates = targetDocRates,
+            settings = settings,
+            initialTests = selectedTests,
+            onReplaceStandardTests = { viewModel.replaceCatalogWithStandardTests() },
+            onConfirmMerge = { req ->
+                viewModel.mergeTestsIntoExistingEntry(
+                    request = req.copy(
+                        incomingGender = patientGender,
+                        incomingMobile = patientMobile
+                    ),
+                    onSuccess = {
+                        addTestsTargetEntry = null
+                        isDirty = false
+                        onSaved()
+                    },
+                    onError = { err ->
+                        addTestsTargetEntry = null
+                        errorMessage = err
+                    }
+                )
+            },
+            onDismiss = { addTestsTargetEntry = null }
         )
     }
 

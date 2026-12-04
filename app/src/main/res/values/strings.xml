@@ -400,6 +400,31 @@
     <string name="scan_choose_test">Choose test</string>
     <string name="scan_save_and_read">Save &amp; Read</string>
 
+    <!-- Merge Into Existing Entry -->
+    <string name="scan_badge_add_to_serial_fmt">Add to Serial #%1$d</string>
+    <string name="scan_badge_already_entered">Already entered</string>
+    <string name="scan_existing_card_fmt">Existing: Serial #%1$d, %2$s, total %3$s, commission %4$s</string>
+    <string name="scan_action_merge_existing">Merge into existing</string>
+    <string name="scan_action_merge_new_only">Merge only new tests</string>
+    <string name="scan_action_save_new">Save as new entry</string>
+    <string name="scan_action_skip">Skip</string>
+    <string name="scan_bulk_merge_all">Merge all matches</string>
+    <string name="scan_bulk_skip_duplicates">Skip all duplicates</string>
+    <string name="scan_after_merge_fmt">After merge: %1$d tests, total %2$s, commission %3$s</string>
+    <string name="scan_month_locked_merge_msg">Month locked, save as new or skip</string>
+    <string name="scan_save_summary_fmt">%1$d new entries, %2$d merged, %3$d skipped</string>
+    <string name="scan_save_confirm_summary_fmt">Save %1$d new entries, %2$d merged, %3$d skipped for %4$s?</string>
+    <string name="scan_pick_existing_target">Pick existing entry:</string>
+    <string name="scan_unsure_resolve_hint">Possible match — choose Merge, Save as new, or Skip</string>
+    <string name="add_tests_action">Add tests</string>
+    <string name="add_tests_to_serial_fmt">Add Tests to Serial #%1$d</string>
+    <string name="add_tests_confirm">Add &amp; Merge</string>
+    <string name="new_entry_same_patient_banner_fmt">Same patient today (Serial #%1$d). Add tests to that entry?</string>
+    <string name="new_entry_add_to_serial_fmt">Add to Serial #%1$d</string>
+    <string name="new_entry_create_new_btn">Create new entry</string>
+    <string name="add_tests_existing_count_fmt">Already in entry (%1$d): %2$s</string>
+    <string name="add_tests_duplicate_hint">Already in this entry</string>
+
     <!-- General -->
     <string name="ok">OK</string>
     <string name="confirm">Confirm</string>

@@ -55,6 +55,12 @@ sealed class GeminiAvailableModelsState {
     data class Error(val errorDetail: GeminiScanErrorDetail) : GeminiAvailableModelsState()
 }
 
+data class ScanSaveSummary(
+    val newCount: Int,
+    val mergedCount: Int,
+    val skippedCount: Int
+)
+
 data class ScanRegisterUiState(
     val entryDate: String = DateUtils.todayIso(),
     val isDateValid: Boolean = true,
@@ -69,7 +75,7 @@ data class ScanRegisterUiState(
     val reviewEntries: List<MergedPatientEntry> = emptyList(),
     val hasReadAtLeastOnce: Boolean = false,
     val isSaving: Boolean = false,
-    val savedCount: Int? = null,
+    val savedSummary: ScanSaveSummary? = null,
     val saveError: String? = null,
     val payCommissionNow: Boolean = true,
     val payCheckboxTouched: Boolean = false,
@@ -77,6 +83,7 @@ data class ScanRegisterUiState(
     val pendingColumnSetupQueue: List<RegisterPageType> = emptyList(),
     val pendingColumnSetupRetryPageId: String? = null
 ) {
+    val savedCount: Int? get() = savedSummary?.let { it.newCount + it.mergedCount }
     val hasSavedDraft: Boolean get() = savedDraftRowCount > 0 && reviewEntries.isEmpty()
     val allPages: List<RegisterPagePhoto> get() = usgPages + pathologyPages
     val failedPages: List<RegisterPagePhoto> get() = allPages.filter { it.status == PageReadStatus.ERROR }
@@ -84,12 +91,30 @@ data class ScanRegisterUiState(
     val totalReadRows: Int get() = allPages.filter { it.status == PageReadStatus.DONE }.sumOf { it.extractedRows.size }
     val hasPages: Boolean get() = usgPages.isNotEmpty() || pathologyPages.isNotEmpty()
     val problemRowCount: Int get() = reviewEntries.count { it.hasProblem }
+    val newEntryCount: Int get() = reviewEntries.count { !it.isSkippedAction && !it.isMergeAction }
+    val mergeEntryCount: Int get() = reviewEntries.count { it.isMergeAction }
+    val skipEntryCount: Int get() = reviewEntries.count { it.isSkippedAction }
+    val actionableCount: Int get() = newEntryCount + mergeEntryCount
+    val unresolvedUnsureCount: Int get() = reviewEntries.count { it.unresolvedUnsureMatch }
+    val hasPendingMergeCandidates: Boolean
+        get() = reviewEntries.any {
+            it.existingMatch.classification == com.example.domain.ExistingMatchClassification.MERGE_CANDIDATE &&
+                it.existingMatch.selectedCandidate?.isMonthLocked != true &&
+                it.mergeAction != com.example.domain.ScanMergeAction.MERGE
+        }
+    val hasPendingDuplicates: Boolean
+        get() = reviewEntries.any {
+            it.existingMatch.classification == com.example.domain.ExistingMatchClassification.TRUE_DUPLICATE &&
+                it.mergeAction != com.example.domain.ScanMergeAction.SKIP
+        }
     val duplicateWarningCount: Int get() = reviewEntries.count { it.showDuplicateWarning }
-    val hasUnsavedReviewData: Boolean get() = reviewEntries.isNotEmpty() && savedCount == null
+    val hasUnsavedReviewData: Boolean get() = reviewEntries.isNotEmpty() && savedSummary == null
     val activeColumnSetupType: RegisterPageType? get() = pendingColumnSetupQueue.firstOrNull()
     val canSaveAll: Boolean
         get() = reviewEntries.isNotEmpty() &&
+            actionableCount > 0 &&
             problemRowCount == 0 &&
+            unresolvedUnsureCount == 0 &&
             isDateValid &&
             !isReading &&
             !isSaving

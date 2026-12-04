@@ -56,18 +56,48 @@ data class MergedPatientEntry(
     val checkReason: String? = null,
     val isPossibleDuplicate: Boolean = false,
     val duplicateDismissed: Boolean = false,
+    val existingMatch: ExistingMatchInfo = ExistingMatchInfo(),
+    val mergeAction: ScanMergeAction? = null,
+    val mergeActionIsUserSelected: Boolean = false,
     val sourceRows: List<SourcePatientRow> = emptyList()
 ) {
     val canSplit: Boolean get() = sourceRows.size > 1
 
-    val showDuplicateWarning: Boolean get() = isPossibleDuplicate && !duplicateDismissed
+    val isMergeAction: Boolean
+        get() = mergeAction == ScanMergeAction.MERGE || mergeAction == ScanMergeAction.MERGE_NEW_ONLY
+
+    val isSkippedAction: Boolean
+        get() = mergeAction == ScanMergeAction.SKIP
+
+    val linesEffectiveForSave: List<MatchedTestLine>
+        get() = when (mergeAction) {
+            ScanMergeAction.MERGE_NEW_ONLY ->
+                tests.filter { it.lineId in existingMatch.newLineIds }
+            ScanMergeAction.SKIP -> emptyList()
+            else -> tests
+        }
+
+    val unresolvedUnsureMatch: Boolean
+        get() = existingMatch.classification == ExistingMatchClassification.UNSURE && mergeAction == null
+
+    val blockedLockedMerge: Boolean
+        get() = existingMatch.isMatched &&
+            existingMatch.selectedCandidate?.isMonthLocked == true &&
+            (mergeAction == ScanMergeAction.MERGE ||
+                mergeAction == ScanMergeAction.MERGE_NEW_ONLY ||
+                (existingMatch.classification == ExistingMatchClassification.MERGE_CANDIDATE && mergeAction == null))
+
+    val showDuplicateWarning: Boolean get() = false
 
     val hasProblem: Boolean
         get() {
-            if (patientName.isBlank() || tests.isEmpty()) return true
-            if (tests.any { !it.isMatched }) return true
+            if (isSkippedAction) return false
+            if (unresolvedUnsureMatch || blockedLockedMerge) return true
+            val effectiveTests = linesEffectiveForSave
+            if (patientName.isBlank() || effectiveTests.isEmpty()) return true
+            if (effectiveTests.any { !it.isMatched }) return true
             val doctorResolved = doctorMatch is DoctorMatchResult.Matched
-            if (doctorResolved && tests.any { it.hasInvalidCommission }) return true
+            if (doctorResolved && effectiveTests.any { it.hasInvalidCommission }) return true
             return when (doctorMatch) {
                 is DoctorMatchResult.Matched -> false
                 DoctorMatchResult.Self -> false

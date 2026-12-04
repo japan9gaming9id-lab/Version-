@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
@@ -59,6 +60,7 @@ import com.example.data.model.TestDepartment
 import com.example.domain.DateUtils
 import com.example.domain.MoneyUtils
 import com.example.ui.LabViewModel
+import com.example.ui.components.AddTestsToEntryDialog
 import com.example.ui.components.DepartmentBadge
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ManualCommissionBadge
@@ -76,6 +78,9 @@ fun EntriesScreen(
 ) {
     val entries by viewModel.entries.collectAsStateWithLifecycle()
     val doctors by viewModel.doctors.collectAsStateWithLifecycle()
+    val activeTests by viewModel.activeTests.collectAsStateWithLifecycle()
+    val doctorRates by viewModel.doctorTestRates.collectAsStateWithLifecycle()
+    val commSettings by viewModel.commissionSettings.collectAsStateWithLifecycle()
     val lockedMonths by viewModel.lockedMonths.collectAsStateWithLifecycle()
 
     var searchQuery by remember { mutableStateOf("") }
@@ -86,6 +91,7 @@ fun EntriesScreen(
 
     var selectedEntry by remember { mutableStateOf<PatientEntryWithDetails?>(null) }
     var confirmDeleteEntry by remember { mutableStateOf<PatientEntryWithDetails?>(null) }
+    var addTestsTargetEntryId by remember { mutableStateOf<String?>(null) }
 
     val availableDates = remember(entries) {
         entries.map { it.entry.entryDate }.distinct().sortedDescending()
@@ -302,7 +308,10 @@ fun EntriesScreen(
         }
     }
 
-    selectedEntry?.let { item ->
+    val activeSheetEntry = remember(selectedEntry, entries) {
+        selectedEntry?.let { sel -> entries.firstOrNull { it.entry.id == sel.entry.id } ?: sel }
+    }
+    activeSheetEntry?.let { item ->
         val isMonthLocked = lockedMonthSet.contains(DateUtils.monthKeyOf(item.entry.entryDate))
         ModalBottomSheet(onDismissRequest = { selectedEntry = null }) {
             val sheetDocName = if (item.entry.doctorId == null) {
@@ -316,6 +325,9 @@ fun EntriesScreen(
                 item = item,
                 resolvedDoctorName = sheetDocName,
                 isMonthLocked = isMonthLocked,
+                onAddTests = {
+                    addTestsTargetEntryId = item.entry.id
+                },
                 onEdit = {
                     selectedEntry = null
                     onEditEntry(item.entry.id)
@@ -325,6 +337,34 @@ fun EntriesScreen(
                 }
             )
         }
+    }
+
+    val addTestsTarget = remember(addTestsTargetEntryId, entries) {
+        addTestsTargetEntryId?.let { id -> entries.firstOrNull { it.entry.id == id } }
+    }
+    if (addTestsTarget != null) {
+        val targetDoc = addTestsTarget.entry.doctorId?.let { doctorById[it] }
+        val targetDocRates = remember(targetDoc, doctorRates) {
+            if (targetDoc == null) emptyMap()
+            else doctorRates.filter { it.doctorId == targetDoc.id }.associateBy { it.testId }
+        }
+        AddTestsToEntryDialog(
+            targetEntry = addTestsTarget,
+            doctor = targetDoc,
+            activeTests = activeTests,
+            doctorRates = targetDocRates,
+            settings = commSettings,
+            onReplaceStandardTests = { viewModel.replaceCatalogWithStandardTests() },
+            onConfirmMerge = { req ->
+                viewModel.mergeTestsIntoExistingEntry(
+                    request = req,
+                    onSuccess = {
+                        addTestsTargetEntryId = null
+                    }
+                )
+            },
+            onDismiss = { addTestsTargetEntryId = null }
+        )
     }
 
     confirmDeleteEntry?.let { item ->
@@ -367,6 +407,7 @@ private fun ReceiptDetailSheet(
     item: PatientEntryWithDetails,
     resolvedDoctorName: String,
     isMonthLocked: Boolean,
+    onAddTests: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -516,28 +557,43 @@ private fun ReceiptDetailSheet(
                 )
             }
         } else {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 6.dp, bottom = 18.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedButton(
-                    onClick = onEdit,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Outlined.Edit, contentDescription = str(R.string.edit_action))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(str(R.string.edit_action))
-                }
                 Button(
-                    onClick = onDelete,
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                    modifier = Modifier.weight(1f)
+                    onClick = onAddTests,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("entry_detail_add_tests_btn")
                 ) {
-                    Icon(Icons.Outlined.DeleteOutline, contentDescription = str(R.string.delete_action))
+                    Icon(Icons.Filled.Add, contentDescription = str(R.string.add_tests_action))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(str(R.string.delete_action))
+                    Text(str(R.string.add_tests_action))
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onEdit,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Outlined.Edit, contentDescription = str(R.string.edit_action))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(str(R.string.edit_action))
+                    }
+                    Button(
+                        onClick = onDelete,
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Outlined.DeleteOutline, contentDescription = str(R.string.delete_action))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(str(R.string.delete_action))
+                    }
                 }
             }
         }

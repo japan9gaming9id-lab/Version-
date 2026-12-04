@@ -6,10 +6,12 @@ import com.example.data.local.entity.TestCatalogEntity
 import com.example.data.model.CommissionRateType
 import com.example.data.model.Gender
 import com.example.domain.DoctorMatchResult
+import com.example.domain.ExistingEntryMatcher
+import com.example.domain.ExistingMatchInfo
 import com.example.domain.MatchedTestLine
 import com.example.domain.MergedPatientEntry
-import com.example.domain.RegisterMatcher
 import com.example.domain.RegisterPageType
+import com.example.domain.ScanMergeAction
 import com.example.domain.TestMatchResult
 
 data class ScanDraftTestRow(
@@ -35,6 +37,9 @@ data class ScanDraftEntryRow(
     val needsCheck: Boolean = false,
     val checkReason: String? = null,
     val duplicateDismissed: Boolean = false,
+    val mergeAction: ScanMergeAction? = null,
+    val selectedTargetEntryId: String? = null,
+    val mergeActionIsUserSelected: Boolean = false,
     val tests: List<ScanDraftTestRow> = emptyList()
 )
 
@@ -76,6 +81,9 @@ object ScanDraftCodec {
                 needsCheck = entry.needsCheck,
                 checkReason = entry.checkReason,
                 duplicateDismissed = entry.duplicateDismissed,
+                mergeAction = entry.mergeAction,
+                selectedTargetEntryId = entry.existingMatch.selectedTargetEntryId,
+                mergeActionIsUserSelected = entry.mergeActionIsUserSelected,
                 tests = entry.tests.map { line ->
                     ScanDraftTestRow(
                         pageType = line.pageType,
@@ -149,6 +157,9 @@ object ScanDraftCodec {
                 needsCheck = row.needsCheck,
                 checkReason = row.checkReason,
                 duplicateDismissed = row.duplicateDismissed,
+                existingMatch = ExistingMatchInfo(selectedTargetEntryId = row.selectedTargetEntryId),
+                mergeAction = row.mergeAction,
+                mergeActionIsUserSelected = row.mergeActionIsUserSelected,
                 sourceRows = emptyList()
             )
         }
@@ -157,29 +168,15 @@ object ScanDraftCodec {
     fun flagPossibleDuplicates(
         reviewEntries: List<MergedPatientEntry>,
         existingEntries: List<PatientEntryWithDetails>,
-        entryDate: String
+        entryDate: String,
+        lockedMonths: Set<String> = emptySet()
     ): List<MergedPatientEntry> {
-        val dateKeys = HashSet<String>()
-        existingEntries.forEach { item ->
-            val e = item.entry
-            if (e.entryDate == entryDate) {
-                val normName = RegisterMatcher.normalizeToken(e.patientName)
-                if (normName.isNotEmpty()) {
-                    val docKey = e.doctorId ?: SELF_ALIAS_SENTINEL
-                    dateKeys.add("$normName|$docKey")
-                }
-            }
-        }
-        return reviewEntries.map { row ->
-            val normName = RegisterMatcher.normalizeToken(row.patientName)
-            val docKey = when (val dm = row.doctorMatch) {
-                is DoctorMatchResult.Matched -> dm.doctor.id
-                DoctorMatchResult.Self -> SELF_ALIAS_SENTINEL
-                else -> null
-            }
-            val isDup = normName.isNotEmpty() && docKey != null && dateKeys.contains("$normName|$docKey")
-            row.copy(isPossibleDuplicate = isDup)
-        }
+        return ExistingEntryMatcher.matchReviewRows(
+            reviewEntries = reviewEntries,
+            existingEntries = existingEntries,
+            entryDate = entryDate,
+            lockedMonths = lockedMonths
+        )
     }
 
     fun encodeDraft(draft: ScanDraftPayload): String {
@@ -208,6 +205,9 @@ object ScanDraftCodec {
             sb.append("\"needsCheck\":").append(row.needsCheck).append(",")
             sb.append("\"checkReason\":").append(row.checkReason?.let(::quote) ?: "null").append(",")
             sb.append("\"duplicateDismissed\":").append(row.duplicateDismissed).append(",")
+            sb.append("\"mergeAction\":").append(row.mergeAction?.name?.let(::quote) ?: "null").append(",")
+            sb.append("\"selectedTargetEntryId\":").append(row.selectedTargetEntryId?.let(::quote) ?: "null").append(",")
+            sb.append("\"mergeActionIsUserSelected\":").append(row.mergeActionIsUserSelected).append(",")
             sb.append("\"tests\":[")
             row.tests.forEachIndexed { tIdx, test ->
                 if (tIdx > 0) sb.append(",")
@@ -260,6 +260,9 @@ object ScanDraftCodec {
                     runCatching { Gender.valueOf(it) }.getOrNull()
                 }
                 val candidates = (obj["candidateDoctorIds"] as? List<*>).orEmpty().mapNotNull { it as? String }
+                val mergeAction = (obj["mergeAction"] as? String)?.let {
+                    runCatching { ScanMergeAction.valueOf(it) }.getOrNull()
+                }
                 ScanDraftEntryRow(
                     id = (obj["id"] as? String).orEmpty().ifBlank { java.util.UUID.randomUUID().toString() },
                     patientName = obj["patientName"] as? String ?: "",
@@ -273,6 +276,9 @@ object ScanDraftCodec {
                     needsCheck = obj["needsCheck"] as? Boolean ?: false,
                     checkReason = obj["checkReason"] as? String,
                     duplicateDismissed = obj["duplicateDismissed"] as? Boolean ?: false,
+                    mergeAction = mergeAction,
+                    selectedTargetEntryId = obj["selectedTargetEntryId"] as? String,
+                    mergeActionIsUserSelected = obj["mergeActionIsUserSelected"] as? Boolean ?: false,
                     tests = testsList
                 )
             }

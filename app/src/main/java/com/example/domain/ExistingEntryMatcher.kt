@@ -1,0 +1,430 @@
+package com.example.domain
+
+import com.example.data.local.entity.CommissionSettingsEntity
+import com.example.data.local.entity.DoctorEntity
+import com.example.data.local.entity.DoctorTestRateEntity
+import com.example.data.local.entity.EntryTestEntity
+import com.example.data.local.entity.PatientEntryWithDetails
+import com.example.data.model.CommissionRateType
+import com.example.data.model.TestDepartment
+import kotlin.math.abs
+
+enum class ExistingMatchClassification {
+    MERGE_CANDIDATE,
+    TRUE_DUPLICATE,
+    UNSURE,
+    NEW
+}
+
+enum class ScanMergeAction {
+    MERGE,
+    MERGE_NEW_ONLY,
+    SAVE_AS_NEW,
+    SKIP
+}
+
+data class ExistingEntryMatchCandidate(
+    val entryId: String,
+    val targetEntry: PatientEntryWithDetails,
+    val serialNo: Int,
+    val patientName: String,
+    val patientAge: Int?,
+    val doctorId: String?,
+    val doctorNameSnapshot: String,
+    val existingTestNames: List<String>,
+    val existingTotalPaise: Long,
+    val existingCommissionPaise: Long,
+    val isMonthLocked: Boolean,
+    val nameSimilarity: Double,
+    val ageDiff: Int,
+    val isUnsure: Boolean,
+    val unsureReason: String? = null,
+    val duplicateLineIds: Set<String> = emptySet(),
+    val newLineIds: Set<String> = emptySet()
+)
+
+data class ExistingMatchInfo(
+    val classification: ExistingMatchClassification = ExistingMatchClassification.NEW,
+    val candidates: List<ExistingEntryMatchCandidate> = emptyList(),
+    val selectedTargetEntryId: String? = null
+) {
+    val selectedCandidate: ExistingEntryMatchCandidate?
+        get() = candidates.firstOrNull { it.entryId == selectedTargetEntryId } ?: candidates.firstOrNull()
+
+    val isMatched: Boolean
+        get() = classification != ExistingMatchClassification.NEW && selectedCandidate != null
+
+    val duplicateLineIds: Set<String>
+        get() = selectedCandidate?.duplicateLineIds.orEmpty()
+
+    val newLineIds: Set<String>
+        get() = selectedCandidate?.newLineIds.orEmpty()
+}
+
+data class AfterMergePreview(
+    val totalTestCount: Int,
+    val totalAmountPaise: Long,
+    val totalCommissionPaise: Long,
+    val addedTestCount: Int,
+    val addedAmountPaise: Long,
+    val addedCommissionPaise: Long
+)
+
+data class NewEntryFormExistingMatch(
+    val targetEntry: PatientEntryWithDetails,
+    val isUnsure: Boolean
+)
+
+/**
+ * Pure Kotlin matcher for finding same-date existing patient entries that a scanned row
+ * (or New Entry form) can merge into, classifying duplicate vs new tests, and previewing totals.
+ */
+object ExistingEntryMatcher {
+
+    fun matchReviewRows(
+        reviewEntries: List<MergedPatientEntry>,
+        existingEntries: List<PatientEntryWithDetails>,
+        entryDate: String,
+        lockedMonths: Set<String> = emptySet()
+    ): List<MergedPatientEntry> {
+        val entriesOnDate = existingEntries.filter { it.entry.entryDate == entryDate }
+        val isDateMonthLocked = lockedMonths.contains(DateUtils.monthKeyOf(entryDate))
+        return reviewEntries.map { row ->
+            evaluateRow(
+                row = row,
+                entriesOnDate = entriesOnDate,
+                isDateMonthLocked = isDateMonthLocked,
+                explicitTargetId = row.existingMatch.selectedTargetEntryId,
+                explicitAction = if (row.mergeActionIsUserSelected) row.mergeAction else null
+            )
+        }
+    }
+
+    fun selectTargetAndAction(
+        row: MergedPatientEntry,
+        existingEntries: List<PatientEntryWithDetails>,
+        entryDate: String,
+        lockedMonths: Set<String>,
+        targetEntryId: String? = row.existingMatch.selectedTargetEntryId,
+        action: ScanMergeAction? = null,
+        isUserActionSelection: Boolean = false
+    ): MergedPatientEntry {
+        val entriesOnDate = existingEntries.filter { it.entry.entryDate == entryDate }
+        val isDateMonthLocked = lockedMonths.contains(DateUtils.monthKeyOf(entryDate))
+        val explicitAction = if (isUserActionSelection) {
+            action
+        } else if (row.mergeActionIsUserSelected) {
+            row.mergeAction
+        } else {
+            null
+        }
+        return evaluateRow(
+            row = row,
+            entriesOnDate = entriesOnDate,
+            isDateMonthLocked = isDateMonthLocked,
+            explicitTargetId = targetEntryId,
+            explicitAction = explicitAction,
+            forceUserSelectedFlag = isUserActionSelection
+        )
+    }
+
+    fun findMatchesForNewEntryForm(
+        patientName: String,
+        patientAge: Int?,
+        doctorId: String?,
+        entryDate: String,
+        existingEntries: List<PatientEntryWithDetails>
+    ): List<NewEntryFormExistingMatch> {
+        val normInput = RegisterMatcher.normalizeToken(patientName)
+        if (normInput.isEmpty()) return emptyList()
+        return existingEntries
+            .asSequence()
+            .filter { it.entry.entryDate == entryDate }
+            .filter { it.entry.doctorId == doctorId }
+            .mapNotNull { candidate ->
+                val normCandidate = RegisterMatcher.normalizeToken(candidate.entry.patientName)
+                if (normCandidate.isEmpty()) return@mapNotNull null
+                val nameSim = RegisterMatcher.similarityRatio(patientName, candidate.entry.patientName)
+                if (nameSim < 0.72) return@mapNotNull null
+                val candAge = candidate.entry.patientAge
+                val ageCompatible = patientAge == null || candAge == null || patientAge == candAge
+                val ageDiff = if (patientAge != null && candAge != null) abs(patientAge - candAge) else 0
+                val isConfident = nameSim >= 0.85 && ageCompatible
+                val isUnsure = !isConfident &&
+                    ((nameSim in 0.72..<0.85 && ageDiff <= 2) || (nameSim >= 0.85 && ageDiff in 1..2))
+                if (!isConfident && !isUnsure) return@mapNotNull null
+                Triple(candidate, isUnsure, Pair(nameSim, ageDiff))
+            }
+            .sortedWith(
+                compareBy<Triple<PatientEntryWithDetails, Boolean, Pair<Double, Int>>> { if (it.second) 1 else 0 }
+                    .thenByDescending { it.third.first }
+                    .thenBy { it.third.second }
+                    .thenBy { it.first.entry.serialNo }
+            )
+            .map { (entry, isUnsure, _) -> NewEntryFormExistingMatch(targetEntry = entry, isUnsure = isUnsure) }
+            .toList()
+    }
+
+    fun computeAfterMergePreview(
+        row: MergedPatientEntry,
+        candidate: ExistingEntryMatchCandidate,
+        action: ScanMergeAction?,
+        doctors: List<DoctorEntity>,
+        doctorTestRates: List<DoctorTestRateEntity>,
+        commissionSettings: CommissionSettingsEntity
+    ): AfterMergePreview? {
+        if (action != ScanMergeAction.MERGE && action != ScanMergeAction.MERGE_NEW_ONLY) {
+            return null
+        }
+        val linesToAdd = when (action) {
+            ScanMergeAction.MERGE -> row.tests
+            ScanMergeAction.MERGE_NEW_ONLY -> row.tests.filter { it.lineId in candidate.newLineIds }
+            ScanMergeAction.SAVE_AS_NEW, ScanMergeAction.SKIP -> emptyList()
+        }
+        val targetEntry = candidate.targetEntry
+        val doctor = targetEntry.entry.doctorId?.let { id -> doctors.firstOrNull { it.id == id } }
+        val ratesMap = if (doctor != null) {
+            doctorTestRates.filter { it.doctorId == doctor.id }.associateBy { it.testId }
+        } else {
+            emptyMap()
+        }
+        val overrideType = if (targetEntry.entry.manualOverrideType == CommissionRateType.FIXED) {
+            CommissionRateType.NONE
+        } else {
+            targetEntry.entry.manualOverrideType
+        }
+        val overrideVal = if (targetEntry.entry.manualOverrideType == CommissionRateType.FIXED) {
+            0L
+        } else {
+            targetEntry.entry.manualOverrideValue
+        }
+
+        val addedCommResult = if (linesToAdd.isEmpty()) {
+            CommissionEngine.EntryCommissionResult(
+                totalOriginalPricePaise = 0L,
+                discountPaise = 0L,
+                finalCollectedPaise = 0L,
+                totalCommissionPaise = 0L,
+                lineResults = emptyList()
+            )
+        } else {
+            CommissionEngine.calculateEntryCommissions(
+                doctor = doctor,
+                lines = linesToAdd.map { line ->
+                    val dept = line.matchedTest?.department ?: when (line.pageType) {
+                        RegisterPageType.USG -> TestDepartment.USG
+                        RegisterPageType.PATHOLOGY -> TestDepartment.PATHOLOGY
+                    }
+                    CommissionEngine.TestLineInput(
+                        tempLineId = line.lineId,
+                        testId = line.matchedTest?.id,
+                        testName = line.matchedTest?.name ?: line.rawTestName,
+                        level = line.matchedTest?.level ?: com.example.data.model.TestLevel.NORMAL,
+                        originalPricePaise = line.entryPricePaise.coerceAtLeast(0L),
+                        department = dept,
+                        manualCommissionType = line.manualCommissionType,
+                        manualCommissionValue = line.manualCommissionValue
+                    )
+                },
+                discountPaise = 0L,
+                manualOverrideType = overrideType,
+                manualOverrideValue = overrideVal,
+                doctorTestRates = ratesMap,
+                settings = commissionSettings
+            )
+        }
+
+        val newTotalOriginal = targetEntry.entry.totalOriginalPricePaise + addedCommResult.totalOriginalPricePaise
+        val afterFinalTotal = (newTotalOriginal - targetEntry.entry.discountPaise).coerceAtLeast(0L)
+        val afterCommission = targetEntry.entry.totalCommissionPaise + addedCommResult.totalCommissionPaise
+
+        return AfterMergePreview(
+            totalTestCount = targetEntry.tests.size + linesToAdd.size,
+            totalAmountPaise = afterFinalTotal,
+            totalCommissionPaise = afterCommission,
+            addedTestCount = linesToAdd.size,
+            addedAmountPaise = addedCommResult.totalOriginalPricePaise,
+            addedCommissionPaise = addedCommResult.totalCommissionPaise
+        )
+    }
+
+    private fun evaluateRow(
+        row: MergedPatientEntry,
+        entriesOnDate: List<PatientEntryWithDetails>,
+        isDateMonthLocked: Boolean,
+        explicitTargetId: String?,
+        explicitAction: ScanMergeAction?,
+        forceUserSelectedFlag: Boolean = false
+    ): MergedPatientEntry {
+        val normRowName = RegisterMatcher.normalizeToken(row.patientName)
+        val rowDoctorMatch = row.doctorMatch
+        val rowDoctorReady = rowDoctorMatch is DoctorMatchResult.Matched || rowDoctorMatch is DoctorMatchResult.Self
+
+        if (normRowName.isEmpty() || !rowDoctorReady || entriesOnDate.isEmpty()) {
+            return row.copy(
+                existingMatch = ExistingMatchInfo(classification = ExistingMatchClassification.NEW),
+                mergeAction = if (explicitAction == ScanMergeAction.SKIP && forceUserSelectedFlag) ScanMergeAction.SKIP else null,
+                mergeActionIsUserSelected = explicitAction == ScanMergeAction.SKIP && forceUserSelectedFlag,
+                isPossibleDuplicate = false
+            )
+        }
+
+        val rowAge = RegisterMerger.parseAgeInt(row.age)
+        val candidates = entriesOnDate.mapNotNull { existing ->
+            val doctorSame = when (rowDoctorMatch) {
+                is DoctorMatchResult.Matched -> existing.entry.doctorId == rowDoctorMatch.doctor.id
+                DoctorMatchResult.Self -> existing.entry.doctorId == null
+                is DoctorMatchResult.ChooseDoctor, is DoctorMatchResult.NotMatched -> false
+            }
+            if (!doctorSame) return@mapNotNull null
+
+            val normExistingName = RegisterMatcher.normalizeToken(existing.entry.patientName)
+            if (normExistingName.isEmpty()) return@mapNotNull null
+
+            val nameSim = RegisterMatcher.similarityRatio(row.patientName, existing.entry.patientName)
+            if (nameSim < 0.72) return@mapNotNull null
+
+            val existingAge = existing.entry.patientAge
+            val ageCompatible = rowAge == null || existingAge == null || rowAge == existingAge
+            val ageDiff = if (rowAge != null && existingAge != null) abs(rowAge - existingAge) else 0
+
+            val isConfident = nameSim >= 0.85 && ageCompatible
+            val isUnsure = !isConfident &&
+                ((nameSim in 0.72..<0.85 && ageDiff <= 2) || (nameSim >= 0.85 && ageDiff in 1..2))
+            if (!isConfident && !isUnsure) return@mapNotNull null
+
+            val duplicateIds = HashSet<String>()
+            val newIds = HashSet<String>()
+            row.tests.forEach { line ->
+                if (isLineDuplicateInExisting(line, existing.tests)) {
+                    duplicateIds.add(line.lineId)
+                } else {
+                    newIds.add(line.lineId)
+                }
+            }
+
+            val reason = if (isUnsure) {
+                buildString {
+                    if (nameSim < 0.85) {
+                        append("Similar name (${row.patientName.trim()} / ${existing.entry.patientName})")
+                    }
+                    if (ageDiff in 1..2) {
+                        if (isNotEmpty()) append("; ")
+                        append("Age ${rowAge ?: "?"} vs ${existingAge ?: "?"}")
+                    }
+                }.ifBlank { "Check patient details" }
+            } else {
+                null
+            }
+
+            ExistingEntryMatchCandidate(
+                entryId = existing.entry.id,
+                targetEntry = existing,
+                serialNo = existing.entry.serialNo,
+                patientName = existing.entry.patientName,
+                patientAge = existing.entry.patientAge,
+                doctorId = existing.entry.doctorId,
+                doctorNameSnapshot = existing.entry.doctorNameSnapshot,
+                existingTestNames = existing.tests.map { it.testNameSnapshot },
+                existingTotalPaise = existing.entry.finalCollectedPaise,
+                existingCommissionPaise = existing.entry.totalCommissionPaise,
+                isMonthLocked = isDateMonthLocked,
+                nameSimilarity = nameSim,
+                ageDiff = ageDiff,
+                isUnsure = isUnsure,
+                unsureReason = reason,
+                duplicateLineIds = duplicateIds,
+                newLineIds = newIds
+            )
+        }.sortedWith(
+            compareBy<ExistingEntryMatchCandidate> { if (it.isUnsure) 1 else 0 }
+                .thenByDescending { it.nameSimilarity }
+                .thenBy { it.ageDiff }
+                .thenBy { it.serialNo }
+        )
+
+        if (candidates.isEmpty()) {
+            return row.copy(
+                existingMatch = ExistingMatchInfo(classification = ExistingMatchClassification.NEW),
+                mergeAction = null,
+                mergeActionIsUserSelected = false,
+                isPossibleDuplicate = false
+            )
+        }
+
+        val selected = explicitTargetId?.let { tid -> candidates.firstOrNull { it.entryId == tid } }
+            ?: candidates.first()
+
+        val classification = when {
+            selected.isUnsure -> ExistingMatchClassification.UNSURE
+            selected.duplicateLineIds.isNotEmpty() -> ExistingMatchClassification.TRUE_DUPLICATE
+            else -> ExistingMatchClassification.MERGE_CANDIDATE
+        }
+
+        val defaultAction: ScanMergeAction? = when (classification) {
+            ExistingMatchClassification.MERGE_CANDIDATE ->
+                if (selected.isMonthLocked) null else ScanMergeAction.MERGE
+            ExistingMatchClassification.TRUE_DUPLICATE -> ScanMergeAction.SKIP
+            ExistingMatchClassification.UNSURE -> null
+            ExistingMatchClassification.NEW -> null
+        }
+
+        val resolvedAction: ScanMergeAction?
+        val resolvedUserSelected: Boolean
+        if (explicitAction != null && isActionAllowed(explicitAction, selected)) {
+            resolvedAction = explicitAction
+            resolvedUserSelected = forceUserSelectedFlag || row.mergeActionIsUserSelected
+        } else {
+            resolvedAction = defaultAction
+            resolvedUserSelected = false
+        }
+
+        val matchInfo = ExistingMatchInfo(
+            classification = classification,
+            candidates = candidates,
+            selectedTargetEntryId = selected.entryId
+        )
+
+        return row.copy(
+            existingMatch = matchInfo,
+            mergeAction = resolvedAction,
+            mergeActionIsUserSelected = resolvedUserSelected,
+            isPossibleDuplicate = classification == ExistingMatchClassification.TRUE_DUPLICATE ||
+                classification == ExistingMatchClassification.MERGE_CANDIDATE
+        )
+    }
+
+    private fun isActionAllowed(action: ScanMergeAction, candidate: ExistingEntryMatchCandidate): Boolean {
+        return when (action) {
+            ScanMergeAction.MERGE -> !candidate.isMonthLocked
+            ScanMergeAction.MERGE_NEW_ONLY -> !candidate.isMonthLocked && candidate.newLineIds.isNotEmpty()
+            ScanMergeAction.SAVE_AS_NEW, ScanMergeAction.SKIP -> true
+        }
+    }
+
+    private fun isLineDuplicateInExisting(
+        line: MatchedTestLine,
+        existingTests: List<EntryTestEntity>
+    ): Boolean {
+        val matched = line.matchedTest
+        if (matched != null) {
+            val targetNormName = RegisterMatcher.normalizeToken(matched.name)
+            val targetDept = matched.department
+            return existingTests.any { et ->
+                et.departmentSnapshot == targetDept &&
+                    RegisterMatcher.normalizeToken(et.testNameSnapshot) == targetNormName
+            }
+        }
+        val rawNorm = RegisterMatcher.normalizeToken(line.rawTestName)
+        if (rawNorm.isEmpty()) return false
+        return existingTests.any { et ->
+            val deptMatches = when (line.pageType) {
+                RegisterPageType.USG -> et.departmentSnapshot == TestDepartment.USG
+                RegisterPageType.PATHOLOGY ->
+                    et.departmentSnapshot == TestDepartment.PATHOLOGY ||
+                        et.departmentSnapshot == TestDepartment.XRAY
+            }
+            deptMatches && RegisterMatcher.normalizeToken(et.testNameSnapshot) == rawNorm
+        }
+    }
+}

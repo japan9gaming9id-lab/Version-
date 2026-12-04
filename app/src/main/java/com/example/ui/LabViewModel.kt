@@ -36,22 +36,28 @@ import com.example.data.repository.DoctorBalanceSummary
 import com.example.data.repository.DoctorDebugSnapshot
 import com.example.data.repository.DuplicateCleanupResult
 import com.example.data.repository.DuplicateScanPreview
+import com.example.data.repository.EntryMergeRequest
+import com.example.data.repository.EntryMergeResult
 import com.example.data.repository.EntrySaveRequest
 import com.example.data.repository.EntrySaveResult
 import com.example.data.repository.EntryTestDraft
 import com.example.data.repository.MonthLockedException
 import com.example.data.repository.OverpaymentException
+import com.example.data.repository.ScanBatchSaveRequest
 import com.example.domain.AllDoctorsCommissionReport
 import com.example.domain.CommissionEngine
 import com.example.domain.DateUtils
 import com.example.domain.DoctorCommissionReport
 import com.example.domain.DoctorMatchResult
+import com.example.domain.ExistingEntryMatcher
+import com.example.domain.ExistingMatchClassification
 import com.example.domain.MatchedTestLine
 import com.example.domain.MergedPatientEntry
 import com.example.domain.MoneyUtils
 import com.example.domain.RegisterMatcher
 import com.example.domain.RegisterMerger
 import com.example.domain.RegisterPageType
+import com.example.domain.ScanMergeAction
 import com.example.domain.SourcePatientRow
 import com.example.domain.TestMatchResult
 import com.example.pdf.AllDoctorsPdfGenerator
@@ -68,6 +74,7 @@ import com.example.scan.PageReadStatus
 import com.example.scan.RegisterPagePhoto
 import com.example.scan.ScanDraftCodec
 import com.example.scan.ScanRegisterUiState
+import com.example.scan.ScanSaveSummary
 import com.example.security.PinHasher
 import com.example.ui.theme.AppLanguage
 import com.example.ui.theme.ThemeMode
@@ -347,13 +354,16 @@ class LabViewModel(
             }
         }
         viewModelScope.launch {
-            entries.collect { savedList ->
+            combine(entries, lockedMonths) { savedList, lockedList ->
+                savedList to lockedList.map { it.monthKey }.toSet()
+            }.collect { (savedList, lockedKeys) ->
                 val current = _scanState.value
                 if (current.reviewEntries.isNotEmpty()) {
-                    val refreshed = ScanDraftCodec.flagPossibleDuplicates(
+                    val refreshed = ExistingEntryMatcher.matchReviewRows(
                         reviewEntries = current.reviewEntries,
                         existingEntries = savedList,
-                        entryDate = current.entryDate
+                        entryDate = current.entryDate,
+                        lockedMonths = lockedKeys
                     )
                     _scanState.update { it.copy(reviewEntries = refreshed) }
                 }
@@ -1489,18 +1499,27 @@ class LabViewModel(
 
     // ---- Scan Register Pages Workflow ----
 
+    private fun rematchScanRows(
+        rows: List<MergedPatientEntry>,
+        entryDate: String
+    ): List<MergedPatientEntry> {
+        val lockedKeys = lockedMonths.value.map { it.monthKey }.toSet()
+        return ExistingEntryMatcher.matchReviewRows(
+            reviewEntries = rows,
+            existingEntries = entries.value,
+            entryDate = entryDate,
+            lockedMonths = lockedKeys
+        )
+    }
+
     fun setScanEntryDate(dateIso: String) {
         _scanState.update { state ->
-            val flagged = if (state.reviewEntries.isNotEmpty()) {
-                ScanDraftCodec.flagPossibleDuplicates(
-                    reviewEntries = state.reviewEntries,
-                    existingEntries = entries.value,
-                    entryDate = dateIso
-                )
+            val matched = if (state.reviewEntries.isNotEmpty()) {
+                rematchScanRows(state.reviewEntries, dateIso)
             } else {
                 state.reviewEntries
             }
-            state.copy(entryDate = dateIso, reviewEntries = flagged, saveError = null)
+            state.copy(entryDate = dateIso, reviewEntries = matched, saveError = null)
         }
         persistScanDraft()
     }
@@ -1579,8 +1598,8 @@ class LabViewModel(
         }
         _scanState.update { state ->
             when (pageType) {
-                RegisterPageType.USG -> state.copy(usgPages = state.usgPages + added, savedCount = null, saveError = null)
-                RegisterPageType.PATHOLOGY -> state.copy(pathologyPages = state.pathologyPages + added, savedCount = null, saveError = null)
+                RegisterPageType.USG -> state.copy(usgPages = state.usgPages + added, savedSummary = null, saveError = null)
+                RegisterPageType.PATHOLOGY -> state.copy(pathologyPages = state.pathologyPages + added, savedSummary = null, saveError = null)
             }
         }
         persistScanUrisToSavedState()
@@ -1889,7 +1908,7 @@ class LabViewModel(
                     readingTotal = pagesToRead.size,
                     readingIsOffline = offlineMode,
                     readingAttemptStatus = null,
-                    savedCount = null,
+                    savedSummary = null,
                     saveError = null
                 )
             }
@@ -2053,19 +2072,15 @@ class LabViewModel(
         val docsList = doctors.value.ifEmpty { activeDoctors.value }
         val testsList = tests.value.ifEmpty { activeTests.value }
         val restored = ScanDraftCodec.toReviewEntries(draft, docsList, testsList)
-        val flagged = ScanDraftCodec.flagPossibleDuplicates(
-            reviewEntries = restored,
-            existingEntries = entries.value,
-            entryDate = draft.entryDate
-        )
+        val matched = rematchScanRows(restored, draft.entryDate)
         _scanState.update {
             it.copy(
                 entryDate = draft.entryDate,
                 payCommissionNow = draft.payCommissionNow,
                 payCheckboxTouched = true,
-                reviewEntries = flagged,
+                reviewEntries = matched,
                 hasReadAtLeastOnce = true,
-                savedDraftRowCount = flagged.size,
+                savedDraftRowCount = matched.size,
                 saveError = null
             )
         }
@@ -2130,15 +2145,11 @@ class LabViewModel(
         val usgSources = convertPage(state.usgPages, RegisterPageType.USG)
         val pathSources = convertPage(state.pathologyPages, RegisterPageType.PATHOLOGY)
         val merged = RegisterMerger.mergeRegisterRows(usgSources, pathSources)
-        val flagged = ScanDraftCodec.flagPossibleDuplicates(
-            reviewEntries = merged,
-            existingEntries = entries.value,
-            entryDate = state.entryDate
-        )
+        val matched = rematchScanRows(merged, state.entryDate)
 
         _scanState.update {
             it.copy(
-                reviewEntries = flagged,
+                reviewEntries = matched,
                 hasReadAtLeastOnce = true
             )
         }
@@ -2150,12 +2161,7 @@ class LabViewModel(
             val updated = state.reviewEntries.map { entry ->
                 if (entry.id == entryId) entry.copy(patientName = name) else entry
             }
-            val flagged = ScanDraftCodec.flagPossibleDuplicates(
-                reviewEntries = updated,
-                existingEntries = entries.value,
-                entryDate = state.entryDate
-            )
-            state.copy(reviewEntries = flagged, saveError = null)
+            state.copy(reviewEntries = rematchScanRows(updated, state.entryDate), saveError = null)
         }
         persistScanDraft()
     }
@@ -2163,12 +2169,10 @@ class LabViewModel(
     fun updateScannedPatientAge(entryId: String, age: String) {
         val digitsOnly = age.filter { it.isDigit() }.take(3)
         _scanState.update { state ->
-            state.copy(
-                reviewEntries = state.reviewEntries.map { entry ->
-                    if (entry.id == entryId) entry.copy(age = digitsOnly) else entry
-                },
-                saveError = null
-            )
+            val updated = state.reviewEntries.map { entry ->
+                if (entry.id == entryId) entry.copy(age = digitsOnly) else entry
+            }
+            state.copy(reviewEntries = rematchScanRows(updated, state.entryDate), saveError = null)
         }
         persistScanDraft()
     }
@@ -2197,13 +2201,98 @@ class LabViewModel(
         persistScanDraft()
     }
 
-    fun dismissScanDuplicateWarning(entryId: String) {
+    fun setScannedMergeAction(entryId: String, action: ScanMergeAction) {
+        val lockedKeys = lockedMonths.value.map { it.monthKey }.toSet()
         _scanState.update { state ->
-            state.copy(
-                reviewEntries = state.reviewEntries.map { entry ->
-                    if (entry.id == entryId) entry.copy(duplicateDismissed = true) else entry
+            val updated = state.reviewEntries.map { entry ->
+                if (entry.id != entryId) {
+                    entry
+                } else {
+                    ExistingEntryMatcher.selectTargetAndAction(
+                        row = entry,
+                        existingEntries = entries.value,
+                        entryDate = state.entryDate,
+                        lockedMonths = lockedKeys,
+                        targetEntryId = entry.existingMatch.selectedTargetEntryId,
+                        action = action,
+                        isUserActionSelection = true
+                    )
                 }
-            )
+            }
+            state.copy(reviewEntries = updated, saveError = null)
+        }
+        persistScanDraft()
+    }
+
+    fun selectScannedMergeTarget(entryId: String, targetEntryId: String) {
+        val lockedKeys = lockedMonths.value.map { it.monthKey }.toSet()
+        _scanState.update { state ->
+            val updated = state.reviewEntries.map { entry ->
+                if (entry.id != entryId) {
+                    entry
+                } else {
+                    ExistingEntryMatcher.selectTargetAndAction(
+                        row = entry,
+                        existingEntries = entries.value,
+                        entryDate = state.entryDate,
+                        lockedMonths = lockedKeys,
+                        targetEntryId = targetEntryId,
+                        action = null,
+                        isUserActionSelection = false
+                    )
+                }
+            }
+            state.copy(reviewEntries = updated, saveError = null)
+        }
+        persistScanDraft()
+    }
+
+    fun mergeAllMatchedScanRows() {
+        val lockedKeys = lockedMonths.value.map { it.monthKey }.toSet()
+        _scanState.update { state ->
+            val updated = state.reviewEntries.map { entry ->
+                val selected = entry.existingMatch.selectedCandidate
+                if (entry.existingMatch.classification == ExistingMatchClassification.MERGE_CANDIDATE &&
+                    selected != null &&
+                    !selected.isMonthLocked
+                ) {
+                    ExistingEntryMatcher.selectTargetAndAction(
+                        row = entry,
+                        existingEntries = entries.value,
+                        entryDate = state.entryDate,
+                        lockedMonths = lockedKeys,
+                        targetEntryId = selected.entryId,
+                        action = ScanMergeAction.MERGE,
+                        isUserActionSelection = true
+                    )
+                } else {
+                    entry
+                }
+            }
+            state.copy(reviewEntries = updated, saveError = null)
+        }
+        persistScanDraft()
+    }
+
+    fun skipAllDuplicateScanRows() {
+        val lockedKeys = lockedMonths.value.map { it.monthKey }.toSet()
+        _scanState.update { state ->
+            val updated = state.reviewEntries.map { entry ->
+                if (entry.existingMatch.classification == ExistingMatchClassification.TRUE_DUPLICATE) {
+                    ExistingEntryMatcher.selectTargetAndAction(
+                        row = entry,
+                        existingEntries = entries.value,
+                        entryDate = state.entryDate,
+                        lockedMonths = lockedKeys,
+                        targetEntryId = entry.existingMatch.selectedTargetEntryId,
+                        action = ScanMergeAction.SKIP,
+                        isUserActionSelection = true
+                    )
+                } else {
+                    entry
+                }
+            }
+            state.copy(reviewEntries = updated, saveError = null)
         }
         persistScanDraft()
     }
@@ -2215,12 +2304,7 @@ class LabViewModel(
             val updated = state.reviewEntries.map { entry ->
                 if (entry.id == entryId) entry.copy(doctorMatch = nextMatch) else entry
             }
-            val flagged = ScanDraftCodec.flagPossibleDuplicates(
-                reviewEntries = updated,
-                existingEntries = entries.value,
-                entryDate = state.entryDate
-            )
-            state.copy(reviewEntries = flagged, saveError = null)
+            state.copy(reviewEntries = rematchScanRows(updated, state.entryDate), saveError = null)
         }
         if (rawNameForAlias.isNotBlank()) {
             viewModelScope.launch {
@@ -2239,27 +2323,28 @@ class LabViewModel(
             ?.tests?.firstOrNull { it.lineId == lineId }
             ?.rawTestName.orEmpty()
         _scanState.update { state ->
-            state.copy(
-                reviewEntries = state.reviewEntries.map { entry ->
-                    if (entry.id != entryId) entry else {
-                        entry.copy(
-                            tests = entry.tests.map { line ->
-                                if (line.lineId != lineId) line else {
-                                    line.copy(
-                                        matchResult = TestMatchResult.Matched(test),
-                                        matchedTest = test,
-                                        catalogPricePaise = test.defaultPricePaise,
-                                        entryPricePaise = test.defaultPricePaise,
-                                        manualCommissionType = CommissionRateType.NONE,
-                                        manualCommissionValue = 0L,
-                                        manualCommissionInputText = "",
-                                        hasCommissionInputError = false
-                                    )
-                                }
+            val updated = state.reviewEntries.map { entry ->
+                if (entry.id != entryId) entry else {
+                    entry.copy(
+                        tests = entry.tests.map { line ->
+                            if (line.lineId != lineId) line else {
+                                line.copy(
+                                    matchResult = TestMatchResult.Matched(test),
+                                    matchedTest = test,
+                                    catalogPricePaise = test.defaultPricePaise,
+                                    entryPricePaise = test.defaultPricePaise,
+                                    manualCommissionType = CommissionRateType.NONE,
+                                    manualCommissionValue = 0L,
+                                    manualCommissionInputText = "",
+                                    hasCommissionInputError = false
+                                )
                             }
-                        )
-                    }
-                },
+                        }
+                    )
+                }
+            }
+            state.copy(
+                reviewEntries = rematchScanRows(updated, state.entryDate),
                 saveError = null
             )
         }
@@ -2432,10 +2517,11 @@ class LabViewModel(
             entryPricePaise = test.defaultPricePaise
         )
         _scanState.update { state ->
+            val updated = state.reviewEntries.map { entry ->
+                if (entry.id == entryId) entry.copy(tests = entry.tests + newLine) else entry
+            }
             state.copy(
-                reviewEntries = state.reviewEntries.map { entry ->
-                    if (entry.id == entryId) entry.copy(tests = entry.tests + newLine) else entry
-                },
+                reviewEntries = rematchScanRows(updated, state.entryDate),
                 saveError = null
             )
         }
@@ -2444,14 +2530,16 @@ class LabViewModel(
 
     fun removeScannedTest(entryId: String, lineId: String) {
         _scanState.update { state ->
-            state.copy(
-                reviewEntries = state.reviewEntries.map { entry ->
-                    if (entry.id == entryId) {
-                        entry.copy(tests = entry.tests.filterNot { it.lineId == lineId })
-                    } else {
-                        entry
-                    }
+            val updated = state.reviewEntries.map { entry ->
+                if (entry.id == entryId) {
+                    entry.copy(tests = entry.tests.filterNot { it.lineId == lineId })
+                } else {
+                    entry
                 }
+            }
+            state.copy(
+                reviewEntries = rematchScanRows(updated, state.entryDate),
+                saveError = null
             )
         }
         persistScanDraft()
@@ -2483,12 +2571,7 @@ class LabViewModel(
                     updated.add(entry)
                 }
             }
-            val flagged = ScanDraftCodec.flagPossibleDuplicates(
-                reviewEntries = updated,
-                existingEntries = entries.value,
-                entryDate = state.entryDate
-            )
-            state.copy(reviewEntries = flagged)
+            state.copy(reviewEntries = rematchScanRows(updated, state.entryDate))
         }
         persistScanDraft()
     }
@@ -2506,14 +2589,37 @@ class LabViewModel(
                     else -> entry
                 }
             }
-            val flagged = ScanDraftCodec.flagPossibleDuplicates(
-                reviewEntries = nextList,
-                existingEntries = entries.value,
-                entryDate = state.entryDate
-            )
-            state.copy(reviewEntries = flagged, saveError = null)
+            state.copy(reviewEntries = rematchScanRows(nextList, state.entryDate), saveError = null)
         }
         persistScanDraft()
+    }
+
+    fun mergeTestsIntoExistingEntry(
+        request: EntryMergeRequest,
+        onSuccess: (EntryMergeResult) -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            try {
+                val result = repository.mergeTestsIntoExistingEntry(request)
+                emitMessage(
+                    if (result.autoPaidPaise > 0L) {
+                        "Added ${result.addedTestsCount} test(s) • Auto-paid ${MoneyUtils.formatPaise(result.autoPaidPaise)}"
+                    } else {
+                        "Added ${result.addedTestsCount} test(s)"
+                    }
+                )
+                onSuccess(result)
+            } catch (e: MonthLockedException) {
+                val msg = "Month ${e.monthKey} is locked and cannot be modified."
+                emitMessage(msg)
+                onError(msg)
+            } catch (e: Exception) {
+                val msg = e.message ?: "Failed to add tests"
+                emitMessage(msg)
+                onError(msg)
+            }
+        }
     }
 
     fun saveAllScannedEntries() {
@@ -2521,15 +2627,30 @@ class LabViewModel(
         if (!state.canSaveAll || state.isSaving) return
 
         val commSettingsSnapshot = commissionSettings.value
-        val requests = try {
-            state.reviewEntries.map { row ->
+        val newRequests = mutableListOf<EntrySaveRequest>()
+        val mergeRequests = mutableListOf<EntryMergeRequest>()
+        var skippedCount = 0
+
+        try {
+            state.reviewEntries.forEach { row ->
+                if (row.isSkippedAction) {
+                    skippedCount++
+                    return@forEach
+                }
+                if (row.unresolvedUnsureMatch) {
+                    throw IllegalStateException("Resolve all Check rows before saving")
+                }
                 val doctorId = when (val dm = row.doctorMatch) {
                     is DoctorMatchResult.Matched -> dm.doctor.id
                     DoctorMatchResult.Self -> null
                     is DoctorMatchResult.ChooseDoctor,
                     is DoctorMatchResult.NotMatched -> throw IllegalStateException("Resolve all doctors first")
                 }
-                val testDrafts = row.tests.map { line ->
+                val effectiveLines = row.linesEffectiveForSave
+                if (effectiveLines.isEmpty()) {
+                    throw IllegalStateException("Add or resolve tests first")
+                }
+                val testDrafts = effectiveLines.map { line ->
                     val matched = line.matchedTest ?: throw IllegalStateException("Resolve all tests first")
                     if (doctorId != null && line.hasInvalidCommission) {
                         throw IllegalStateException("Fix invalid commission on ${matched.name}")
@@ -2549,46 +2670,79 @@ class LabViewModel(
                         manualCommissionValue = effectiveValue
                     )
                 }
-                EntrySaveRequest(
-                    existingEntryId = null,
-                    entryDate = state.entryDate,
-                    patientName = row.patientName.trim(),
-                    patientAge = RegisterMerger.parseAgeInt(row.age),
-                    patientGender = row.gender ?: Gender.OTHER,
-                    patientMobile = row.patientMobile.trim(),
-                    doctorId = doctorId,
-                    tests = testDrafts,
-                    discountPaise = 0L,
-                    manualOverrideType = CommissionRateType.NONE,
-                    manualOverrideValue = 0L,
-                    notes = "",
-                    payCommissionNow = state.payCommissionNow,
-                    autoPayMethod = commSettingsSnapshot.autoPayMethod
-                )
+
+                if (row.isMergeAction) {
+                    val target = row.existingMatch.selectedCandidate
+                        ?: throw IllegalStateException("Select an existing entry to merge into")
+                    if (target.isMonthLocked) {
+                        throw IllegalStateException("Month locked, save as new or skip")
+                    }
+                    mergeRequests.add(
+                        EntryMergeRequest(
+                            targetEntryId = target.entryId,
+                            addedTests = testDrafts,
+                            incomingGender = row.gender,
+                            incomingMobile = row.patientMobile,
+                            payCommissionNow = state.payCommissionNow,
+                            autoPayMethod = commSettingsSnapshot.autoPayMethod
+                        )
+                    )
+                } else {
+                    newRequests.add(
+                        EntrySaveRequest(
+                            existingEntryId = null,
+                            entryDate = state.entryDate,
+                            patientName = row.patientName.trim(),
+                            patientAge = RegisterMerger.parseAgeInt(row.age),
+                            patientGender = row.gender ?: Gender.OTHER,
+                            patientMobile = row.patientMobile.trim(),
+                            doctorId = doctorId,
+                            tests = testDrafts,
+                            discountPaise = 0L,
+                            manualOverrideType = CommissionRateType.NONE,
+                            manualOverrideValue = 0L,
+                            notes = "",
+                            payCommissionNow = state.payCommissionNow,
+                            autoPayMethod = commSettingsSnapshot.autoPayMethod
+                        )
+                    )
+                }
             }
         } catch (e: Exception) {
             _scanState.update { it.copy(saveError = e.message ?: "Resolve issues before saving") }
             return
         }
 
+        if (newRequests.isEmpty() && mergeRequests.isEmpty()) return
+
         viewModelScope.launch {
             _scanState.update { it.copy(isSaving = true, saveError = null) }
             try {
-                val results = repository.savePatientEntriesAtomic(requests)
+                val batchResult = repository.saveAndMergeScannedEntriesAtomic(
+                    ScanBatchSaveRequest(
+                        newEntries = newRequests,
+                        mergeEntries = mergeRequests
+                    )
+                )
                 state.allPages.forEach { deleteTempScanUriIfOwned(it.uriString) }
                 settingsStore.clearScanDraft()
+                val summary = ScanSaveSummary(
+                    newCount = batchResult.newCount,
+                    mergedCount = batchResult.mergedCount,
+                    skippedCount = skippedCount
+                )
                 _scanState.update {
                     ScanRegisterUiState(
                         entryDate = it.entryDate,
                         isDateValid = it.isDateValid,
                         isOfflineMode = it.isOfflineMode,
-                        savedCount = results.size,
+                        savedSummary = summary,
                         payCommissionNow = commSettingsSnapshot.autoPayOnEntrySave,
                         savedDraftRowCount = 0
                     )
                 }
                 persistScanUrisToSavedState()
-                emitMessage("${results.size} entries saved")
+                emitMessage("${summary.newCount} new, ${summary.mergedCount} merged, ${summary.skippedCount} skipped")
             } catch (e: MonthLockedException) {
                 _scanState.update {
                     it.copy(
@@ -2608,7 +2762,7 @@ class LabViewModel(
     }
 
     fun dismissScanSavedDialog() {
-        _scanState.update { it.copy(savedCount = null) }
+        _scanState.update { it.copy(savedSummary = null) }
     }
 
     fun clearScanSession() {
