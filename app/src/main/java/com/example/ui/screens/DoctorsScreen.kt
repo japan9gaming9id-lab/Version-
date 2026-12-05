@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -23,6 +24,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.FactCheck
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.outlined.DownloadForOffline
@@ -37,6 +39,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -45,16 +48,21 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -68,7 +76,9 @@ import com.example.data.model.CommissionRateType
 import com.example.data.model.PaymentSource
 import com.example.domain.DateUtils
 import com.example.domain.DoctorCommissionCalculator
+import com.example.domain.DoctorPatientLedgerResult
 import com.example.domain.MoneyUtils
+import com.example.domain.PatientLedgerPlanner
 import com.example.ui.LabViewModel
 import com.example.ui.components.CommissionUnitToggle
 import com.example.ui.components.DateInputField
@@ -79,6 +89,8 @@ import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.MedicoAmberTertiary
 import com.example.ui.theme.MedicoEmerald
 import com.example.ui.theme.str
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.LocalDate
 
@@ -329,7 +341,7 @@ fun DoctorsScreen(
                                 }
                                 Column(horizontalAlignment = Alignment.End) {
                                     Text(
-                                        text = MoneyUtils.formatPaise(bal.pendingPaise),
+                                        text = MoneyUtils.formatBalanceCell(bal.pendingPaise, compact = true),
                                         style = MaterialTheme.typography.titleSmall,
                                         fontFamily = JetBrainsMono,
                                         fontWeight = FontWeight.Bold,
@@ -392,6 +404,8 @@ fun DoctorsScreen(
 fun DoctorDetailScreen(
     doctorId: String,
     viewModel: LabViewModel,
+    initialTab: Int = 0,
+    onOpenCheckLedger: (String) -> Unit = {},
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -401,8 +415,10 @@ fun DoctorDetailScreen(
     val payments by viewModel.payments.collectAsStateWithLifecycle()
     val rates by viewModel.doctorTestRates.collectAsStateWithLifecycle()
     val tests by viewModel.tests.collectAsStateWithLifecycle()
+    val lockedMonths by viewModel.lockedMonths.collectAsStateWithLifecycle()
     val isGeneratingPdf by viewModel.isGeneratingPdf.collectAsStateWithLifecycle()
 
+    var selectedTab by remember(doctorId, initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
     val today = remember { LocalDate.now() }
     var filterFromDate by remember { mutableStateOf(today.withDayOfMonth(1).toString()) }
     var filterToDate by remember { mutableStateOf(today.toString()) }
@@ -415,16 +431,52 @@ fun DoctorDetailScreen(
         else allDoctorEntries.filter { it.entry.entryDate in filterFromDate..filterToDate }
     }
     val doctorPayments = remember(payments, doctorId) { payments.filter { it.doctorId == doctorId } }
-    var paymentSourceFilter by remember { mutableStateOf<PaymentSource?>(null) }
-    val filteredDoctorPayments = remember(doctorPayments, paymentSourceFilter) {
-        when (paymentSourceFilter) {
-            null -> doctorPayments
-            PaymentSource.MANUAL -> doctorPayments.filter { it.source == PaymentSource.MANUAL }
-            PaymentSource.AUTO -> doctorPayments.filter { it.source == PaymentSource.AUTO }
+    val entriesById = remember(allDoctorEntries) { allDoctorEntries.associateBy { it.entry.id } }
+    val reversedPaymentIds = remember(doctorPayments) { doctorPayments.mapNotNullTo(HashSet()) { it.reversedPaymentId } }
+    val netByMissingEntryId = remember(doctorPayments, entriesById) {
+        PatientLedgerPlanner.computeNetByMissingEntryId(doctorPayments, entriesById.keys)
+    }
+    val lockedMonthSet = remember(lockedMonths) { lockedMonths.mapTo(HashSet()) { it.monthKey } }
+
+    // 0 = All, 1 = Manual, 2 = Auto, 3 = Reversal
+    var paymentFilterIdx by remember { mutableIntStateOf(0) }
+    val filteredDoctorPayments = remember(doctorPayments, paymentFilterIdx) {
+        when (paymentFilterIdx) {
+            1 -> doctorPayments.filter { it.source == PaymentSource.MANUAL }
+            2 -> doctorPayments.filter { it.source == PaymentSource.AUTO }
+            3 -> doctorPayments.filter { it.isReversal }
+            else -> doctorPayments
         }
     }
     val doctorRates = remember(rates, doctorId) { rates.filter { it.doctorId == doctorId } }
     val testById = remember(tests) { tests.associateBy { it.id } }
+
+    val patientLedgerState by produceState<DoctorPatientLedgerResult?>(
+        initialValue = null,
+        summary,
+        allDoctorEntries,
+        doctorPayments,
+        showAllDates,
+        filterFromDate,
+        filterToDate,
+        lockedMonthSet
+    ) {
+        val doc = summary?.doctor
+        if (doc == null) {
+            value = null
+        } else {
+            value = withContext(Dispatchers.Default) {
+                PatientLedgerPlanner.buildDoctorLedger(
+                    doctor = doc,
+                    allEntries = allDoctorEntries,
+                    allPayments = doctorPayments,
+                    fromDate = if (showAllDates) null else filterFromDate,
+                    toDate = if (showAllDates) null else filterToDate,
+                    lockedMonthKeys = lockedMonthSet
+                )
+            }
+        }
+    }
 
     var showEditDialog by remember { mutableStateOf(false) }
     var showPdfPeriodDialog by remember { mutableStateOf(false) }
@@ -470,7 +522,7 @@ fun DoctorDetailScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            item {
+            item(key = "doctor_header_card") {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surface,
@@ -505,7 +557,12 @@ fun DoctorDetailScreen(
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             StatPill(str(R.string.total_commission), MoneyUtils.formatPaise(summary.totalCommissionPaise), Modifier.weight(1f))
                             StatPill(str(R.string.net_paid), MoneyUtils.formatPaise(summary.netPaidPaise), Modifier.weight(1f))
-                            StatPill(str(R.string.pending_label), MoneyUtils.formatPaise(summary.pendingPaise), Modifier.weight(1f))
+                            StatPill(
+                                label = if (summary.pendingPaise < 0L) str(R.string.overpaid_advance_label) else str(R.string.pending_label),
+                                value = MoneyUtils.formatBalanceCell(summary.pendingPaise, compact = false),
+                                modifier = Modifier.weight(1f),
+                                valueColor = if (summary.pendingPaise > 0L) MedicoAmberTertiary else MedicoEmerald
+                            )
                         }
 
                         val defaultCommLabel = when (doc.defaultCommissionType) {
@@ -519,138 +576,582 @@ fun DoctorDetailScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
-                        Button(
-                            onClick = { showPdfPeriodDialog = true },
-                            enabled = !isGeneratingPdf,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("doctor_pdf_statement_btn")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (isGeneratingPdf) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.onPrimary
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Generating PDF…")
-                            } else {
-                                Icon(Icons.Outlined.PictureAsPdf, contentDescription = str(R.string.generate_statement_pdf))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(str(R.string.generate_statement_pdf))
+                            Button(
+                                onClick = { showPdfPeriodDialog = true },
+                                enabled = !isGeneratingPdf,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("doctor_pdf_statement_btn")
+                            ) {
+                                if (isGeneratingPdf) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("PDF…", maxLines = 1)
+                                } else {
+                                    Icon(Icons.Outlined.PictureAsPdf, contentDescription = str(R.string.generate_statement_pdf), modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(str(R.string.generate_statement_pdf), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { onOpenCheckLedger(doc.id) },
+                                modifier = Modifier
+                                    .weight(0.8f)
+                                    .testTag("doctor_detail_check_ledger_btn")
+                            ) {
+                                Icon(Icons.AutoMirrored.Outlined.FactCheck, contentDescription = str(R.string.check_ledger_title), modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(str(R.string.check_ledger_title), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
                 }
             }
 
-            // Special Rates
-            item {
-                Text(str(R.string.special_rates), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            }
-            if (doctorRates.isEmpty()) {
-                item {
-                    Text(
-                        text = "No test-specific overrides (using Doctor Default / Test Level).",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+            // Tab Switcher: Overview / Patient-wise ledger
+            item(key = "doctor_detail_tabs") {
+                TabRow(selectedTabIndex = selectedTab) {
+                    Tab(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        text = { Text(str(R.string.overview_tab), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.testTag("doctor_tab_overview")
                     )
-                }
-            } else {
-                items(doctorRates, key = { it.id }) { rate ->
-                    val tName = testById[rate.testId]?.name ?: "Unknown Test"
-                    val valTxt = if (rate.commissionType == CommissionRateType.PERCENT) {
-                        MoneyUtils.bpsToPercentString(rate.commissionValue)
-                    } else {
-                        MoneyUtils.formatPaise(rate.commissionValue)
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(tName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                            Text(valTxt, fontFamily = JetBrainsMono, fontWeight = FontWeight.Bold)
-                        }
-                    }
+                    Tab(
+                        selected = selectedTab == 1,
+                        onClick = { selectedTab = 1 },
+                        text = { Text(str(R.string.patient_wise_ledger_tab), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.testTag("doctor_tab_patient_ledger")
+                    )
                 }
             }
 
-            // Recent Payments for Doctor
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "${str(R.string.payments_title)} (${filteredDoctorPayments.size})",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = paymentSourceFilter == null,
-                            onClick = { paymentSourceFilter = null },
-                            label = { Text(str(R.string.payment_source_all)) }
-                        )
-                        FilterChip(
-                            selected = paymentSourceFilter == PaymentSource.MANUAL,
-                            onClick = { paymentSourceFilter = PaymentSource.MANUAL },
-                            label = { Text(str(R.string.payment_source_manual)) }
-                        )
-                        FilterChip(
-                            selected = paymentSourceFilter == PaymentSource.AUTO,
-                            onClick = { paymentSourceFilter = PaymentSource.AUTO },
-                            label = { Text(str(R.string.payment_source_auto)) }
-                        )
+            if (selectedTab == 1) {
+                // Date range selector for Patient-wise ledger
+                item(key = "ledger_date_filter") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = showAllDates,
+                                onClick = { showAllDates = true },
+                                label = { Text("All Time") },
+                                modifier = Modifier.testTag("ledger_range_all")
+                            )
+                            FilterChip(
+                                selected = !showAllDates && filterFromDate == today.withDayOfMonth(1).toString() && filterToDate == today.toString(),
+                                onClick = {
+                                    filterFromDate = today.withDayOfMonth(1).toString()
+                                    filterToDate = today.toString()
+                                    showAllDates = false
+                                },
+                                label = { Text("This Month") },
+                                modifier = Modifier.testTag("ledger_range_month")
+                            )
+                            FilterChip(
+                                selected = !showAllDates && !(filterFromDate == today.withDayOfMonth(1).toString() && filterToDate == today.toString()),
+                                onClick = { showAllDates = false },
+                                label = { Text("Custom Range") },
+                                modifier = Modifier.testTag("ledger_range_custom")
+                            )
+                        }
+                        if (!showAllDates) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                DateInputField(
+                                    label = "From",
+                                    dateIso = filterFromDate,
+                                    onDateSelected = { filterFromDate = it },
+                                    allowFutureDates = true,
+                                    modifier = Modifier.weight(1f),
+                                    testTagPrefix = "ledger_from_date"
+                                )
+                                DateInputField(
+                                    label = "To",
+                                    dateIso = filterToDate,
+                                    onDateSelected = { filterToDate = it },
+                                    allowFutureDates = true,
+                                    modifier = Modifier.weight(1f),
+                                    testTagPrefix = "ledger_to_date"
+                                )
+                            }
+                        }
                     }
                 }
-            }
-            if (filteredDoctorPayments.isEmpty()) {
-                item {
-                    Text(str(R.string.no_payments_yet), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            } else {
-                items(filteredDoctorPayments, key = { it.id }) { pay ->
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 1.dp,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+
+                val ledger = patientLedgerState
+                if (ledger == null) {
+                    item(key = "ledger_loading") {
+                        LoadingStateBox()
+                    }
+                } else {
+                    // Opening Balance Line
+                    item(key = "ledger_opening_balance") {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = str(R.string.opening_balance_line),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = MoneyUtils.formatPaise(ledger.openingBalancePaise),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontFamily = JetBrainsMono,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+
+                    // Entry Rows: Serial, Date, Patient, Commission, Paid (AUTO), Balance
+                    item(key = "ledger_entries_header") {
+                        val mismatchCount = ledger.rows.count { it.isMismatch }
                         Row(
-                            modifier = Modifier.padding(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            Text(
+                                text = "Entries (${ledger.rows.size})",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (mismatchCount > 0) {
+                                Text(
+                                    text = "$mismatchCount mismatch",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.error,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+
+                    if (ledger.rows.isEmpty()) {
+                        item(key = "ledger_entries_empty") {
+                            EmptyStateCard(
+                                icon = Icons.Outlined.People,
+                                title = str(R.string.no_entries_found)
+                            )
+                        }
+                    } else {
+                        items(ledger.rows, key = { "ledger_${it.entryId}" }) { row ->
+                            val rowBg = if (row.isMismatch) {
+                                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
+                            } else {
+                                MaterialTheme.colorScheme.surface
+                            }
+                            val rowBorder = if (row.isMismatch) {
+                                BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f))
+                            } else {
+                                null
+                            }
+                            val balanceText = when {
+                                row.balancePaise > 0L -> "Pending ${MoneyUtils.formatPaise(row.balancePaise)}"
+                                row.balancePaise < 0L -> "Overpaid ${MoneyUtils.formatPaise(-row.balancePaise)}"
+                                else -> MoneyUtils.formatPaise(0L)
+                            }
+                            val balanceColor = when {
+                                row.balancePaise > 0L -> MaterialTheme.colorScheme.error
+                                row.balancePaise < 0L -> MedicoEmerald
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = rowBg,
+                                border = rowBorder,
+                                tonalElevation = if (row.isMismatch) 0.dp else 1.dp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("ledger_row_${row.entryId}")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Text("${pay.paymentDate} • ${pay.method.name}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                                    if (pay.source == PaymentSource.AUTO) {
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = MaterialTheme.colorScheme.primaryContainer
-                                        ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "#${row.serialNo} • ${row.patientName}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.weight(1f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = row.entryDate,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontFamily = JetBrainsMono,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Text(
+                                        text = row.testsSummary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column {
+                                            Text("Commission", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             Text(
-                                                text = str(R.string.badge_auto),
-                                                style = MaterialTheme.typography.labelSmall,
+                                                MoneyUtils.formatPaise(row.commissionPaise),
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontFamily = JetBrainsMono,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Text("Paid (AUTO)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text(
+                                                MoneyUtils.formatPaise(row.paidAutoPaise),
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontFamily = JetBrainsMono,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MedicoEmerald
+                                            )
+                                        }
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            Text("Balance", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text(
+                                                text = balanceText,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontFamily = JetBrainsMono,
                                                 fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                color = balanceColor
                                             )
                                         }
                                     }
-                                    if (pay.isReversal) {
+                                }
+                            }
+                        }
+                    }
+
+                    // Separate Line: General Payments (manual, not linked to an entry)
+                    item(key = "ledger_general_manual") {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            tonalElevation = 1.dp,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "${str(R.string.general_manual_payments_title)} (${ledger.generalManualPayments.size})",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = MoneyUtils.formatPaise(ledger.generalManualPaidPaise),
+                                        fontFamily = JetBrainsMono,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MedicoEmerald
+                                    )
+                                }
+                                if (ledger.generalManualPayments.isEmpty()) {
+                                    Text(
+                                        text = "None",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                } else {
+                                    ledger.generalManualPayments.forEach { p ->
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text("${p.paymentDate} • ${p.method.name}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                                                if (p.reference.isNotBlank() || p.notes.isNotBlank()) {
+                                                    Text(
+                                                        text = listOf(p.reference, p.notes).filter { it.isNotBlank() }.joinToString(" • "),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = MoneyUtils.formatPaise(p.amountPaise),
+                                                fontFamily = JetBrainsMono,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (p.isReversal) MaterialTheme.colorScheme.error else MedicoEmerald
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Separate Line: Payments for deleted entries
+                    item(key = "ledger_deleted_entry_payments") {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            tonalElevation = 1.dp,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "${str(R.string.deleted_entry_payments_title)} (${ledger.deletedEntryPayments.size})",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = MoneyUtils.formatPaise(ledger.deletedEntryPaidPaise),
+                                        fontFamily = JetBrainsMono,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (ledger.deletedEntryPaidPaise > 0L) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (ledger.deletedEntryPayments.isEmpty()) {
+                                    Text(
+                                        text = "None",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                } else {
+                                    ledger.deletedEntryPayments.forEach { p ->
+                                        val target = PatientLedgerPlanner.resolvePaymentTargetInfo(p, entriesById)
+                                        val isOrphan = PatientLedgerPlanner.isOrphanUnreversed(p, entriesById, reversedPaymentIds, netByMissingEntryId)
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(
+                                                    text = "${target.displayLabel} • ${p.paymentDate}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                                if (isOrphan) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        color = MaterialTheme.colorScheme.errorContainer
+                                                    ) {
+                                                        Text(
+                                                            text = str(R.string.entry_deleted_not_reversed),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                                            fontWeight = FontWeight.Bold,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Text(
+                                                text = MoneyUtils.formatPaise(p.amountPaise),
+                                                fontFamily = JetBrainsMono,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (p.isReversal) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Bottom Reconciliation Summary Card (matches Payments tab numbers)
+                    item(key = "ledger_reconciliation_summary") {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                            tonalElevation = 1.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("ledger_reconciliation_card")
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = str(R.string.reconciliation_summary_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                LedgerSumRow(str(R.string.opening_balance_line), MoneyUtils.formatPaise(ledger.openingBalancePaise))
+                                LedgerSumRow("+ All-time Commission", MoneyUtils.formatPaise(ledger.allTimeCommissionPaise))
+                                LedgerSumRow("- Net Paid (Entries ${MoneyUtils.formatPaise(ledger.allTimeEntryPaidPaise)} + General ${MoneyUtils.formatPaise(ledger.generalManualPaidPaise)} + Deleted ${MoneyUtils.formatPaise(ledger.deletedEntryPaidPaise)})", MoneyUtils.formatPaise(ledger.allTimeNetPaidPaise))
+                                HorizontalDivider()
+                                LedgerSumRow(
+                                    label = if (ledger.overallPendingPaise < 0L) "= ${str(R.string.overpaid_advance_label)}" else "= ${str(R.string.pending_label)}",
+                                    value = MoneyUtils.formatBalanceCell(ledger.overallPendingPaise, compact = false),
+                                    bold = true,
+                                    valueColor = if (ledger.overallPendingPaise > 0L) MedicoAmberTertiary else MedicoEmerald
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Overview Tab (Special Rates, Payments, Entry History)
+                item {
+                    Text(str(R.string.special_rates), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                }
+                if (doctorRates.isEmpty()) {
+                    item {
+                        Text(
+                            text = "No test-specific overrides (using Doctor Default / Test Level).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    items(doctorRates, key = { it.id }) { rate ->
+                        val tName = testById[rate.testId]?.name ?: "Unknown Test"
+                        val valTxt = if (rate.commissionType == CommissionRateType.PERCENT) {
+                            MoneyUtils.bpsToPercentString(rate.commissionValue)
+                        } else {
+                            MoneyUtils.formatPaise(rate.commissionValue)
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(tName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                Text(valTxt, fontFamily = JetBrainsMono, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
+                // Recent Payments for Doctor
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "${str(R.string.payments_title)} (${filteredDoctorPayments.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(
+                                0 to str(R.string.payment_source_all),
+                                1 to str(R.string.payment_source_manual),
+                                2 to str(R.string.payment_source_auto),
+                                3 to str(R.string.payment_source_reversal)
+                            ).forEach { (idx, label) ->
+                                FilterChip(
+                                    selected = paymentFilterIdx == idx,
+                                    onClick = { paymentFilterIdx = idx },
+                                    label = { Text(label) }
+                                )
+                            }
+                        }
+                    }
+                }
+                if (filteredDoctorPayments.isEmpty()) {
+                    item {
+                        Text(str(R.string.no_payments_yet), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else {
+                    items(filteredDoctorPayments, key = { it.id }) { pay ->
+                        val targetInfo = PatientLedgerPlanner.resolvePaymentTargetInfo(pay, entriesById)
+                        val isOrphan = PatientLedgerPlanner.isOrphanUnreversed(pay, entriesById, reversedPaymentIds, netByMissingEntryId)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            tonalElevation = 1.dp,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text("${pay.paymentDate} • ${pay.method.name}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = if (pay.source == PaymentSource.AUTO) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer
+                                        ) {
+                                            Text(
+                                                text = if (pay.source == PaymentSource.AUTO) str(R.string.badge_auto) else str(R.string.payment_source_manual).uppercase(),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (pay.source == PaymentSource.AUTO) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                        if (pay.isReversal) {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = MaterialTheme.colorScheme.errorContainer
+                                            ) {
+                                                Text(
+                                                    text = str(R.string.badge_reversal),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (!pay.entryId.isNullOrBlank()) {
+                                        Text(
+                                            text = targetInfo.displayLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (targetInfo.isEntryDeleted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    if (isOrphan) {
                                         Surface(
                                             shape = RoundedCornerShape(6.dp),
                                             color = MaterialTheme.colorScheme.errorContainer
                                         ) {
                                             Text(
-                                                text = str(R.string.badge_reversal),
+                                                text = str(R.string.entry_deleted_not_reversed),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontWeight = FontWeight.Bold,
                                                 color = MaterialTheme.colorScheme.onErrorContainer,
@@ -658,108 +1159,108 @@ fun DoctorDetailScreen(
                                             )
                                         }
                                     }
+                                    if (pay.reference.isNotBlank()) {
+                                        Text(pay.reference, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
                                 }
-                                if (pay.reference.isNotBlank()) {
-                                    Text(pay.reference, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                            Text(
-                                text = MoneyUtils.formatPaise(pay.amountPaise),
-                                fontFamily = JetBrainsMono,
-                                fontWeight = FontWeight.Bold,
-                                color = if (pay.isReversal) MaterialTheme.colorScheme.error else MedicoEmerald
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Doctor-Wise Entry History with Custom Date Range Filter
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Entry History (${doctorEntries.size})",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = showAllDates,
-                            onClick = { showAllDates = true },
-                            label = { Text("All Time") }
-                        )
-                        FilterChip(
-                            selected = !showAllDates && filterFromDate == today.withDayOfMonth(1).toString() && filterToDate == today.toString(),
-                            onClick = {
-                                filterFromDate = today.withDayOfMonth(1).toString()
-                                filterToDate = today.toString()
-                                showAllDates = false
-                            },
-                            label = { Text("This Month") }
-                        )
-                        FilterChip(
-                            selected = !showAllDates && !(filterFromDate == today.withDayOfMonth(1).toString() && filterToDate == today.toString()),
-                            onClick = { showAllDates = false },
-                            label = { Text("Custom Range") }
-                        )
-                    }
-                    if (!showAllDates) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            DateInputField(
-                                label = "From",
-                                dateIso = filterFromDate,
-                                onDateSelected = { filterFromDate = it },
-                                allowFutureDates = true,
-                                modifier = Modifier.weight(1f),
-                                testTagPrefix = "doctor_detail_from_date"
-                            )
-                            DateInputField(
-                                label = "To",
-                                dateIso = filterToDate,
-                                onDateSelected = { filterToDate = it },
-                                allowFutureDates = true,
-                                modifier = Modifier.weight(1f),
-                                testTagPrefix = "doctor_detail_to_date"
-                            )
-                        }
-                    }
-                }
-            }
-            if (doctorEntries.isEmpty()) {
-                item {
-                    EmptyStateCard(
-                        icon = Icons.Outlined.People,
-                        title = str(R.string.no_entries_found)
-                    )
-                }
-            } else {
-                items(doctorEntries, key = { it.entry.id }) { item ->
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 1.dp,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("#${item.entry.serialNo} • ${item.entry.patientName}", fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    "${item.entry.entryDate} • ${item.tests.joinToString(", ") { it.testNameSnapshot }}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text(MoneyUtils.formatPaise(item.entry.finalCollectedPaise), fontFamily = JetBrainsMono)
-                                Text(
-                                    "Comm ${MoneyUtils.formatPaise(item.entry.totalCommissionPaise)}",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = MoneyUtils.formatPaise(pay.amountPaise),
                                     fontFamily = JetBrainsMono,
-                                    color = MaterialTheme.colorScheme.primary
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (pay.isReversal) MaterialTheme.colorScheme.error else MedicoEmerald
                                 )
+                            }
+                        }
+                    }
+                }
+
+                // Doctor-Wise Entry History with Custom Date Range Filter
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Entry History (${doctorEntries.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = showAllDates,
+                                onClick = { showAllDates = true },
+                                label = { Text("All Time") }
+                            )
+                            FilterChip(
+                                selected = !showAllDates && filterFromDate == today.withDayOfMonth(1).toString() && filterToDate == today.toString(),
+                                onClick = {
+                                    filterFromDate = today.withDayOfMonth(1).toString()
+                                    filterToDate = today.toString()
+                                    showAllDates = false
+                                },
+                                label = { Text("This Month") }
+                            )
+                            FilterChip(
+                                selected = !showAllDates && !(filterFromDate == today.withDayOfMonth(1).toString() && filterToDate == today.toString()),
+                                onClick = { showAllDates = false },
+                                label = { Text("Custom Range") }
+                            )
+                        }
+                        if (!showAllDates) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                DateInputField(
+                                    label = "From",
+                                    dateIso = filterFromDate,
+                                    onDateSelected = { filterFromDate = it },
+                                    allowFutureDates = true,
+                                    modifier = Modifier.weight(1f),
+                                    testTagPrefix = "doctor_detail_from_date"
+                                )
+                                DateInputField(
+                                    label = "To",
+                                    dateIso = filterToDate,
+                                    onDateSelected = { filterToDate = it },
+                                    allowFutureDates = true,
+                                    modifier = Modifier.weight(1f),
+                                    testTagPrefix = "doctor_detail_to_date"
+                                )
+                            }
+                        }
+                    }
+                }
+                if (doctorEntries.isEmpty()) {
+                    item {
+                        EmptyStateCard(
+                            icon = Icons.Outlined.People,
+                            title = str(R.string.no_entries_found)
+                        )
+                    }
+                } else {
+                    items(doctorEntries, key = { it.entry.id }) { item ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            tonalElevation = 1.dp,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("#${item.entry.serialNo} • ${item.entry.patientName}", fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        "${item.entry.entryDate} • ${item.tests.joinToString(", ") { it.testNameSnapshot }}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(MoneyUtils.formatPaise(item.entry.finalCollectedPaise), fontFamily = JetBrainsMono)
+                                    Text(
+                                        "Comm ${MoneyUtils.formatPaise(item.entry.totalCommissionPaise)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMono,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
                             }
                         }
                     }
@@ -834,16 +1335,58 @@ fun DoctorDetailScreen(
 }
 
 @Composable
-private fun StatPill(label: String, value: String, modifier: Modifier = Modifier) {
+private fun StatPill(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    valueColor: Color = Color.Unspecified
+) {
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(10.dp),
         color = MaterialTheme.colorScheme.surfaceVariant
     ) {
         Column(modifier = Modifier.padding(10.dp)) {
-            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-            Text(value, style = MaterialTheme.typography.labelLarge, fontFamily = JetBrainsMono, fontWeight = FontWeight.Bold, maxLines = 1)
+            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                text = value,
+                style = MaterialTheme.typography.labelLarge,
+                fontFamily = JetBrainsMono,
+                fontWeight = FontWeight.Bold,
+                color = valueColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
+    }
+}
+
+@Composable
+private fun LedgerSumRow(
+    label: String,
+    value: String,
+    bold: Boolean = false,
+    valueColor: Color = Color.Unspecified
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = if (bold) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodySmall,
+            fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = value,
+            style = if (bold) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodySmall,
+            fontFamily = JetBrainsMono,
+            fontWeight = FontWeight.Bold,
+            color = valueColor
+        )
     }
 }
 

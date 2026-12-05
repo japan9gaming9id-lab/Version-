@@ -76,6 +76,7 @@ fun DashboardScreen(
     onOpenScanRegister: () -> Unit = {},
     onOpenBackup: () -> Unit,
     onOpenDoctorDetail: (String) -> Unit,
+    onOpenDoctorLedger: (String) -> Unit = onOpenDoctorDetail,
     onOpenEntries: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -342,7 +343,7 @@ fun DashboardScreen(
         }
 
         // Empty State Onboarding Tip if no entries yet
-        if (state.recentEntries.isEmpty() && state.pendingDoctors.isEmpty()) {
+        if (state.recentEntries.isEmpty() && state.pendingDoctors.isEmpty() && state.overpaidDoctors.isEmpty()) {
             item {
                 EmptyStateCard(
                     icon = Icons.Outlined.MedicalServices,
@@ -407,7 +408,7 @@ fun DashboardScreen(
                     tonalElevation = 1.dp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onOpenDoctorDetail(docBal.doctor.id) }
+                        .clickable { onOpenDoctorLedger(docBal.doctor.id) }
                 ) {
                     Row(
                         modifier = Modifier.padding(14.dp),
@@ -454,6 +455,75 @@ fun DashboardScreen(
                             Icon(
                                 imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
                                 contentDescription = "Open doctor detail",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Overpaid Doctors (Advance)
+        if (state.overpaidDoctors.isNotEmpty()) {
+            item {
+                SectionTitleRow(title = str(R.string.overpaid_doctors_title))
+            }
+            items(state.overpaidDoctors, key = { "overpaid_${it.doctor.id}" }) { docBal ->
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 1.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenDoctorLedger(docBal.doctor.id) }
+                        .testTag("dashboard_overpaid_${docBal.doctor.id}")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(MedicoEmerald.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.AccountBalanceWallet,
+                                contentDescription = docBal.doctor.name,
+                                tint = MedicoEmerald
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = docBal.doctor.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${docBal.entryCount} entries • ${docBal.doctor.clinic.ifBlank { "Independent" }}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = MoneyUtils.formatBalanceCell(docBal.pendingPaise, compact = true),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontFamily = JetBrainsMono,
+                                fontWeight = FontWeight.Bold,
+                                color = MedicoEmerald
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                contentDescription = "Open patient-wise ledger",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(18.dp)
                             )

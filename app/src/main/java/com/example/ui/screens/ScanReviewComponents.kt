@@ -1207,7 +1207,7 @@ fun ScanPatientReviewCard(
                                 modifier = Modifier.testTag("scan_match_badge_${entry.id}")
                             ) {
                                 Text(
-                                    text = str(R.string.scan_badge_add_to_serial_fmt, selectedCandidate.serialNo),
+                                    text = str(R.string.scan_badge_will_merge_serial_fmt, selectedCandidate.serialNo),
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = MedicoEmerald,
@@ -1314,11 +1314,11 @@ fun ScanPatientReviewCard(
             }
 
             // Existing Entry Match Card + Target Chips + Merge/Save as new/Skip actions + Preview
-            if (entry.existingMatch.isMatched && selectedCandidate != null) {
+            if (entry.existingMatch.isMatched) {
                 val cardBg = when {
-                    selectedCandidate.isMonthLocked -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
+                    selectedCandidate?.isMonthLocked == true -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
                     classification == ExistingMatchClassification.MERGE_CANDIDATE -> MedicoEmerald.copy(alpha = 0.10f)
-                    classification == ExistingMatchClassification.UNSURE -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
+                    classification == ExistingMatchClassification.UNSURE || selectedCandidate == null -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
                     else -> MedicoAmberTertiary.copy(alpha = 0.12f)
                 }
                 Surface(
@@ -1346,7 +1346,7 @@ fun ScanPatientReviewCard(
                                 entry.existingMatch.candidates.forEach { cand ->
                                     val testsText = cand.existingTestNames.joinToString(", ").ifBlank { "-" }
                                     FilterChip(
-                                        selected = cand.entryId == selectedCandidate.entryId,
+                                        selected = cand.entryId == selectedCandidate?.entryId,
                                         onClick = { onSelectTargetEntry(cand.entryId) },
                                         label = {
                                             Text(
@@ -1361,37 +1361,61 @@ fun ScanPatientReviewCard(
                             }
                         }
 
-                        val existingTestsDesc = selectedCandidate.existingTestNames.joinToString(", ").ifBlank { "-" }
-                        Text(
-                            text = str(
-                                R.string.scan_existing_card_fmt,
-                                selectedCandidate.serialNo,
-                                existingTestsDesc,
-                                MoneyUtils.formatPaise(selectedCandidate.existingTotalPaise),
-                                MoneyUtils.formatPaise(selectedCandidate.existingCommissionPaise)
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-
-                        if (!selectedCandidate.unsureReason.isNullOrBlank()) {
+                        if (selectedCandidate == null) {
                             Text(
-                                text = "${selectedCandidate.unsureReason} — ${str(R.string.scan_unsure_resolve_hint)}",
+                                text = str(R.string.scan_pick_target_hint),
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.error
                             )
-                        }
-
-                        if (selectedCandidate.isMonthLocked) {
+                        } else {
+                            val existingTestsDesc = selectedCandidate.existingTestNames.joinToString(", ").ifBlank { "-" }
                             Text(
-                                text = str(R.string.scan_month_locked_merge_msg),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.testTag("scan_locked_merge_msg_${entry.id}")
+                                text = str(
+                                    R.string.scan_existing_card_fmt,
+                                    selectedCandidate.serialNo,
+                                    existingTestsDesc,
+                                    MoneyUtils.formatPaise(selectedCandidate.existingTotalPaise),
+                                    MoneyUtils.formatPaise(selectedCandidate.existingCommissionPaise)
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
+
+                            if (!selectedCandidate.unsureReason.isNullOrBlank()) {
+                                Text(
+                                    text = "${selectedCandidate.unsureReason} — ${str(R.string.scan_unsure_resolve_hint)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+
+                            if (selectedCandidate.isMonthLocked) {
+                                Text(
+                                    text = str(R.string.scan_month_locked_merge_msg),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.testTag("scan_locked_merge_msg_${entry.id}")
+                                )
+                            }
+
+                            if (selectedCandidate.duplicateLineIds.isNotEmpty() && entry.isMergeAction) {
+                                val repeatedNames = entry.tests
+                                    .filter { it.lineId in selectedCandidate.duplicateLineIds }
+                                    .joinToString(", ") { it.matchedTest?.name ?: it.rawTestName }
+                                if (repeatedNames.isNotBlank()) {
+                                    Text(
+                                        text = str(R.string.scan_will_skip_repeated_fmt, repeatedNames),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MedicoAmberTertiary,
+                                        modifier = Modifier.testTag("scan_will_skip_repeated_${entry.id}")
+                                    )
+                                }
+                            }
                         }
 
                         FlowRow(
@@ -1399,23 +1423,14 @@ fun ScanPatientReviewCard(
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             FilterChip(
-                                selected = entry.mergeAction == ScanMergeAction.MERGE,
-                                enabled = !selectedCandidate.isMonthLocked,
+                                selected = entry.isMergeAction,
+                                enabled = selectedCandidate != null &&
+                                    !selectedCandidate.isMonthLocked &&
+                                    selectedCandidate.newLineIds.isNotEmpty(),
                                 onClick = { onSelectMergeAction(ScanMergeAction.MERGE) },
                                 label = { Text(str(R.string.scan_action_merge_existing)) },
                                 modifier = Modifier.testTag("scan_action_merge_${entry.id}")
                             )
-                            if (classification == ExistingMatchClassification.TRUE_DUPLICATE &&
-                                selectedCandidate.newLineIds.isNotEmpty()
-                            ) {
-                                FilterChip(
-                                    selected = entry.mergeAction == ScanMergeAction.MERGE_NEW_ONLY,
-                                    enabled = !selectedCandidate.isMonthLocked,
-                                    onClick = { onSelectMergeAction(ScanMergeAction.MERGE_NEW_ONLY) },
-                                    label = { Text(str(R.string.scan_action_merge_new_only)) },
-                                    modifier = Modifier.testTag("scan_action_merge_new_${entry.id}")
-                                )
-                            }
                             FilterChip(
                                 selected = entry.mergeAction == ScanMergeAction.SAVE_AS_NEW,
                                 onClick = { onSelectMergeAction(ScanMergeAction.SAVE_AS_NEW) },
@@ -1430,7 +1445,7 @@ fun ScanPatientReviewCard(
                             )
                         }
 
-                        if (afterMergePreview != null && !selectedCandidate.isMonthLocked) {
+                        if (afterMergePreview != null && selectedCandidate != null && !selectedCandidate.isMonthLocked) {
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
                                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f),

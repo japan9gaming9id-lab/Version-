@@ -32,9 +32,11 @@ import com.example.data.local.entity.TestCatalogEntity
 import com.example.data.model.CommissionRateType
 import com.example.data.model.Gender
 import com.example.data.model.PaymentMethod
+import com.example.data.model.PaymentSource
 import com.example.data.repository.DoctorBalanceSummary
 import com.example.data.repository.DoctorDebugSnapshot
 import com.example.data.repository.DuplicateCleanupResult
+import com.example.data.repository.DuplicateEntryMergeResult
 import com.example.data.repository.DuplicateScanPreview
 import com.example.data.repository.EntryMergeRequest
 import com.example.data.repository.EntryMergeResult
@@ -43,17 +45,26 @@ import com.example.data.repository.EntrySaveResult
 import com.example.data.repository.EntryTestDraft
 import com.example.data.repository.MonthLockedException
 import com.example.data.repository.OverpaymentException
+import com.example.data.repository.PatientEntrySaveOutcome
 import com.example.data.repository.ScanBatchSaveRequest
+import com.example.domain.AccountSummaryData
 import com.example.domain.AllDoctorsCommissionReport
 import com.example.domain.CommissionEngine
 import com.example.domain.DateUtils
+import com.example.domain.DoctorCommissionCalculator
 import com.example.domain.DoctorCommissionReport
 import com.example.domain.DoctorMatchResult
+import com.example.domain.DuplicateEntryPlanner
+import com.example.domain.DuplicateEntryScanResult
 import com.example.domain.ExistingEntryMatcher
 import com.example.domain.ExistingMatchClassification
+import com.example.domain.LedgerFixRequest
+import com.example.domain.LedgerFixResult
+import com.example.domain.LedgerHealthReport
 import com.example.domain.MatchedTestLine
 import com.example.domain.MergedPatientEntry
 import com.example.domain.MoneyUtils
+import com.example.domain.PatientLedgerPlanner
 import com.example.domain.RegisterMatcher
 import com.example.domain.RegisterMerger
 import com.example.domain.RegisterPageType
@@ -91,7 +102,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -139,6 +152,7 @@ data class DashboardState(
     val monthlyCommission6M: List<MonthCommissionPoint> = emptyList(),
     val top5Doctors: List<DoctorBarPoint> = emptyList(),
     val pendingDoctors: List<DoctorBalanceSummary> = emptyList(),
+    val overpaidDoctors: List<DoctorBalanceSummary> = emptyList(),
     val recentEntries: List<PatientEntryWithDetails> = emptyList(),
     val doctorNamesById: Map<String, String> = emptyMap()
 )
@@ -196,6 +210,21 @@ class LabViewModel(
 
     private val _isCleaningDuplicates = MutableStateFlow(false)
     val isCleaningDuplicates: StateFlow<Boolean> = _isCleaningDuplicates.asStateFlow()
+
+    private val _duplicateEntriesScan = MutableStateFlow<DuplicateEntryScanResult?>(null)
+    val duplicateEntriesScan: StateFlow<DuplicateEntryScanResult?> = _duplicateEntriesScan.asStateFlow()
+
+    private val _isMergingDuplicateEntries = MutableStateFlow(false)
+    val isMergingDuplicateEntries: StateFlow<Boolean> = _isMergingDuplicateEntries.asStateFlow()
+
+    private val _ledgerHealthReport = MutableStateFlow<LedgerHealthReport?>(null)
+    val ledgerHealthReport: StateFlow<LedgerHealthReport?> = _ledgerHealthReport.asStateFlow()
+
+    private val _isScanningLedger = MutableStateFlow(false)
+    val isScanningLedger: StateFlow<Boolean> = _isScanningLedger.asStateFlow()
+
+    private val _isFixingLedger = MutableStateFlow(false)
+    val isFixingLedger: StateFlow<Boolean> = _isFixingLedger.asStateFlow()
 
     private val _scanState = MutableStateFlow(ScanRegisterUiState())
     val scanState: StateFlow<ScanRegisterUiState> = _scanState.asStateFlow()
@@ -322,6 +351,7 @@ class LabViewModel(
             monthlyCommission6M = series6M,
             top5Doctors = top5,
             pendingDoctors = balances.filter { it.pendingPaise > 0L }.sortedByDescending { it.pendingPaise },
+            overpaidDoctors = balances.filter { it.pendingPaise < 0L }.sortedBy { it.pendingPaise },
             recentEntries = allEntries.take(8),
             doctorNamesById = balances.associate { it.doctor.id to it.doctor.name }
         )
@@ -354,16 +384,21 @@ class LabViewModel(
             }
         }
         viewModelScope.launch {
-            combine(entries, lockedMonths) { savedList, lockedList ->
-                savedList to lockedList.map { it.monthKey }.toSet()
-            }.collect { (savedList, lockedKeys) ->
+            combine(
+                entries,
+                lockedMonths,
+                preferences.map { it.autoMergeSamePatient }.distinctUntilChanged()
+            ) { savedList, lockedList, autoMergeEnabled ->
+                Triple(savedList, lockedList.map { it.monthKey }.toSet(), autoMergeEnabled)
+            }.collect { (savedList, lockedKeys, autoMergeEnabled) ->
                 val current = _scanState.value
                 if (current.reviewEntries.isNotEmpty()) {
                     val refreshed = ExistingEntryMatcher.matchReviewRows(
                         reviewEntries = current.reviewEntries,
                         existingEntries = savedList,
                         entryDate = current.entryDate,
-                        lockedMonths = lockedKeys
+                        lockedMonths = lockedKeys,
+                        autoMergeEnabled = autoMergeEnabled
                     )
                     _scanState.update { it.copy(reviewEntries = refreshed) }
                 }
@@ -463,6 +498,13 @@ class LabViewModel(
 
     fun setLanguage(language: AppLanguage) {
         viewModelScope.launch { settingsStore.setLanguage(language) }
+    }
+
+    fun setAutoMergeSamePatient(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.setAutoMergeSamePatient(enabled)
+            emitMessage("Settings saved")
+        }
     }
 
     fun setGeminiSettings(apiKey: String, model: String, fallbackModel: String = "") {
@@ -581,6 +623,31 @@ class LabViewModel(
             try {
                 val saved = repository.savePatientEntryWithResult(request)
                 onSuccess(saved)
+            } catch (e: MonthLockedException) {
+                onError("Month ${e.monthKey} is locked. Unlock it first.")
+            } catch (e: Exception) {
+                onError(e.message ?: "Failed to save entry")
+            }
+        }
+    }
+
+    fun saveOrAutoMergePatientEntry(
+        request: EntrySaveRequest,
+        bypassAutoMerge: Boolean = false,
+        explicitMergeTargetEntryId: String? = null,
+        onOutcome: (PatientEntrySaveOutcome) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            try {
+                val autoMergeEnabled = preferences.value.autoMergeSamePatient
+                val outcome = repository.saveOrAutoMergePatientEntry(
+                    request = request,
+                    autoMergeEnabled = autoMergeEnabled,
+                    bypassAutoMerge = bypassAutoMerge,
+                    explicitMergeTargetEntryId = explicitMergeTargetEntryId
+                )
+                onOutcome(outcome)
             } catch (e: MonthLockedException) {
                 onError("Month ${e.monthKey} is locked. Unlock it first.")
             } catch (e: Exception) {
@@ -923,6 +990,149 @@ class LabViewModel(
         }
     }
 
+    fun scanDuplicateEntries() {
+        viewModelScope.launch {
+            try {
+                val allEntries = withContext(Dispatchers.IO) { repository.entriesFlow.first() }
+                val lockedKeys = withContext(Dispatchers.IO) {
+                    repository.lockedMonthsFlow.first().map { it.monthKey }.toSet()
+                }
+                val result = withContext(Dispatchers.Default) {
+                    DuplicateEntryPlanner.scan(allEntries, lockedKeys)
+                }
+                _duplicateEntriesScan.value = result
+            } catch (e: Exception) {
+                emitMessage("Duplicate entry scan error: ${e.message ?: e::class.java.simpleName}")
+            }
+        }
+    }
+
+    fun mergeDuplicateEntries(
+        selectedGroupIds: Set<String>,
+        onDone: (DuplicateEntryMergeResult) -> Unit = {},
+        onError: (String) -> Unit = { emitMessage(it) }
+    ) {
+        if (_isMergingDuplicateEntries.value) return
+        val currentScan = _duplicateEntriesScan.value ?: return
+        val selectedPlans = currentScan.groups.filter { it.groupId in selectedGroupIds && !it.isMonthLocked }
+        if (selectedPlans.isEmpty()) return
+        viewModelScope.launch {
+            _isMergingDuplicateEntries.value = true
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val safetyCsv = csvManager.exportToCsv()
+                    AutoBackupWorker.writeSafetyBackupFile(app, safetyCsv)
+                    repository.mergeDuplicateEntryGroupsAtomic(selectedPlans)
+                }
+                val freshEntries = withContext(Dispatchers.IO) { repository.entriesFlow.first() }
+                val lockedKeys = withContext(Dispatchers.IO) {
+                    repository.lockedMonthsFlow.first().map { it.monthKey }.toSet()
+                }
+                _duplicateEntriesScan.value = withContext(Dispatchers.Default) {
+                    DuplicateEntryPlanner.scan(freshEntries, lockedKeys)
+                }
+                emitMessage("${result.groupsMergedCount} group(s) merged, ${result.entriesRemovedCount} duplicate(s) removed")
+                onDone(result)
+            } catch (e: MonthLockedException) {
+                onError("Month ${e.monthKey} is locked and cannot be modified.")
+            } catch (e: Exception) {
+                onError("Merge failed: ${e.message ?: e::class.java.simpleName}")
+            } finally {
+                _isMergingDuplicateEntries.value = false
+            }
+        }
+    }
+
+    fun scanLedgerHealth(doctorIdFilter: String? = null) {
+        viewModelScope.launch {
+            _isScanningLedger.value = true
+            try {
+                val (allDocs, allEntries, allPayments, allBalances, lockedKeys, autoPayMethod) = withContext(Dispatchers.IO) {
+                    val d = repository.doctorsFlow.first()
+                    val e = repository.entriesFlow.first()
+                    val p = repository.paymentsFlow.first()
+                    val b = repository.doctorBalancesFlow.first()
+                    val l = repository.lockedMonthsFlow.first().mapTo(HashSet()) { it.monthKey }
+                    val s = repository.getSettings()
+                    LedgerScanInputs(d, e, p, b, l, s.autoPayMethod)
+                }
+                val report = withContext(Dispatchers.Default) {
+                    PatientLedgerPlanner.scanLedgerHealth(
+                        doctors = allDocs,
+                        allEntries = allEntries,
+                        allPayments = allPayments,
+                        balances = allBalances,
+                        lockedMonthKeys = lockedKeys,
+                        preferredAutoPayMethod = autoPayMethod,
+                        doctorIdFilter = doctorIdFilter
+                    )
+                }
+                _ledgerHealthReport.value = report
+            } catch (e: Exception) {
+                emitMessage("Ledger check error: ${e.message ?: e::class.java.simpleName}")
+            } finally {
+                _isScanningLedger.value = false
+            }
+        }
+    }
+
+    fun fixLedgerItems(
+        requests: List<LedgerFixRequest>,
+        doctorIdFilter: String? = null,
+        onDone: (LedgerFixResult) -> Unit = {},
+        onError: (String) -> Unit = { emitMessage(it) }
+    ) {
+        if (_isFixingLedger.value || requests.isEmpty()) return
+        viewModelScope.launch {
+            _isFixingLedger.value = true
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val safetyCsv = csvManager.exportToCsv()
+                    AutoBackupWorker.writeSafetyBackupFile(app, safetyCsv)
+                    repository.fixLedgerItemsAtomic(requests, doctorIdFilter)
+                }
+                val (allDocs, allEntries, allPayments, allBalances, lockedKeys, autoPayMethod) = withContext(Dispatchers.IO) {
+                    val d = repository.doctorsFlow.first()
+                    val e = repository.entriesFlow.first()
+                    val p = repository.paymentsFlow.first()
+                    val b = repository.doctorBalancesFlow.first()
+                    val l = repository.lockedMonthsFlow.first().mapTo(HashSet()) { it.monthKey }
+                    val s = repository.getSettings()
+                    LedgerScanInputs(d, e, p, b, l, s.autoPayMethod)
+                }
+                _ledgerHealthReport.value = withContext(Dispatchers.Default) {
+                    PatientLedgerPlanner.scanLedgerHealth(
+                        doctors = allDocs,
+                        allEntries = allEntries,
+                        allPayments = allPayments,
+                        balances = allBalances,
+                        lockedMonthKeys = lockedKeys,
+                        preferredAutoPayMethod = autoPayMethod,
+                        doctorIdFilter = doctorIdFilter
+                    )
+                }
+                val statusLabel = MoneyUtils.formatPendingOrOverpaid(result.updatedPendingPaise, compact = true)
+                emitMessage("${result.fixedCount} item(s) fixed • $statusLabel")
+                onDone(result)
+            } catch (e: MonthLockedException) {
+                onError("Month ${e.monthKey} is locked and cannot be modified.")
+            } catch (e: Exception) {
+                onError("Ledger fix failed: ${e.message ?: e::class.java.simpleName}")
+            } finally {
+                _isFixingLedger.value = false
+            }
+        }
+    }
+
+    private data class LedgerScanInputs(
+        val doctors: List<DoctorEntity>,
+        val entries: List<PatientEntryWithDetails>,
+        val payments: List<PaymentEntity>,
+        val balances: List<DoctorBalanceSummary>,
+        val lockedKeys: Set<String>,
+        val autoPayMethod: PaymentMethod
+    )
+
     fun generateDoctorStatementPdf(
         doctorId: String,
         fromDate: String,
@@ -952,9 +1162,16 @@ class LabViewModel(
                     val totalBilled = docEntries.sumOf { it.entry.finalCollectedPaise }
                     val totalComm = docEntries.sumOf { it.entry.totalCommissionPaise }
                     val periodPaid = docPayments.sumOf { it.amountPaise }
-                    val totalPending = doctor.openingBalancePaise +
-                        allDocEntries.sumOf { it.entry.totalCommissionPaise } -
-                        allDocPayments.sumOf { it.amountPaise }
+                    val allTimeComm = allDocEntries.sumOf { it.entry.totalCommissionPaise }
+                    val allTimePaid = allDocPayments.sumOf { it.amountPaise }
+                    val allTimeReversals = allDocPayments.filter { it.isReversal }.sumOf { it.amountPaise }
+                    val totalPending = doctor.openingBalancePaise + allTimeComm - allTimePaid
+
+                    val entriesById = allDocEntries.associateBy { it.entry.id }
+                    val autoIds = allDocPayments.filter { it.source == PaymentSource.AUTO }.mapTo(HashSet()) { it.id }
+                    val paymentReportRows = docPayments
+                        .sortedWith(compareBy<PaymentEntity> { it.paymentDate }.thenBy { it.createdAt })
+                        .map { p -> DoctorCommissionCalculator.toPaymentReportRow(p, doctor.name, entriesById, autoIds) }
 
                     val summary = DoctorStatementPdfGenerator.StatementSummary(
                         doctor = doctor,
@@ -964,7 +1181,15 @@ class LabViewModel(
                         totalBilledPaise = totalBilled,
                         totalCommissionPaise = totalComm,
                         totalPaidPaise = periodPaid,
-                        pendingPaise = totalPending
+                        pendingPaise = totalPending,
+                        accountSummary = AccountSummaryData(
+                            openingBalancePaise = doctor.openingBalancePaise,
+                            allTimeCommissionPaise = allTimeComm,
+                            allTimePaidNetPaise = allTimePaid,
+                            allTimeReversalsPaise = allTimeReversals,
+                            overallPendingPaise = totalPending
+                        ),
+                        paymentsInRange = paymentReportRows
                     )
                     DoctorStatementPdfGenerator.generateDoctorStatementPdf(app, summary)
                 }
@@ -1508,7 +1733,8 @@ class LabViewModel(
             reviewEntries = rows,
             existingEntries = entries.value,
             entryDate = entryDate,
-            lockedMonths = lockedKeys
+            lockedMonths = lockedKeys,
+            autoMergeEnabled = preferences.value.autoMergeSamePatient
         )
     }
 
@@ -2203,6 +2429,7 @@ class LabViewModel(
 
     fun setScannedMergeAction(entryId: String, action: ScanMergeAction) {
         val lockedKeys = lockedMonths.value.map { it.monthKey }.toSet()
+        val autoMerge = preferences.value.autoMergeSamePatient
         _scanState.update { state ->
             val updated = state.reviewEntries.map { entry ->
                 if (entry.id != entryId) {
@@ -2215,7 +2442,8 @@ class LabViewModel(
                         lockedMonths = lockedKeys,
                         targetEntryId = entry.existingMatch.selectedTargetEntryId,
                         action = action,
-                        isUserActionSelection = true
+                        isUserActionSelection = true,
+                        autoMergeEnabled = autoMerge
                     )
                 }
             }
@@ -2226,6 +2454,7 @@ class LabViewModel(
 
     fun selectScannedMergeTarget(entryId: String, targetEntryId: String) {
         val lockedKeys = lockedMonths.value.map { it.monthKey }.toSet()
+        val autoMerge = preferences.value.autoMergeSamePatient
         _scanState.update { state ->
             val updated = state.reviewEntries.map { entry ->
                 if (entry.id != entryId) {
@@ -2238,7 +2467,8 @@ class LabViewModel(
                         lockedMonths = lockedKeys,
                         targetEntryId = targetEntryId,
                         action = null,
-                        isUserActionSelection = false
+                        isUserActionSelection = false,
+                        autoMergeEnabled = autoMerge
                     )
                 }
             }
@@ -2249,12 +2479,14 @@ class LabViewModel(
 
     fun mergeAllMatchedScanRows() {
         val lockedKeys = lockedMonths.value.map { it.monthKey }.toSet()
+        val autoMerge = preferences.value.autoMergeSamePatient
         _scanState.update { state ->
             val updated = state.reviewEntries.map { entry ->
                 val selected = entry.existingMatch.selectedCandidate
                 if (entry.existingMatch.classification == ExistingMatchClassification.MERGE_CANDIDATE &&
                     selected != null &&
-                    !selected.isMonthLocked
+                    !selected.isMonthLocked &&
+                    selected.newLineIds.isNotEmpty()
                 ) {
                     ExistingEntryMatcher.selectTargetAndAction(
                         row = entry,
@@ -2263,7 +2495,8 @@ class LabViewModel(
                         lockedMonths = lockedKeys,
                         targetEntryId = selected.entryId,
                         action = ScanMergeAction.MERGE,
-                        isUserActionSelection = true
+                        isUserActionSelection = true,
+                        autoMergeEnabled = autoMerge
                     )
                 } else {
                     entry
@@ -2276,6 +2509,7 @@ class LabViewModel(
 
     fun skipAllDuplicateScanRows() {
         val lockedKeys = lockedMonths.value.map { it.monthKey }.toSet()
+        val autoMerge = preferences.value.autoMergeSamePatient
         _scanState.update { state ->
             val updated = state.reviewEntries.map { entry ->
                 if (entry.existingMatch.classification == ExistingMatchClassification.TRUE_DUPLICATE) {
@@ -2286,7 +2520,8 @@ class LabViewModel(
                         lockedMonths = lockedKeys,
                         targetEntryId = entry.existingMatch.selectedTargetEntryId,
                         action = ScanMergeAction.SKIP,
-                        isUserActionSelection = true
+                        isUserActionSelection = true,
+                        autoMergeEnabled = autoMerge
                     )
                 } else {
                     entry
@@ -2729,7 +2964,7 @@ class LabViewModel(
                 val summary = ScanSaveSummary(
                     newCount = batchResult.newCount,
                     mergedCount = batchResult.mergedCount,
-                    skippedCount = skippedCount
+                    skippedCount = skippedCount + batchResult.skippedCount
                 )
                 _scanState.update {
                     ScanRegisterUiState(

@@ -133,6 +133,10 @@ interface PatientEntryDao {
     suspend fun getWithDetailsById(id: String): PatientEntryWithDetails?
 
     @Transaction
+    @Query("SELECT * FROM patient_entries WHERE entryDate = :entryDate ORDER BY serialNo ASC")
+    suspend fun getWithDetailsByDate(entryDate: String): List<PatientEntryWithDetails>
+
+    @Transaction
     @Query("SELECT * FROM patient_entries WHERE doctorId = :doctorId ORDER BY entryDate DESC, serialNo DESC")
     fun observeByDoctor(doctorId: String): Flow<List<PatientEntryWithDetails>>
 

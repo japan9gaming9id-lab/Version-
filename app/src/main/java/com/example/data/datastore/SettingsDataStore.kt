@@ -50,7 +50,8 @@ data class AppPreferences(
     val usgColumnsConfigured: Boolean = false,
     val usgColumnDividers: ColumnDividers = ColumnDividers.DEFAULT_USG,
     val pathologyColumnsConfigured: Boolean = false,
-    val pathologyColumnDividers: ColumnDividers = ColumnDividers.DEFAULT_PATHOLOGY
+    val pathologyColumnDividers: ColumnDividers = ColumnDividers.DEFAULT_PATHOLOGY,
+    val autoMergeSamePatient: Boolean = true
 ) {
     val hasPinConfigured: Boolean
         get() = pinSaltBase64.isNotBlank() && pinHashBase64.isNotBlank()
@@ -108,6 +109,7 @@ class SettingsDataStore(private val context: Context) {
         val PATH_COL_DIV_1 = floatPreferencesKey("path_col_div_1")
         val PATH_COL_DIV_2 = floatPreferencesKey("path_col_div_2")
         val PATH_COL_DIV_3 = floatPreferencesKey("path_col_div_3")
+        val AUTO_MERGE_SAME_PATIENT = booleanPreferencesKey("auto_merge_same_patient")
     }
 
     val preferencesFlow: Flow<AppPreferences> = context.settingsDataStore.data.map { prefs ->
@@ -152,7 +154,8 @@ class SettingsDataStore(private val context: Context) {
             usgColumnsConfigured = prefs[Keys.USG_COLUMNS_CONFIGURED] ?: false,
             usgColumnDividers = usgDivs,
             pathologyColumnsConfigured = prefs[Keys.PATH_COLUMNS_CONFIGURED] ?: false,
-            pathologyColumnDividers = pathDivs
+            pathologyColumnDividers = pathDivs,
+            autoMergeSamePatient = prefs[Keys.AUTO_MERGE_SAME_PATIENT] ?: true
         )
     }
 
@@ -292,6 +295,12 @@ class SettingsDataStore(private val context: Context) {
     suspend fun setScanOfflineMode(offline: Boolean) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.SCAN_OFFLINE_MODE] = offline
+        }
+    }
+
+    suspend fun setAutoMergeSamePatient(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.AUTO_MERGE_SAME_PATIENT] = enabled
         }
     }
 

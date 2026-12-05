@@ -13,10 +13,12 @@ import android.text.TextUtils
 import com.example.data.local.entity.DoctorEntity
 import com.example.data.local.entity.PatientEntryWithDetails
 import com.example.data.model.DepartmentFilter
+import com.example.domain.AccountSummaryData
 import com.example.domain.DateUtils
 import com.example.domain.DoctorCommissionDateGroup
 import com.example.domain.DoctorCommissionReport
 import com.example.domain.MoneyUtils
+import com.example.domain.PaymentReportRow
 import java.io.File
 import java.io.FileOutputStream
 
@@ -41,7 +43,9 @@ object DoctorStatementPdfGenerator {
         val totalPaidPaise: Long,
         val pendingPaise: Long,
         val subtitleExtra: String = "",
-        val dateGroups: List<DoctorCommissionDateGroup>? = null
+        val dateGroups: List<DoctorCommissionDateGroup>? = null,
+        val accountSummary: AccountSummaryData? = null,
+        val paymentsInRange: List<PaymentReportRow> = emptyList()
     )
 
     data class TableRowData(
@@ -230,7 +234,12 @@ object DoctorStatementPdfGenerator {
             DepartmentFilter.PATHOLOGY -> "Pathology Only"
             DepartmentFilter.XRAY -> "X-Ray Only"
         }
-        val extra = "Dept: $deptLabel  |  Patients: ${report.totalPatients}  |  Overall Pending: ${MoneyUtils.formatPaise(report.overallPendingPaise)}"
+        val overallLabel = if (report.overallPendingPaise < 0L) {
+            "Overall Overpaid: ${MoneyUtils.formatPaise(-report.overallPendingPaise)}"
+        } else {
+            "Overall Pending: ${MoneyUtils.formatPaise(report.overallPendingPaise)}"
+        }
+        val extra = "Dept: $deptLabel  |  Patients: ${report.totalPatients}  |  $overallLabel"
         val summary = StatementSummary(
             doctor = report.doctor,
             periodLabel = "${report.fromDate} to ${report.toDate}",
@@ -241,7 +250,9 @@ object DoctorStatementPdfGenerator {
             totalPaidPaise = report.paidInRangePaise,
             pendingPaise = report.rangePendingPaise,
             subtitleExtra = extra,
-            dateGroups = report.dateGroupsChronological
+            dateGroups = report.dateGroupsChronological,
+            accountSummary = report.accountSummary,
+            paymentsInRange = report.paymentsInRange
         )
         return generateDoctorStatementPdf(context, summary)
     }
@@ -305,10 +316,31 @@ object DoctorStatementPdfGenerator {
             }
         }
 
-        val pages = paginateByHeight(
+        val mainPages = paginateByHeight(
             items = measuredItems,
             heightOf = { it.height },
             isTrailingSummary = { it is MeasuredItem.GrandTotal }
+        )
+
+        val resolvedAccountSummary = summary.accountSummary ?: AccountSummaryData(
+            openingBalancePaise = summary.doctor.openingBalancePaise,
+            allTimeCommissionPaise = summary.totalCommissionPaise,
+            allTimePaidNetPaise = summary.totalPaidPaise,
+            allTimeReversalsPaise = summary.paymentsInRange.filter { it.isReversal }.sumOf { it.amountPaise },
+            overallPendingPaise = summary.pendingPaise
+        )
+
+        val pages = PdfAccountAndPaymentsHelper.appendTrailingSections(
+            mainPages = mainPages,
+            mainHeightOf = { it.height },
+            accountSummary = resolvedAccountSummary,
+            payments = summary.paymentsInRange,
+            contentWidth = CONTENT_WIDTH,
+            showDoctorColumn = false,
+            page1StartY = PAGE_1_START_Y,
+            nextPageStartY = NEXT_PAGE_START_Y,
+            tableHeaderHeight = TABLE_HEADER_HEIGHT,
+            maxBodyY = MAX_BODY_Y
         )
 
         val pdfDocument = PdfDocument()
@@ -329,23 +361,38 @@ object DoctorStatementPdfGenerator {
                     drawPageHeader(canvas, summary, pageNumber == 1)
 
                     var y = if (pageNumber == 1) PAGE_1_START_Y else NEXT_PAGE_START_Y
-                    drawTableHeader(canvas, y)
-                    y += TABLE_HEADER_HEIGHT
+                    val drawPatientTableHeader = pageObj.mainItems.isNotEmpty() || (pageNumber == 1 && measuredItems.isEmpty())
+                    if (drawPatientTableHeader) {
+                        drawTableHeader(canvas, y)
+                        y += TABLE_HEADER_HEIGHT
 
-                    if (pageObj.rows.isEmpty()) {
-                        val emptyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                            color = Color.parseColor("#64748B")
-                            textSize = 10f
-                        }
-                        canvas.drawText("No patient entries in selected period.", MARGIN + 8f, y + 20f, emptyPaint)
-                    } else {
-                        pageObj.rows.forEach { item ->
-                            when (item) {
-                                is MeasuredItem.PatientRow -> drawMeasuredRow(canvas, item, y)
-                                is MeasuredItem.GrandTotal -> drawGrandTotalRow(canvas, item, y)
+                        if (pageObj.mainItems.isEmpty()) {
+                            val emptyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                color = Color.parseColor("#64748B")
+                                textSize = 10f
                             }
-                            y += item.height
+                            canvas.drawText("No patient entries in selected period.", MARGIN + 8f, y + 20f, emptyPaint)
+                            y += 36f
+                        } else {
+                            pageObj.mainItems.forEach { item ->
+                                when (item) {
+                                    is MeasuredItem.PatientRow -> drawMeasuredRow(canvas, item, y)
+                                    is MeasuredItem.GrandTotal -> drawGrandTotalRow(canvas, item, y)
+                                }
+                                y += item.height
+                            }
+                            y += 10f
                         }
+                    }
+
+                    if (pageObj.trailingItems.isNotEmpty()) {
+                        PdfAccountAndPaymentsHelper.drawTrailingItems(
+                            canvas = canvas,
+                            items = pageObj.trailingItems,
+                            margin = MARGIN,
+                            pageWidth = PAGE_WIDTH,
+                            startY = y
+                        )
                     }
 
                     drawFooter(canvas, pageObj.pageFooterLabel())
@@ -439,24 +486,27 @@ object DoctorStatementPdfGenerator {
                 textSize = 10.2f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             }
+            val fifthLabel = MoneyUtils.pendingLabelFor(summary.pendingPaise, "Pending Due", compact = true)
+            val fifthValue = MoneyUtils.formatBalanceCell(summary.pendingPaise, compact = true)
             val metrics = listOf(
                 "Total Tests" to summary.totalTests.toString(),
                 "Total Billed" to MoneyUtils.formatPaise(summary.totalBilledPaise),
                 "Commission" to MoneyUtils.formatPaise(summary.totalCommissionPaise),
                 "Paid (Range)" to MoneyUtils.formatPaise(summary.totalPaidPaise),
-                "Pending Due" to MoneyUtils.formatPaise(summary.pendingPaise)
+                fifthLabel to fifthValue
             )
             metrics.forEachIndexed { idx, (label, value) ->
                 val x = MARGIN + idx * (boxW + gap)
                 canvas.drawRoundRect(x, boxY, x + boxW, boxY + boxH, 6f, 6f, boxBg)
                 canvas.drawRoundRect(x, boxY, x + boxW, boxY + boxH, 6f, 6f, boxBorder)
                 canvas.drawText(label, x + 7f, boxY + 18f, labelPaint)
-                valuePaint.color = if (idx == 4 && summary.pendingPaise > 0) {
-                    Color.parseColor("#B45309")
-                } else {
-                    Color.parseColor("#0F172A")
+                valuePaint.color = when {
+                    idx == 4 && summary.pendingPaise > 0L -> Color.parseColor("#B45309")
+                    idx == 4 && summary.pendingPaise <= 0L -> Color.parseColor("#047857")
+                    else -> Color.parseColor("#0F172A")
                 }
-                canvas.drawText(value, x + 7f, boxY + 38f, valuePaint)
+                val fitted = TextUtils.ellipsize(value, TextPaint(valuePaint), boxW - 12f, TextUtils.TruncateAt.END).toString()
+                canvas.drawText(fitted, x + 7f, boxY + 38f, valuePaint)
             }
             val notePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.parseColor("#64748B")

@@ -7,6 +7,7 @@ import com.example.data.local.entity.TestCatalogEntity
 import com.example.data.model.CommissionSource
 import com.example.data.model.DepartmentFilter
 import com.example.data.model.Gender
+import com.example.data.model.PaymentSource
 import com.example.data.model.TestDepartment
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -68,6 +69,26 @@ data class DepartmentSplitSummary(
     val xrayCommissionPaise: Long = 0L
 )
 
+data class AccountSummaryData(
+    val openingBalancePaise: Long = 0L,
+    val allTimeCommissionPaise: Long = 0L,
+    val allTimePaidNetPaise: Long = 0L,
+    val allTimeReversalsPaise: Long = 0L,
+    val overallPendingPaise: Long = 0L
+)
+
+data class PaymentReportRow(
+    val paymentId: String,
+    val paymentDate: String,
+    val doctorId: String,
+    val doctorName: String,
+    val method: String,
+    val amountPaise: Long,
+    val reference: String,
+    val typeLabel: String,
+    val isReversal: Boolean
+)
+
 data class DoctorCommissionReport(
     val doctor: DoctorEntity,
     val fromDate: String,
@@ -85,7 +106,9 @@ data class DoctorCommissionReport(
     val dateGroupsChronological: List<DoctorCommissionDateGroup>,
     val isAllDoctors: Boolean = false,
     val totalDoctors: Int = 1,
-    val doctorGroups: List<DoctorCommissionDoctorGroup> = emptyList()
+    val doctorGroups: List<DoctorCommissionDoctorGroup> = emptyList(),
+    val accountSummary: AccountSummaryData = AccountSummaryData(),
+    val paymentsInRange: List<PaymentReportRow> = emptyList()
 )
 
 data class PatientSuggestion(
@@ -127,7 +150,9 @@ data class AllDoctorsCommissionReport(
     val totalCommissionPaise: Long,
     val totalPaidInRangePaise: Long,
     val totalPendingOverallPaise: Long,
-    val rows: List<AllDoctorsDoctorSummaryRow>
+    val rows: List<AllDoctorsDoctorSummaryRow>,
+    val accountSummary: AccountSummaryData = AccountSummaryData(),
+    val paymentsInRange: List<PaymentReportRow> = emptyList()
 )
 
 object DoctorCommissionCalculator {
@@ -338,7 +363,15 @@ object DoctorCommissionCalculator {
 
         val allTimeCommission = docEntriesAllTime.sumOf { it.entry.totalCommissionPaise }
         val allTimePaid = docPaymentsAllTime.sumOf { it.amountPaise }
+        val allTimeReversals = docPaymentsAllTime.filter { it.isReversal }.sumOf { it.amountPaise }
         val overallPending = doctor.openingBalancePaise + allTimeCommission - allTimePaid
+
+        val entriesById = docEntriesAllTime.associateBy { it.entry.id }
+        val autoIds = docPaymentsAllTime.filter { it.source == PaymentSource.AUTO }.mapTo(HashSet()) { it.id }
+        val paymentsInRange = docPaymentsAllTime
+            .filter { it.paymentDate >= effectiveFrom && it.paymentDate <= effectiveTo }
+            .sortedWith(compareBy<PaymentEntity> { it.paymentDate }.thenBy { it.createdAt })
+            .map { p -> toPaymentReportRow(p, doctor.name, entriesById, autoIds) }
 
         return DoctorCommissionReport(
             doctor = doctor,
@@ -354,7 +387,15 @@ object DoctorCommissionCalculator {
             overallPendingPaise = overallPending,
             departmentSplit = deptSplit,
             dateGroupsNewestFirst = newestGroups,
-            dateGroupsChronological = chronoGroups
+            dateGroupsChronological = chronoGroups,
+            accountSummary = AccountSummaryData(
+                openingBalancePaise = doctor.openingBalancePaise,
+                allTimeCommissionPaise = allTimeCommission,
+                allTimePaidNetPaise = allTimePaid,
+                allTimeReversalsPaise = allTimeReversals,
+                overallPendingPaise = overallPending
+            ),
+            paymentsInRange = paymentsInRange
         )
     }
 
@@ -365,7 +406,8 @@ object DoctorCommissionCalculator {
         fromDate: String,
         toDate: String,
         departmentFilter: DepartmentFilter = DepartmentFilter.ALL,
-        precomputedOverallPendingPaise: Long? = null
+        precomputedOverallPendingPaise: Long? = null,
+        allTimeSummaryOverride: AccountSummaryData? = null
     ): DoctorCommissionReport {
         val effectiveFrom = if (fromDate <= toDate) fromDate else toDate
         val effectiveTo = if (fromDate <= toDate) toDate else fromDate
@@ -484,18 +526,26 @@ object DoctorCommissionCalculator {
         val totalCommission = rows.sumOf { it.commissionPaise }
 
         var paidInRange = 0L
+        var allTimeReversalsAllDocs = 0L
         val allTimePaidByDoc = if (precomputedOverallPendingPaise == null) {
             HashMap<String, Long>(doctors.size + 4)
         } else {
             null
         }
+        val entriesById = allEntries.associateBy { it.entry.id }
+        val autoIds = allPayments.filter { it.source == PaymentSource.AUTO }.mapTo(HashSet()) { it.id }
+        val paymentsInRangeList = mutableListOf<PaymentEntity>()
         for (p in allPayments) {
             if (!doctorById.containsKey(p.doctorId)) continue
+            if (p.isReversal) {
+                allTimeReversalsAllDocs += p.amountPaise
+            }
             if (allTimePaidByDoc != null) {
                 allTimePaidByDoc[p.doctorId] = (allTimePaidByDoc[p.doctorId] ?: 0L) + p.amountPaise
             }
             if (p.paymentDate >= effectiveFrom && p.paymentDate <= effectiveTo) {
                 paidInRange += p.amountPaise
+                paymentsInRangeList.add(p)
             }
         }
 
@@ -505,6 +555,20 @@ object DoctorCommissionCalculator {
             val paid = allTimePaidByDoc?.get(doc.id) ?: 0L
             doc.openingBalancePaise + comm - paid
         }
+
+        val computedAccountSummary = allTimeSummaryOverride ?: AccountSummaryData(
+            openingBalancePaise = doctors.sumOf { it.openingBalancePaise },
+            allTimeCommissionPaise = doctors.sumOf { allTimeCommByDoc[it.id] ?: 0L },
+            allTimePaidNetPaise = doctors.sumOf { allTimePaidByDoc?.get(it.id) ?: 0L },
+            allTimeReversalsPaise = allTimeReversalsAllDocs,
+            overallPendingPaise = overallPending
+        )
+        val paymentReportRows = paymentsInRangeList
+            .sortedWith(compareBy<PaymentEntity> { it.paymentDate }.thenBy { it.createdAt })
+            .map { p ->
+                val docName = doctorById[p.doctorId]?.name ?: "Doctor"
+                toPaymentReportRow(p, docName, entriesById, autoIds)
+            }
 
         return DoctorCommissionReport(
             doctor = allDoctorsPlaceholder(),
@@ -523,7 +587,9 @@ object DoctorCommissionCalculator {
             dateGroupsChronological = chronoGroups,
             isAllDoctors = true,
             totalDoctors = doctorGroups.size,
-            doctorGroups = doctorGroups
+            doctorGroups = doctorGroups,
+            accountSummary = computedAccountSummary,
+            paymentsInRange = paymentReportRows
         )
     }
 
@@ -692,6 +758,29 @@ object DoctorCommissionCalculator {
             totalPendingOverall += row.pendingOverallPaise
         }
 
+        val includedDocIds = sorted.mapTo(HashSet(sorted.size * 2 + 1)) { it.doctor.id }
+        val entriesById = allEntries.associateBy { it.entry.id }
+        val autoIds = allPayments.filter { it.source == PaymentSource.AUTO }.mapTo(HashSet()) { it.id }
+        val docNameById = doctors.associate { it.id to it.name }
+
+        var allTimeOpening = 0L
+        var allTimeComm = 0L
+        var allTimePaid = 0L
+        sorted.forEach { row ->
+            allTimeOpening += row.doctor.openingBalancePaise
+            allTimeComm += allTimeCommByDoc[row.doctor.id] ?: 0L
+            allTimePaid += allTimePaidByDoc[row.doctor.id] ?: 0L
+        }
+        var allTimeReversals = 0L
+        val paymentsInRange = allPayments
+            .asSequence()
+            .filter { includedDocIds.contains(it.doctorId) }
+            .onEach { p -> if (p.isReversal) allTimeReversals += p.amountPaise }
+            .filter { it.paymentDate >= effectiveFrom && it.paymentDate <= effectiveTo }
+            .sortedWith(compareBy<PaymentEntity> { it.paymentDate }.thenBy { it.createdAt })
+            .map { p -> toPaymentReportRow(p, docNameById[p.doctorId] ?: "Doctor", entriesById, autoIds) }
+            .toList()
+
         return AllDoctorsCommissionReport(
             fromDate = effectiveFrom,
             toDate = effectiveTo,
@@ -706,7 +795,49 @@ object DoctorCommissionCalculator {
             totalCommissionPaise = totalCommission,
             totalPaidInRangePaise = totalPaidInRange,
             totalPendingOverallPaise = totalPendingOverall,
-            rows = sorted
+            rows = sorted,
+            accountSummary = AccountSummaryData(
+                openingBalancePaise = allTimeOpening,
+                allTimeCommissionPaise = allTimeComm,
+                allTimePaidNetPaise = allTimePaid,
+                allTimeReversalsPaise = allTimeReversals,
+                overallPendingPaise = totalPendingOverall
+            ),
+            paymentsInRange = paymentsInRange
+        )
+    }
+
+    fun toPaymentReportRow(
+        payment: PaymentEntity,
+        doctorName: String,
+        entriesById: Map<String, PatientEntryWithDetails>,
+        autoPaymentIds: Set<String>
+    ): PaymentReportRow {
+        val isAuto = PatientLedgerPlanner.isEntryAutoPayment(payment, autoPaymentIds)
+        val typeLabel = when {
+            payment.isReversal && isAuto -> "AUTO Reversal"
+            payment.isReversal -> "MANUAL Reversal"
+            isAuto -> "AUTO"
+            else -> "MANUAL"
+        }
+        val targetInfo = PatientLedgerPlanner.resolvePaymentTargetInfo(payment, entriesById)
+        val refText = when {
+            payment.reference.isNotBlank() && targetInfo.serialNo != null && !payment.reference.contains("#${targetInfo.serialNo}") ->
+                "${targetInfo.displayLabel} (${payment.reference})"
+            payment.reference.isNotBlank() -> payment.reference
+            !payment.entryId.isNullOrBlank() -> targetInfo.displayLabel
+            else -> payment.notes.ifBlank { "General payment" }
+        }
+        return PaymentReportRow(
+            paymentId = payment.id,
+            paymentDate = payment.paymentDate,
+            doctorId = payment.doctorId,
+            doctorName = doctorName,
+            method = payment.method.name,
+            amountPaise = payment.amountPaise,
+            reference = refText,
+            typeLabel = typeLabel,
+            isReversal = payment.isReversal
         )
     }
 

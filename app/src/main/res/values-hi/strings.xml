@@ -425,6 +425,61 @@
     <string name="add_tests_existing_count_fmt">प्रविष्टि में पहले से (%1$d): %2$s</string>
     <string name="add_tests_duplicate_hint">यह जांच प्रविष्टि में पहले से है</string>
 
+    <!-- Auto-Merge Same Patient & Duplicate Entries Cleanup -->
+    <string name="auto_merge_same_patient_title">एक ही दिन एक ही मरीज़ को स्वतः मर्ज करें</string>
+    <string name="auto_merge_same_patient_sub">समान दिनांक, मरीज़ और डॉक्टर होने पर सबसे छोटा सीरियल रखकर एक प्रविष्टि बनाएँ</string>
+    <string name="scan_badge_will_merge_serial_fmt">सीरियल #%1$d में मर्ज होगा</string>
+    <string name="scan_will_skip_repeated_fmt">दोहराई गई जांच छोड़ी जाएगी: %1$s</string>
+    <string name="scan_pick_target_hint">एक से अधिक मिलान मिले। ऊपर सीरियल चिप चुनें, या नई प्रविष्टि / छोड़ें चुनें।</string>
+    <string name="merge_choice_dialog_title">आज यही मरीज़ पहले से दर्ज है</string>
+    <string name="merge_choice_dialog_msg_fmt">इस दिनांक पर %1$d मिलान प्रविष्टियाँ मिलीं। सहेजने का तरीका चुनें:</string>
+    <string name="new_entry_merged_fmt">सीरियल #%1$d में मर्ज किया गया। जोड़ा गया: %2$s</string>
+    <string name="new_entry_merged_with_skipped_fmt">सीरियल #%1$d में मर्ज किया गया। जोड़ा गया: %2$s। पहले से दर्ज: %3$s</string>
+    <string name="new_entry_already_entered_fmt">सीरियल #%1$d में पहले से दर्ज है</string>
+    <string name="merge_duplicate_entries_title">डुप्लीकेट प्रविष्टियाँ मर्ज करें</string>
+    <string name="merge_duplicate_entries_sub">एक ही दिनांक पर एक ही मरीज़ की अलग USG और पैथोलॉजी प्रविष्टियाँ जोड़ें</string>
+    <string name="merge_dup_entries_scanning">प्रविष्टियाँ जांची जा रही हैं…</string>
+    <string name="merge_dup_entries_summary_fmt">%1$d सटीक डुप्लीकेट समूह, %2$d जांचने योग्य समूह</string>
+    <string name="merge_dup_entries_empty">एक ही दिनांक पर कोई डुप्लीकेट मरीज़ प्रविष्टि नहीं मिली।</string>
+    <string name="merge_dup_entries_selected_btn_fmt">चयनित मर्ज करें (%1$d)</string>
+    <string name="merge_dup_entries_locked_badge">माह लॉक है, छोड़ा गया</string>
+    <string name="merge_dup_entries_keep_fmt">सीरियल #%1$d रखें (मर्ज: %2$s)</string>
+    <string name="merge_dup_entries_add_fmt">जोड़ें: %1$s</string>
+    <string name="merge_dup_entries_drop_fmt">दोहराई गई हटाएँ: %1$s</string>
+    <string name="merge_dup_entries_comm_fmt">कमीशन: %1$s -&gt; %2$s%3$s</string>
+    <string name="merge_dup_entries_confirm_title">चयनित डुप्लीकेट प्रविष्टियाँ मर्ज करें?</string>
+    <string name="merge_dup_entries_confirm_msg_fmt">पहले सेफ्टी बैकअप CSV सहेजा जाएगा, फिर %1$d समूह मर्ज होंगे। सबसे छोटा सीरियल रहेगा, दोहराई गई जांचें हटेंगी और मैनुअल भुगतान सुरक्षित रहेंगे।</string>
+    <string name="merge_dup_entries_done_fmt">%1$d समूह मर्ज हुए, %2$d डुप्लीकेट हटे, कमीशन समायोजन %3$s</string>
+    <string name="scan_again">फिर जांचें</string>
+
+    <!-- Patient-wise Ledger, Overpaid/Advance & Check Ledger -->
+    <string name="overview_tab">विवरण</string>
+    <string name="patient_wise_ledger_tab">मरीज़-वार खाता</string>
+    <string name="overpaid_advance_label">अधिक भुगतान / अग्रिम</string>
+    <string name="overpaid_label">अधिक भुगतान</string>
+    <string name="overpaid_doctors_title">अधिक भुगतान वाले डॉक्टर (अग्रिम)</string>
+    <string name="payment_source_reversal">रिवर्सल</string>
+    <string name="filter_by_doctor">डॉक्टर फ़िल्टर</string>
+    <string name="all_doctors_filter">सभी डॉक्टर</string>
+    <string name="entry_deleted_not_reversed">प्रविष्टि हटाई गई, रिवर्स नहीं हुई</string>
+    <string name="opening_balance_line">प्रारंभिक शेष</string>
+    <string name="general_manual_payments_title">सामान्य भुगतान (मैनुअल, प्रविष्टि से नहीं जुड़ा)</string>
+    <string name="deleted_entry_payments_title">हटाई गई प्रविष्टियों के भुगतान</string>
+    <string name="reconciliation_summary_title">खाता मिलान सारांश</string>
+    <string name="check_ledger_title">खाता जांच (Check Ledger)</string>
+    <string name="check_ledger_sub">भुगतान अंतर, हटाई गई प्रविष्टि भुगतान, अधिक भुगतान और डुप्लीकेट जांचें व ठीक करें</string>
+    <string name="check_ledger_mismatches_title">प्रविष्टि भुगतान अंतर</string>
+    <string name="check_ledger_orphans_title">हटाई गई प्रविष्टियों के बिना रिवर्सल भुगतान</string>
+    <string name="check_ledger_overpaid_title">अधिक भुगतान वाले डॉक्टर</string>
+    <string name="check_ledger_duplicates_title">एक ही दिन की डुप्लीकेट प्रविष्टियाँ</string>
+    <string name="check_ledger_all_clean">खाता बिल्कुल सही है! कोई समस्या नहीं मिली।</string>
+    <string name="check_ledger_fix_action">ठीक करें</string>
+    <string name="check_ledger_fix_all">सभी ठीक करें (%1$d)</string>
+    <string name="check_ledger_confirm_title">चयनित खाता सुधार लागू करें?</string>
+    <string name="check_ledger_confirm_msg_fmt">पहले स्वतः सेफ्टी बैकअप CSV सहेजा जाएगा, फिर %1$d सुधार भुगतान/रिवर्सल जोड़े जाएंगे। कोई भुगतान नहीं हटेगा, प्रविष्टियाँ नहीं बदलेंगी और लॉक माह छोड़े जाएंगे।</string>
+    <string name="open_merge_duplicates">डुप्लीकेट प्रविष्टियाँ मर्ज खोलें</string>
+    <string name="locked_month_cannot_fix">माह लॉक</string>
+
     <!-- General -->
     <string name="ok">ठीक है</string>
     <string name="confirm">पुष्टि करें</string>

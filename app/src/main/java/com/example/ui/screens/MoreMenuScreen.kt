@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.FactCheck
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Assessment
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.MedicalServices
+import androidx.compose.material.icons.outlined.Merge
 import androidx.compose.material.icons.outlined.Percent
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.FilterChip
@@ -69,6 +71,8 @@ object MoreRoutes {
     const val AUDIT_LOG = "audit_log"
     const val SETTINGS = "settings"
     const val REMOVE_DUPLICATES = "remove_duplicates"
+    const val MERGE_DUPLICATE_ENTRIES = "merge_duplicate_entries"
+    const val CHECK_LEDGER = "check_ledger"
     const val DOCTOR_DEBUG = "doctor_debug"
 }
 
@@ -84,6 +88,8 @@ fun MoreMenuScreen(
         MoreRouteItem(MoreRoutes.DOCTOR_COMMISSION, R.string.doctor_commission_title, R.string.doctor_commission_sub, Icons.AutoMirrored.Outlined.ReceiptLong),
         MoreRouteItem(MoreRoutes.ALL_DOCTORS_COMMISSION, R.string.all_doctors_commission_title, R.string.all_doctors_commission_sub, Icons.Outlined.Groups),
         MoreRouteItem(MoreRoutes.SCAN_REGISTER_PAGES, R.string.scan_register_pages_title, R.string.scan_register_pages_sub, Icons.Outlined.DocumentScanner),
+        MoreRouteItem(MoreRoutes.CHECK_LEDGER, R.string.check_ledger_title, R.string.check_ledger_sub, Icons.AutoMirrored.Outlined.FactCheck),
+        MoreRouteItem(MoreRoutes.MERGE_DUPLICATE_ENTRIES, R.string.merge_duplicate_entries_title, R.string.merge_duplicate_entries_sub, Icons.Outlined.Merge),
         MoreRouteItem(MoreRoutes.TESTS_CATALOG, R.string.tests_catalog, R.string.tests_catalog_sub, Icons.Outlined.MedicalServices),
         MoreRouteItem(MoreRoutes.SPECIAL_RATES, R.string.special_rates_title, R.string.special_rates_sub, Icons.Outlined.Percent),
         MoreRouteItem(MoreRoutes.REPORTS, R.string.reports_title, R.string.reports_sub, Icons.Outlined.Assessment),

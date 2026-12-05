@@ -15,6 +15,7 @@ import com.example.data.model.Gender
 import com.example.data.model.TestDepartment
 import com.example.data.model.TestLevel
 import com.example.domain.DoctorMatchResult
+import com.example.domain.DuplicateEntryPlanner
 import com.example.domain.ExistingEntryMatcher
 import com.example.domain.ExistingMatchClassification
 import com.example.domain.MatchedTestLine
@@ -154,46 +155,52 @@ class ExistingEntryMatcherTest {
     }
 
     @Test
-    fun `same test in same department classifies as TRUE_DUPLICATE with default SKIP and supports MERGE_NEW_ONLY`() {
+    fun `all duplicate tests classify as TRUE_DUPLICATE with SKIP while mixed duplicate plus new auto-drops duplicates on MERGE`() {
         val existing = listOf(makeExistingEntry(serialNo = 3, existingTests = listOf(pathCbc)))
         val dupLine = makeScanLine("l-dup", pathCbc)
         val newLine = makeScanLine("l-new", pathLft)
-        val scanRow = MergedPatientEntry(
-            id = "row-dup",
+
+        val allDupRow = MergedPatientEntry(
+            id = "row-all-dup",
+            patientName = "Ramesh Kumar",
+            age = "32",
+            rawDoctorName = doctors[0].name,
+            doctorMatch = DoctorMatchResult.Matched(doctors[0]),
+            tests = listOf(dupLine)
+        )
+        val allDupMatched = ExistingEntryMatcher.matchReviewRows(
+            reviewEntries = listOf(allDupRow),
+            existingEntries = existing,
+            entryDate = "2026-12-01"
+        ).single()
+        assertEquals(ExistingMatchClassification.TRUE_DUPLICATE, allDupMatched.existingMatch.classification)
+        assertEquals(ScanMergeAction.SKIP, allDupMatched.mergeAction)
+        assertTrue(allDupMatched.linesEffectiveForSave.isEmpty())
+
+        val mixedRow = MergedPatientEntry(
+            id = "row-mixed",
             patientName = "Ramesh Kumar",
             age = "32",
             rawDoctorName = doctors[0].name,
             doctorMatch = DoctorMatchResult.Matched(doctors[0]),
             tests = listOf(dupLine, newLine)
         )
-
-        val matched = ExistingEntryMatcher.matchReviewRows(
-            reviewEntries = listOf(scanRow),
+        val mixedMatched = ExistingEntryMatcher.matchReviewRows(
+            reviewEntries = listOf(mixedRow),
             existingEntries = existing,
             entryDate = "2026-12-01"
         ).single()
 
-        assertEquals(ExistingMatchClassification.TRUE_DUPLICATE, matched.existingMatch.classification)
-        assertEquals(ScanMergeAction.SKIP, matched.mergeAction)
-        assertTrue(matched.existingMatch.duplicateLineIds.contains("l-dup"))
-        assertTrue(matched.existingMatch.newLineIds.contains("l-new"))
-
-        val withMergeNewOnly = ExistingEntryMatcher.selectTargetAndAction(
-            row = matched,
-            existingEntries = existing,
-            entryDate = "2026-12-01",
-            lockedMonths = emptySet(),
-            targetEntryId = existing[0].entry.id,
-            action = ScanMergeAction.MERGE_NEW_ONLY,
-            isUserActionSelection = true
-        )
-        assertEquals(ScanMergeAction.MERGE_NEW_ONLY, withMergeNewOnly.mergeAction)
-        assertEquals(listOf("l-new"), withMergeNewOnly.linesEffectiveForSave.map { it.lineId })
+        assertEquals(ExistingMatchClassification.MERGE_CANDIDATE, mixedMatched.existingMatch.classification)
+        assertEquals(ScanMergeAction.MERGE, mixedMatched.mergeAction)
+        assertTrue(mixedMatched.existingMatch.duplicateLineIds.contains("l-dup"))
+        assertTrue(mixedMatched.existingMatch.newLineIds.contains("l-new"))
+        assertEquals(listOf("l-new"), mixedMatched.linesEffectiveForSave.map { it.lineId })
 
         val preview = ExistingEntryMatcher.computeAfterMergePreview(
-            row = withMergeNewOnly,
-            candidate = withMergeNewOnly.existingMatch.selectedCandidate!!,
-            action = ScanMergeAction.MERGE_NEW_ONLY,
+            row = mixedMatched,
+            candidate = mixedMatched.existingMatch.selectedCandidate!!,
+            action = ScanMergeAction.MERGE,
             doctors = doctors,
             doctorTestRates = emptyList(),
             commissionSettings = CommissionSettingsEntity()
@@ -261,7 +268,7 @@ class ExistingEntryMatcherTest {
         assertTrue(ScanRegisterUiState(entryDate = "2026-12-01", reviewEntries = listOf(resolved)).canSaveAll)
 
         val matchedCloseName = ExistingEntryMatcher.matchReviewRows(
-            listOf(closeNameRow.copy(patientName = "Ramsh Shrma")),
+            listOf(closeNameRow.copy(patientName = "Ramesha Sharma")),
             existing,
             "2026-12-01"
         ).single()
@@ -339,22 +346,38 @@ class ExistingEntryMatcherTest {
         ).single()
 
         assertEquals(2, initial.existingMatch.candidates.size)
-        assertEquals("e-morning", initial.existingMatch.selectedTargetEntryId)
-        assertEquals(ExistingMatchClassification.MERGE_CANDIDATE, initial.existingMatch.classification)
-        assertEquals(ScanMergeAction.MERGE, initial.mergeAction)
+        assertNull(initial.existingMatch.selectedTargetEntryId)
+        assertNull(initial.mergeAction)
+        assertTrue(initial.needsTargetSelection)
+        assertTrue(initial.hasProblem)
 
-        // Switching target to e-afternoon (which already has CBC) reclassifies row as TRUE_DUPLICATE
-        val switched = ExistingEntryMatcher.selectTargetAndAction(
+        // Picking e-morning resolves ambiguity and defaults to MERGE
+        val pickedMorning = ExistingEntryMatcher.selectTargetAndAction(
             row = initial,
+            existingEntries = listOf(e1, e2),
+            entryDate = "2026-12-01",
+            lockedMonths = emptySet(),
+            targetEntryId = "e-morning"
+        )
+        assertEquals("e-morning", pickedMorning.existingMatch.selectedTargetEntryId)
+        assertEquals(ExistingMatchClassification.MERGE_CANDIDATE, pickedMorning.existingMatch.classification)
+        assertEquals(ScanMergeAction.MERGE, pickedMorning.mergeAction)
+        assertFalse(pickedMorning.needsTargetSelection)
+
+        // Switching target to e-afternoon (which already has CBC) drops CBC and keeps only LFT
+        val switched = ExistingEntryMatcher.selectTargetAndAction(
+            row = pickedMorning,
             existingEntries = listOf(e1, e2),
             entryDate = "2026-12-01",
             lockedMonths = emptySet(),
             targetEntryId = "e-afternoon"
         )
         assertEquals("e-afternoon", switched.existingMatch.selectedTargetEntryId)
-        assertEquals(ExistingMatchClassification.TRUE_DUPLICATE, switched.existingMatch.classification)
+        assertEquals(ExistingMatchClassification.MERGE_CANDIDATE, switched.existingMatch.classification)
+        assertEquals(ScanMergeAction.MERGE, switched.mergeAction)
         assertEquals(setOf("l-cbc"), switched.existingMatch.duplicateLineIds)
         assertEquals(setOf("l-lft"), switched.existingMatch.newLineIds)
+        assertEquals(listOf("l-lft"), switched.linesEffectiveForSave.map { it.lineId })
     }
 
     @Test
@@ -489,5 +512,126 @@ class ExistingEntryMatcherTest {
         assertEquals(100_00L, preview.addedCommissionPaise)
         assertEquals(1300_00L, preview.totalAmountPaise)
         assertEquals(350_00L, preview.totalCommissionPaise)
+    }
+
+    @Test
+    fun `compactNameKey matches spaced punctuated variants and autoMergeEnabled=false requires choice`() {
+        assertEquals("RAMKUMAR", ExistingEntryMatcher.compactNameKey("Ram Kumar"))
+        assertEquals("RAMKUMAR", ExistingEntryMatcher.compactNameKey("Ramkumar"))
+        assertEquals("RAMKUMAR", ExistingEntryMatcher.compactNameKey("Ram. Kumar"))
+
+        val existing = listOf(
+            makeExistingEntry(
+                id = "e-compact",
+                serialNo = 2,
+                patientName = "Ram Kumar",
+                patientAge = 35,
+                existingTests = listOf(usgTest)
+            )
+        )
+        val row = MergedPatientEntry(
+            id = "r-compact",
+            patientName = "Ramkumar",
+            age = "",
+            rawDoctorName = doctors[0].name,
+            doctorMatch = DoctorMatchResult.Matched(doctors[0]),
+            tests = listOf(makeScanLine("l-cbc", pathCbc))
+        )
+
+        val autoOn = ExistingEntryMatcher.matchReviewRows(
+            reviewEntries = listOf(row),
+            existingEntries = existing,
+            entryDate = "2026-12-01",
+            autoMergeEnabled = true
+        ).single()
+        assertEquals(ExistingMatchClassification.MERGE_CANDIDATE, autoOn.existingMatch.classification)
+        assertEquals(ScanMergeAction.MERGE, autoOn.mergeAction)
+        assertFalse(autoOn.needsExplicitMergeChoice)
+
+        val autoOff = ExistingEntryMatcher.matchReviewRows(
+            reviewEntries = listOf(row),
+            existingEntries = existing,
+            entryDate = "2026-12-01",
+            autoMergeEnabled = false
+        ).single()
+        assertEquals(ExistingMatchClassification.MERGE_CANDIDATE, autoOff.existingMatch.classification)
+        assertNull(autoOff.mergeAction)
+        assertTrue(autoOff.needsExplicitMergeChoice)
+        assertTrue(autoOff.hasProblem)
+    }
+
+    @Test
+    fun `DuplicateEntryPlanner groups same-date same-doctor duplicates keeps lowest serial drops overlapping tests and flags unsure`() {
+        val doc = doctors[0]
+        val otherDoc = doctors[1]
+
+        val e7 = makeExistingEntry(
+            id = "e-7",
+            entryDate = "2026-12-05",
+            serialNo = 7,
+            patientName = "Ram Kumar",
+            patientAge = 32,
+            doctorId = doc.id,
+            existingTests = listOf(usgTest, pathCbc),
+            existingCommissionPaise = 250_00L
+        )
+        val e17 = makeExistingEntry(
+            id = "e-17",
+            entryDate = "2026-12-05",
+            serialNo = 17,
+            patientName = "Ramkumar",
+            patientAge = 32,
+            doctorId = doc.id,
+            existingTests = listOf(pathCbc, pathLft),
+            existingCommissionPaise = 300_00L
+        )
+        val eDiffDoc = makeExistingEntry(
+            id = "e-20",
+            entryDate = "2026-12-05",
+            serialNo = 20,
+            patientName = "Ram Kumar",
+            patientAge = 32,
+            doctorId = otherDoc.id,
+            doctorNameSnapshot = otherDoc.name,
+            existingTests = listOf(usgTest)
+        )
+        val eUnsure1 = makeExistingEntry(
+            id = "e-30",
+            entryDate = "2026-11-10",
+            serialNo = 1,
+            patientName = "Sohan Lal",
+            patientAge = 40,
+            doctorId = doc.id,
+            existingTests = listOf(usgTest)
+        )
+        val eUnsure2 = makeExistingEntry(
+            id = "e-31",
+            entryDate = "2026-11-10",
+            serialNo = 4,
+            patientName = "Sohan Lal",
+            patientAge = 42,
+            doctorId = doc.id,
+            existingTests = listOf(pathCbc)
+        )
+
+        val scan = DuplicateEntryPlanner.scan(
+            entries = listOf(e17, e7, eDiffDoc, eUnsure1, eUnsure2),
+            lockedMonths = setOf("2026-11")
+        )
+        assertEquals(2, scan.groups.size)
+
+        val exactGroup = scan.groups.first { it.entryDate == "2026-12-05" }
+        assertEquals(7, exactGroup.keptEntry.entry.serialNo)
+        assertEquals(listOf(17), exactGroup.removedEntries.map { it.entry.serialNo })
+        assertFalse(exactGroup.isUnsure)
+        assertFalse(exactGroup.isMonthLocked)
+        assertTrue(exactGroup.checkedByDefault)
+        assertEquals(listOf(pathLft.id), exactGroup.testsToMove.map { it.entryTest.testId })
+        assertEquals(listOf(pathCbc.id), exactGroup.testsToDrop.map { it.entryTest.testId })
+
+        val lockedUnsureGroup = scan.groups.first { it.entryDate == "2026-11-10" }
+        assertTrue(lockedUnsureGroup.isUnsure)
+        assertTrue(lockedUnsureGroup.isMonthLocked)
+        assertFalse(lockedUnsureGroup.checkedByDefault)
     }
 }

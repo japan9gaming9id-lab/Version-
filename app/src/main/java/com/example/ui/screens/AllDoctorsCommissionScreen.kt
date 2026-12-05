@@ -403,8 +403,8 @@ fun AllDoctorsCommissionScreen(
                                     highlightColor = MedicoEmerald
                                 )
                                 AllDoctorsMetricBox(
-                                    label = str(R.string.overall_pending),
-                                    value = MoneyUtils.formatPaise(report.totalPendingOverallPaise),
+                                    label = if (report.totalPendingOverallPaise < 0L) str(R.string.overpaid_advance_label) else str(R.string.overall_pending),
+                                    value = MoneyUtils.formatBalanceCell(report.totalPendingOverallPaise, compact = true),
                                     modifier = Modifier.weight(1f),
                                     highlightColor = if (report.totalPendingOverallPaise > 0L) MedicoAmberTertiary else MedicoEmerald
                                 )
@@ -820,8 +820,8 @@ private fun AllDoctorsSummaryRowCard(
                     modifier = Modifier.weight(1f)
                 )
                 RowStatColumn(
-                    label = str(R.string.pending_label),
-                    value = MoneyUtils.formatPaise(row.pendingOverallPaise),
+                    label = if (row.pendingOverallPaise < 0L) str(R.string.overpaid_label) else str(R.string.pending_label),
+                    value = MoneyUtils.formatBalanceCell(row.pendingOverallPaise, compact = true),
                     valueColor = if (row.pendingOverallPaise > 0L) MedicoAmberTertiary else MedicoEmerald,
                     modifier = Modifier.weight(1f)
                 )

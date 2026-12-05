@@ -61,12 +61,14 @@ import com.example.ui.screens.AppLockGateScreen
 import com.example.ui.screens.AppLockSettingsScreen
 import com.example.ui.screens.AuditLogScreen
 import com.example.ui.screens.BackupRestoreScreen
+import com.example.ui.screens.CheckLedgerScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DoctorCommissionScreen
 import com.example.ui.screens.DoctorDebugScreen
 import com.example.ui.screens.DoctorDetailScreen
 import com.example.ui.screens.DoctorsScreen
 import com.example.ui.screens.EntriesScreen
+import com.example.ui.screens.MergeDuplicateEntriesScreen
 import com.example.ui.screens.MonthLockScreen
 import com.example.ui.screens.MoreMenuScreen
 import com.example.ui.screens.MoreRoutes
@@ -97,7 +99,7 @@ private object AppRoutes {
     const val TAB_MORE = "tab_more"
     const val PATIENT_ENTRY_NEW = "patient_entry_new"
     const val PATIENT_ENTRY_EDIT = "patient_entry_edit/{entryId}"
-    const val DOCTOR_DETAIL = "doctor_detail/{doctorId}"
+    const val DOCTOR_DETAIL = "doctor_detail/{doctorId}?tab={tab}"
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -253,7 +255,8 @@ fun MedicoRootApp(viewModel: LabViewModel) {
                                             onOpenAllDoctorsCommission = { navController.navigate(MoreRoutes.ALL_DOCTORS_COMMISSION) },
                                             onOpenScanRegister = { navController.navigate(MoreRoutes.SCAN_REGISTER_PAGES) },
                                             onOpenBackup = { navController.navigate(MoreRoutes.BACKUP_RESTORE) },
-                                            onOpenDoctorDetail = { docId -> navController.navigate("doctor_detail/$docId") },
+                                            onOpenDoctorDetail = { docId -> navController.navigate("doctor_detail/${Uri.encode(docId)}?tab=0") },
+                                            onOpenDoctorLedger = { docId -> navController.navigate("doctor_detail/${Uri.encode(docId)}?tab=1") },
                                             onOpenEntries = { navigateTab(AppRoutes.TAB_ENTRIES) }
                                         )
                                     }
@@ -267,13 +270,16 @@ fun MedicoRootApp(viewModel: LabViewModel) {
                                     composable(AppRoutes.TAB_DOCTORS) {
                                         DoctorsScreen(
                                             viewModel = viewModel,
-                                            onOpenDoctorDetail = { docId -> navController.navigate("doctor_detail/$docId") },
+                                            onOpenDoctorDetail = { docId -> navController.navigate("doctor_detail/${Uri.encode(docId)}?tab=0") },
                                             onOpenDoctorCommission = { navController.navigate(MoreRoutes.DOCTOR_COMMISSION) },
                                             onOpenAllDoctorsCommission = { navController.navigate(MoreRoutes.ALL_DOCTORS_COMMISSION) }
                                         )
                                     }
                                     composable(AppRoutes.TAB_PAYMENTS) {
-                                        PaymentsScreen(viewModel = viewModel)
+                                        PaymentsScreen(
+                                            viewModel = viewModel,
+                                            onOpenDoctorLedger = { docId -> navController.navigate("doctor_detail/${Uri.encode(docId)}?tab=1") }
+                                        )
                                     }
                                     composable(AppRoutes.TAB_MORE) {
                                         MoreMenuScreen(
@@ -304,12 +310,20 @@ fun MedicoRootApp(viewModel: LabViewModel) {
                                     }
                                     composable(
                                         route = AppRoutes.DOCTOR_DETAIL,
-                                        arguments = listOf(navArgument("doctorId") { type = NavType.StringType })
+                                        arguments = listOf(
+                                            navArgument("doctorId") { type = NavType.StringType },
+                                            navArgument("tab") { type = NavType.IntType; defaultValue = 0 }
+                                        )
                                     ) { entry ->
                                         val doctorId = entry.arguments?.getString("doctorId") ?: ""
+                                        val tab = entry.arguments?.getInt("tab") ?: 0
                                         DoctorDetailScreen(
                                             doctorId = doctorId,
                                             viewModel = viewModel,
+                                            initialTab = tab,
+                                            onOpenCheckLedger = { docId ->
+                                                navController.navigate("${MoreRoutes.CHECK_LEDGER}?doctorId=${Uri.encode(docId)}")
+                                            },
                                             onBack = { navController.popBackStack() }
                                         )
                                     }
@@ -391,6 +405,28 @@ fun MedicoRootApp(viewModel: LabViewModel) {
                                     }
                                     composable(MoreRoutes.REMOVE_DUPLICATES) {
                                         RemoveDuplicatesScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                                    }
+                                    composable(MoreRoutes.MERGE_DUPLICATE_ENTRIES) {
+                                        MergeDuplicateEntriesScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                                    }
+                                    composable(
+                                        route = "${MoreRoutes.CHECK_LEDGER}?doctorId={doctorId}",
+                                        arguments = listOf(
+                                            navArgument("doctorId") { type = NavType.StringType; nullable = true; defaultValue = null }
+                                        )
+                                    ) { entry ->
+                                        val doctorIdFilter = entry.arguments?.getString("doctorId")
+                                        CheckLedgerScreen(
+                                            viewModel = viewModel,
+                                            doctorIdFilter = doctorIdFilter,
+                                            onOpenDoctorLedger = { docId ->
+                                                navController.navigate("doctor_detail/${Uri.encode(docId)}?tab=1")
+                                            },
+                                            onOpenMergeDuplicates = {
+                                                navController.navigate(MoreRoutes.MERGE_DUPLICATE_ENTRIES)
+                                            },
+                                            onBack = { navController.popBackStack() }
+                                        )
                                     }
                                     composable(MoreRoutes.DOCTOR_DEBUG) {
                                         DoctorDebugScreen(viewModel = viewModel, onBack = { navController.popBackStack() })

@@ -50,8 +50,8 @@ import com.example.data.model.CommissionRateType
 import com.example.data.repository.EntryMergeRequest
 import com.example.data.repository.EntryTestDraft
 import com.example.domain.CommissionEngine
+import com.example.domain.ExistingEntryMatcher
 import com.example.domain.MoneyUtils
-import com.example.domain.RegisterMatcher
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.MedicoEmerald
 import com.example.ui.theme.str
@@ -88,12 +88,6 @@ fun AddTestsToEntryDialog(
     }
     var showTestPicker by remember { mutableStateOf(false) }
 
-    val existingTestKeys = remember(targetEntry) {
-        targetEntry.tests.map {
-            RegisterMatcher.normalizeToken(it.testNameSnapshot) to it.departmentSnapshot
-        }.toSet()
-    }
-
     val isSelfDoctor = doctor == null
     val overrideType = if (targetEntry.entry.manualOverrideType == CommissionRateType.FIXED) {
         CommissionRateType.NONE
@@ -106,10 +100,22 @@ fun AddTestsToEntryDialog(
         targetEntry.entry.manualOverrideValue
     }
 
-    val addedCommissionResult = remember(doctor, addedTests, doctorRates, settings, overrideType, overrideValue) {
+    val newTestsOnly = remember(addedTests, targetEntry) {
+        addedTests.filter { line ->
+            !ExistingEntryMatcher.isTestAlreadyPresent(
+                testId = line.testId,
+                testName = line.testName,
+                department = line.department,
+                existingTests = targetEntry.tests,
+                allowPathologyXrayFallback = false
+            )
+        }
+    }
+
+    val addedCommissionResult = remember(doctor, newTestsOnly, doctorRates, settings, overrideType, overrideValue) {
         CommissionEngine.calculateEntryCommissions(
             doctor = doctor,
-            lines = addedTests.map {
+            lines = newTestsOnly.map {
                 CommissionEngine.TestLineInput(
                     tempLineId = it.draftId,
                     testId = it.testId,
@@ -135,11 +141,11 @@ fun AddTestsToEntryDialog(
     val errExceedsPrice = str(R.string.commission_exceeds_price_error)
     val errNegative = str(R.string.commission_negative_error)
     val errInvalid = str(R.string.commission_invalid_error)
-    val lineErrorsById = remember(isSelfDoctor, addedTests, lineCommInputs, errExceedsPrice, errNegative, errInvalid) {
+    val lineErrorsById = remember(isSelfDoctor, newTestsOnly, lineCommInputs, errExceedsPrice, errNegative, errInvalid) {
         if (isSelfDoctor) {
             emptyMap()
         } else {
-            addedTests.associate { line ->
+            newTestsOnly.associate { line ->
                 val pair = lineCommInputs[line.draftId]
                 val unit = pair?.first ?: CommissionRateType.FIXED
                 val raw = pair?.second ?: ""
@@ -163,7 +169,7 @@ fun AddTestsToEntryDialog(
     }
     val hasValidationError = lineErrorsById.values.any { !it.isNullOrBlank() }
 
-    val afterTestCount = targetEntry.tests.size + addedTests.size
+    val afterTestCount = targetEntry.tests.size + newTestsOnly.size
     val afterTotalPaise = (
         (targetEntry.entry.totalOriginalPricePaise + addedCommissionResult.totalOriginalPricePaise) -
             targetEntry.entry.discountPaise
@@ -234,8 +240,12 @@ fun AddTestsToEntryDialog(
                         val commText = commPair?.second ?: ""
                         val autoHintPaise = lineComm?.autoCommissionPaise ?: 0L
                         val lineErr = lineErrorsById[line.draftId]
-                        val isDuplicateInExisting = existingTestKeys.contains(
-                            RegisterMatcher.normalizeToken(line.testName) to line.department
+                        val isDuplicateInExisting = ExistingEntryMatcher.isTestAlreadyPresent(
+                            testId = line.testId,
+                            testName = line.testName,
+                            department = line.department,
+                            existingTests = targetEntry.tests,
+                            allowPathologyXrayFallback = false
                         )
 
                         Surface(
@@ -490,12 +500,12 @@ fun AddTestsToEntryDialog(
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(
-                        enabled = addedTests.isNotEmpty() && !hasValidationError,
+                        enabled = newTestsOnly.isNotEmpty() && !hasValidationError,
                         onClick = {
                             onConfirmMerge(
                                 EntryMergeRequest(
                                     targetEntryId = targetEntry.entry.id,
-                                    addedTests = addedTests,
+                                    addedTests = newTestsOnly,
                                     payCommissionNow = settings.autoPayOnEntrySave && payCommissionNow,
                                     autoPayMethod = settings.autoPayMethod
                                 )

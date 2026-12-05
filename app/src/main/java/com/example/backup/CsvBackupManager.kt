@@ -24,9 +24,11 @@ import com.example.data.model.PaymentSource
 import com.example.data.model.TestDepartment
 import com.example.data.model.TestLevel
 import com.example.data.repository.LabRepository
+import com.example.domain.AccountSummaryData
 import com.example.domain.AllDoctorsCommissionReport
 import com.example.domain.DoctorCommissionReport
 import com.example.domain.MoneyUtils
+import com.example.domain.PaymentReportRow
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 
@@ -106,6 +108,12 @@ class CsvBackupManager(
             sb.appendLine(
                 encodeRow(
                     if (report.isAllDoctors) {
+                        val overallLbl = if (report.overallPendingPaise < 0L) "Overpaid Due" else "Pending Due"
+                        val overallVal = if (report.overallPendingPaise < 0L) {
+                            MoneyUtils.formatPaise(-report.overallPendingPaise, false)
+                        } else {
+                            MoneyUtils.formatPaise(report.overallPendingPaise, false)
+                        }
                         listOf(
                             "Total Doctors", report.totalDoctors.toString(),
                             "Total Patients", report.totalPatients.toString(),
@@ -113,17 +121,29 @@ class CsvBackupManager(
                             "Total Billed", MoneyUtils.formatPaise(report.totalBilledPaise, false),
                             "Total Commission", MoneyUtils.formatPaise(report.totalCommissionPaise, false),
                             "Paid (Range)", MoneyUtils.formatPaise(report.paidInRangePaise, false),
-                            "Pending Due", MoneyUtils.formatPaise(report.overallPendingPaise, false)
+                            overallLbl, overallVal
                         )
                     } else {
+                        val rangeLbl = if (report.rangePendingPaise < 0L) "Overpaid (Range)" else "Pending (Range)"
+                        val rangeVal = if (report.rangePendingPaise < 0L) {
+                            MoneyUtils.formatPaise(-report.rangePendingPaise, false)
+                        } else {
+                            MoneyUtils.formatPaise(report.rangePendingPaise, false)
+                        }
+                        val overallLbl = if (report.overallPendingPaise < 0L) "Overpaid (Overall)" else "Pending (Overall)"
+                        val overallVal = if (report.overallPendingPaise < 0L) {
+                            MoneyUtils.formatPaise(-report.overallPendingPaise, false)
+                        } else {
+                            MoneyUtils.formatPaise(report.overallPendingPaise, false)
+                        }
                         listOf(
                             "Total Patients", report.totalPatients.toString(),
                             "Total Tests", report.totalTests.toString(),
                             "Total Billed", MoneyUtils.formatPaise(report.totalBilledPaise, false),
                             "Total Commission", MoneyUtils.formatPaise(report.totalCommissionPaise, false),
                             "Paid (Range)", MoneyUtils.formatPaise(report.paidInRangePaise, false),
-                            "Pending (Range)", MoneyUtils.formatPaise(report.rangePendingPaise, false),
-                            "Pending (Overall)", MoneyUtils.formatPaise(report.overallPendingPaise, false)
+                            rangeLbl, rangeVal,
+                            overallLbl, overallVal
                         )
                     }
                 )
@@ -215,6 +235,7 @@ class CsvBackupManager(
                         )
                     )
                 }
+                appendAccountSummaryAndPaymentsCsv(sb, report.accountSummary, report.paymentsInRange, includeDoctorColumn = true)
                 return sb.toString()
             }
 
@@ -278,6 +299,7 @@ class CsvBackupManager(
                         )
                     )
                 }
+                appendAccountSummaryAndPaymentsCsv(sb, report.accountSummary, report.paymentsInRange, includeDoctorColumn = true)
                 return sb.toString()
             }
 
@@ -333,6 +355,7 @@ class CsvBackupManager(
                     )
                 )
             }
+            appendAccountSummaryAndPaymentsCsv(sb, report.accountSummary, report.paymentsInRange, includeDoctorColumn = false)
             return sb.toString()
         }
 
@@ -350,6 +373,12 @@ class CsvBackupManager(
                     )
                 )
             )
+            val overallLbl = if (report.totalPendingOverallPaise < 0L) "Overpaid (Overall)" else "Pending (Overall)"
+            val overallVal = if (report.totalPendingOverallPaise < 0L) {
+                MoneyUtils.formatPaise(-report.totalPendingOverallPaise, false)
+            } else {
+                MoneyUtils.formatPaise(report.totalPendingOverallPaise, false)
+            }
             sb.appendLine(
                 encodeRow(
                     listOf(
@@ -359,7 +388,7 @@ class CsvBackupManager(
                         "Total Billed", MoneyUtils.formatPaise(report.totalBilledPaise, false),
                         "Total Commission", MoneyUtils.formatPaise(report.totalCommissionPaise, false),
                         "Paid (Range)", MoneyUtils.formatPaise(report.totalPaidInRangePaise, false),
-                        "Pending (Overall)", MoneyUtils.formatPaise(report.totalPendingOverallPaise, false)
+                        overallLbl, overallVal
                     )
                 )
             )
@@ -380,6 +409,11 @@ class CsvBackupManager(
                 )
             )
             report.rows.forEach { row ->
+                val pendingCell = if (row.pendingOverallPaise < 0L) {
+                    "Overpaid ${MoneyUtils.paiseToEditableRupees(-row.pendingOverallPaise)}"
+                } else {
+                    MoneyUtils.paiseToEditableRupees(row.pendingOverallPaise)
+                }
                 sb.appendLine(
                     encodeRow(
                         listOf(
@@ -391,12 +425,17 @@ class CsvBackupManager(
                             MoneyUtils.paiseToEditableRupees(row.billedPaise),
                             MoneyUtils.paiseToEditableRupees(row.commissionPaise),
                             MoneyUtils.paiseToEditableRupees(row.paidInRangePaise),
-                            MoneyUtils.paiseToEditableRupees(row.pendingOverallPaise)
+                            pendingCell
                         )
                     )
                 )
             }
             if (report.rows.isNotEmpty()) {
+                val grandPendingCell = if (report.totalPendingOverallPaise < 0L) {
+                    "Overpaid ${MoneyUtils.paiseToEditableRupees(-report.totalPendingOverallPaise)}"
+                } else {
+                    MoneyUtils.paiseToEditableRupees(report.totalPendingOverallPaise)
+                }
                 sb.appendLine(
                     encodeRow(
                         listOf(
@@ -408,12 +447,80 @@ class CsvBackupManager(
                             MoneyUtils.paiseToEditableRupees(report.totalBilledPaise),
                             MoneyUtils.paiseToEditableRupees(report.totalCommissionPaise),
                             MoneyUtils.paiseToEditableRupees(report.totalPaidInRangePaise),
-                            MoneyUtils.paiseToEditableRupees(report.totalPendingOverallPaise)
+                            grandPendingCell
                         )
                     )
                 )
             }
+            appendAccountSummaryAndPaymentsCsv(sb, report.accountSummary, report.paymentsInRange, includeDoctorColumn = true)
             return sb.toString()
+        }
+
+        private fun appendAccountSummaryAndPaymentsCsv(
+            sb: StringBuilder,
+            summary: AccountSummaryData,
+            paymentsInRange: List<PaymentReportRow>,
+            includeDoctorColumn: Boolean
+        ) {
+            sb.appendLine()
+            sb.appendLine(encodeRow(listOf("Account summary")))
+            val balColLabel = if (summary.overallPendingPaise < 0L) "Overpaid" else "Pending"
+            val balColVal = if (summary.overallPendingPaise < 0L) {
+                "Overpaid ${MoneyUtils.paiseToEditableRupees(-summary.overallPendingPaise)}"
+            } else {
+                MoneyUtils.paiseToEditableRupees(summary.overallPendingPaise)
+            }
+            sb.appendLine(
+                encodeRow(
+                    listOf("Opening", "Commission (All Time)", "Paid (All Time Net)", "Reversals", balColLabel)
+                )
+            )
+            sb.appendLine(
+                encodeRow(
+                    listOf(
+                        MoneyUtils.paiseToEditableRupees(summary.openingBalancePaise),
+                        MoneyUtils.paiseToEditableRupees(summary.allTimeCommissionPaise),
+                        MoneyUtils.paiseToEditableRupees(summary.allTimePaidNetPaise),
+                        MoneyUtils.paiseToEditableRupees(summary.allTimeReversalsPaise),
+                        balColVal
+                    )
+                )
+            )
+            sb.appendLine()
+            sb.appendLine(encodeRow(listOf("Payments in range")))
+            sb.appendLine(
+                encodeRow(
+                    if (includeDoctorColumn) {
+                        listOf("Date", "Method", "Amount", "Doctor", "Reference", "Type")
+                    } else {
+                        listOf("Date", "Method", "Amount", "Reference", "Type")
+                    }
+                )
+            )
+            paymentsInRange.forEach { p ->
+                sb.appendLine(
+                    encodeRow(
+                        if (includeDoctorColumn) {
+                            listOf(
+                                p.paymentDate,
+                                p.method,
+                                MoneyUtils.paiseToEditableRupees(p.amountPaise),
+                                p.doctorName,
+                                p.reference,
+                                p.typeLabel
+                            )
+                        } else {
+                            listOf(
+                                p.paymentDate,
+                                p.method,
+                                MoneyUtils.paiseToEditableRupees(p.amountPaise),
+                                p.reference,
+                                p.typeLabel
+                            )
+                        }
+                    )
+                )
+            }
         }
 
         internal fun encodeRow(fields: List<String>): String {

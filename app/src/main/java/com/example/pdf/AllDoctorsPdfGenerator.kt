@@ -385,7 +385,7 @@ object AllDoctorsPdfGenerator {
                         billedText = MoneyUtils.formatPaise(item.row.billedPaise),
                         commText = MoneyUtils.formatPaise(item.row.commissionPaise),
                         paidText = MoneyUtils.formatPaise(item.row.paidInRangePaise),
-                        pendingText = MoneyUtils.formatPaise(item.row.pendingOverallPaise),
+                        pendingText = MoneyUtils.formatBalanceCell(item.row.pendingOverallPaise, compact = true),
                         zebra = item.zebra,
                         height = h
                     )
@@ -398,14 +398,14 @@ object AllDoctorsPdfGenerator {
                         billedText = MoneyUtils.formatPaise(item.totalBilledPaise),
                         commText = MoneyUtils.formatPaise(item.totalCommissionPaise),
                         paidText = MoneyUtils.formatPaise(item.totalPaidInRangePaise),
-                        pendingText = MoneyUtils.formatPaise(item.totalPendingOverallPaise),
+                        pendingText = MoneyUtils.formatBalanceCell(item.totalPendingOverallPaise, compact = true),
                         pendingPositive = item.totalPendingOverallPaise > 0L
                     )
                 }
             }
         }
 
-        val pages = DoctorStatementPdfGenerator.paginateByHeight(
+        val mainPages = DoctorStatementPdfGenerator.paginateByHeight(
             items = measuredItems,
             heightOf = { it.height },
             page1StartY = PAGE_1_START_Y,
@@ -413,6 +413,19 @@ object AllDoctorsPdfGenerator {
             tableHeaderHeight = TABLE_HEADER_HEIGHT,
             maxBodyY = MAX_BODY_Y,
             isTrailingSummary = { it is MeasuredSummaryItem.GrandTotal }
+        )
+
+        val pages = PdfAccountAndPaymentsHelper.appendTrailingSections(
+            mainPages = mainPages,
+            mainHeightOf = { it.height },
+            accountSummary = report.accountSummary,
+            payments = report.paymentsInRange,
+            contentWidth = CONTENT_WIDTH,
+            showDoctorColumn = true,
+            page1StartY = PAGE_1_START_Y,
+            nextPageStartY = NEXT_PAGE_START_Y,
+            tableHeaderHeight = TABLE_HEADER_HEIGHT,
+            maxBodyY = MAX_BODY_Y
         )
 
         val zebraPaint = Paint().apply { color = Color.parseColor("#F8FAFC") }
@@ -451,88 +464,115 @@ object AllDoctorsPdfGenerator {
                     )
 
                     var y = if (pageObj.pageNumber == 1) PAGE_1_START_Y else NEXT_PAGE_START_Y
-                    drawTableHeaderRow(canvas, y, summaryColWidths, summaryColTitles, rightAlignFromIndex = 2)
-                    y += TABLE_HEADER_HEIGHT
+                    val drawMainHeader = pageObj.mainItems.isNotEmpty() || (pageObj.pageNumber == 1 && measuredItems.isEmpty())
+                    if (drawMainHeader) {
+                        drawTableHeaderRow(canvas, y, summaryColWidths, summaryColTitles, rightAlignFromIndex = 2)
+                        y += TABLE_HEADER_HEIGHT
 
-                    if (pageObj.rows.isEmpty()) {
-                        val emptyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                            color = Color.parseColor("#64748B")
-                            textSize = 10f
-                        }
-                        canvas.drawText("No doctor entries in selected period.", MARGIN + 8f, y + 22f, emptyPaint)
-                    } else {
-                        pageObj.rows.forEach { item ->
-                            when (item) {
-                                is MeasuredSummaryItem.DoctorRow -> {
-                                    if (item.zebra) {
-                                        canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + item.height, zebraPaint)
-                                    }
-                                    canvas.drawLine(MARGIN, y + item.height, PAGE_WIDTH - MARGIN, y + item.height, rowLinePaint)
-
-                                    val textBaseY = y + 13.5f
-                                    canvas.drawText(item.srText, colOffsets[0] + 3f, textBaseY, leftCellPaint)
-
-                                    canvas.save()
-                                    canvas.translate(colOffsets[1] + 3f, y + 5f)
-                                    item.doctorLayout.draw(canvas)
-                                    canvas.restore()
-
-                                    canvas.drawText(item.ptsText, colOffsets[3] - 3f, textBaseY, numPaint)
-                                    canvas.drawText(item.testsText, colOffsets[4] - 3f, textBaseY, numPaint)
-                                    canvas.drawText(item.billedText, colOffsets[5] - 3f, textBaseY, numPaint)
-
-                                    boldNumPaint.color = Color.parseColor("#0B4F6C")
-                                    canvas.drawText(item.commText, colOffsets[6] - 3f, textBaseY, boldNumPaint)
-
-                                    numPaint.color = Color.parseColor("#047857")
-                                    canvas.drawText(item.paidText, colOffsets[7] - 3f, textBaseY, numPaint)
-                                    numPaint.color = Color.parseColor("#0F172A")
-
-                                    boldNumPaint.color = if (item.row.pendingOverallPaise > 0L) {
-                                        Color.parseColor("#B45309")
-                                    } else {
-                                        Color.parseColor("#047857")
-                                    }
-                                    canvas.drawText(item.pendingText, colOffsets[8] - 3f, textBaseY, boldNumPaint)
-                                }
-                                is MeasuredSummaryItem.GrandTotal -> {
-                                    canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + item.height, grandBgPaint)
-                                    canvas.drawLine(MARGIN, y + item.height, PAGE_WIDTH - MARGIN, y + item.height, grandLinePaint)
-
-                                    val textBaseY = y + 16f
-                                    leftCellPaint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                                    leftCellPaint.textSize = 8.2f
-                                    val safeGrandLabel = TextUtils.ellipsize(
-                                        item.label,
-                                        TextPaint(leftCellPaint),
-                                        summaryColWidths[1] - 6f,
-                                        TextUtils.TruncateAt.END
-                                    ).toString()
-                                    canvas.drawText(safeGrandLabel, colOffsets[1] + 3f, textBaseY, leftCellPaint)
-                                    leftCellPaint.typeface = Typeface.DEFAULT
-                                    leftCellPaint.textSize = 7.9f
-
-                                    boldNumPaint.color = Color.parseColor("#0F172A")
-                                    canvas.drawText(item.ptsText, colOffsets[3] - 3f, textBaseY, boldNumPaint)
-                                    canvas.drawText(item.testsText, colOffsets[4] - 3f, textBaseY, boldNumPaint)
-                                    canvas.drawText(item.billedText, colOffsets[5] - 3f, textBaseY, boldNumPaint)
-
-                                    boldNumPaint.color = Color.parseColor("#0B4F6C")
-                                    canvas.drawText(item.commText, colOffsets[6] - 3f, textBaseY, boldNumPaint)
-
-                                    boldNumPaint.color = Color.parseColor("#047857")
-                                    canvas.drawText(item.paidText, colOffsets[7] - 3f, textBaseY, boldNumPaint)
-
-                                    boldNumPaint.color = if (item.pendingPositive) {
-                                        Color.parseColor("#B45309")
-                                    } else {
-                                        Color.parseColor("#047857")
-                                    }
-                                    canvas.drawText(item.pendingText, colOffsets[8] - 3f, textBaseY, boldNumPaint)
-                                }
+                        if (pageObj.mainItems.isEmpty()) {
+                            val emptyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                color = Color.parseColor("#64748B")
+                                textSize = 10f
                             }
-                            y += item.height
+                            canvas.drawText("No doctor entries in selected period.", MARGIN + 8f, y + 22f, emptyPaint)
+                            y += 36f
+                        } else {
+                            pageObj.mainItems.forEach { item ->
+                                when (item) {
+                                    is MeasuredSummaryItem.DoctorRow -> {
+                                        if (item.zebra) {
+                                            canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + item.height, zebraPaint)
+                                        }
+                                        canvas.drawLine(MARGIN, y + item.height, PAGE_WIDTH - MARGIN, y + item.height, rowLinePaint)
+
+                                        val textBaseY = y + 13.5f
+                                        canvas.drawText(item.srText, colOffsets[0] + 3f, textBaseY, leftCellPaint)
+
+                                        canvas.save()
+                                        canvas.translate(colOffsets[1] + 3f, y + 5f)
+                                        item.doctorLayout.draw(canvas)
+                                        canvas.restore()
+
+                                        canvas.drawText(item.ptsText, colOffsets[3] - 3f, textBaseY, numPaint)
+                                        canvas.drawText(item.testsText, colOffsets[4] - 3f, textBaseY, numPaint)
+                                        canvas.drawText(item.billedText, colOffsets[5] - 3f, textBaseY, numPaint)
+
+                                        boldNumPaint.color = Color.parseColor("#0B4F6C")
+                                        canvas.drawText(item.commText, colOffsets[6] - 3f, textBaseY, boldNumPaint)
+
+                                        numPaint.color = Color.parseColor("#047857")
+                                        canvas.drawText(item.paidText, colOffsets[7] - 3f, textBaseY, numPaint)
+                                        numPaint.color = Color.parseColor("#0F172A")
+
+                                        boldNumPaint.color = if (item.row.pendingOverallPaise > 0L) {
+                                            Color.parseColor("#B45309")
+                                        } else {
+                                            Color.parseColor("#047857")
+                                        }
+                                        val safePending = TextUtils.ellipsize(
+                                            item.pendingText,
+                                            TextPaint(boldNumPaint),
+                                            summaryColWidths[7] - 5f,
+                                            TextUtils.TruncateAt.END
+                                        ).toString()
+                                        canvas.drawText(safePending, colOffsets[8] - 3f, textBaseY, boldNumPaint)
+                                    }
+                                    is MeasuredSummaryItem.GrandTotal -> {
+                                        canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + item.height, grandBgPaint)
+                                        canvas.drawLine(MARGIN, y + item.height, PAGE_WIDTH - MARGIN, y + item.height, grandLinePaint)
+
+                                        val textBaseY = y + 16f
+                                        leftCellPaint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                                        leftCellPaint.textSize = 8.2f
+                                        val safeGrandLabel = TextUtils.ellipsize(
+                                            item.label,
+                                            TextPaint(leftCellPaint),
+                                            summaryColWidths[1] - 6f,
+                                            TextUtils.TruncateAt.END
+                                        ).toString()
+                                        canvas.drawText(safeGrandLabel, colOffsets[1] + 3f, textBaseY, leftCellPaint)
+                                        leftCellPaint.typeface = Typeface.DEFAULT
+                                        leftCellPaint.textSize = 7.9f
+
+                                        boldNumPaint.color = Color.parseColor("#0F172A")
+                                        canvas.drawText(item.ptsText, colOffsets[3] - 3f, textBaseY, boldNumPaint)
+                                        canvas.drawText(item.testsText, colOffsets[4] - 3f, textBaseY, boldNumPaint)
+                                        canvas.drawText(item.billedText, colOffsets[5] - 3f, textBaseY, boldNumPaint)
+
+                                        boldNumPaint.color = Color.parseColor("#0B4F6C")
+                                        canvas.drawText(item.commText, colOffsets[6] - 3f, textBaseY, boldNumPaint)
+
+                                        boldNumPaint.color = Color.parseColor("#047857")
+                                        canvas.drawText(item.paidText, colOffsets[7] - 3f, textBaseY, boldNumPaint)
+
+                                        boldNumPaint.color = if (item.pendingPositive) {
+                                            Color.parseColor("#B45309")
+                                        } else {
+                                            Color.parseColor("#047857")
+                                        }
+                                        val safeGrandPending = TextUtils.ellipsize(
+                                            item.pendingText,
+                                            TextPaint(boldNumPaint),
+                                            summaryColWidths[7] - 5f,
+                                            TextUtils.TruncateAt.END
+                                        ).toString()
+                                        canvas.drawText(safeGrandPending, colOffsets[8] - 3f, textBaseY, boldNumPaint)
+                                    }
+                                }
+                                y += item.height
+                            }
+                            y += 10f
                         }
+                    }
+
+                    if (pageObj.trailingItems.isNotEmpty()) {
+                        PdfAccountAndPaymentsHelper.drawTrailingItems(
+                            canvas = canvas,
+                            items = pageObj.trailingItems,
+                            margin = MARGIN,
+                            pageWidth = PAGE_WIDTH,
+                            startY = y
+                        )
                     }
 
                     drawFooter(canvas, pageObj.pageFooterLabel())
@@ -592,7 +632,12 @@ object AllDoctorsPdfGenerator {
                         .setEllipsize(TextUtils.TruncateAt.END)
                         .build()
                     val h = (layout.height.toFloat() + 10f).coerceAtLeast(22f)
-                    val meta = "${item.patientCount} pts  |  ${item.testCount} tests  |  Paid: ${MoneyUtils.formatPaise(item.paidInRangePaise)}  |  Pending: ${MoneyUtils.formatPaise(item.pendingOverallPaise)}"
+                    val pendingMetaStr = if (item.pendingOverallPaise < 0L) {
+                        "Overpaid: ${MoneyUtils.formatPaise(-item.pendingOverallPaise)}"
+                    } else {
+                        "Pending: ${MoneyUtils.formatPaise(item.pendingOverallPaise)}"
+                    }
+                    val meta = "${item.patientCount} pts  |  ${item.testCount} tests  |  Paid: ${MoneyUtils.formatPaise(item.paidInRangePaise)}  |  $pendingMetaStr"
                     MeasuredDetailedItem.DoctorHeading(
                         titleLayout = layout,
                         rightMeta = meta,
@@ -634,8 +679,13 @@ object AllDoctorsPdfGenerator {
                     )
                 }
                 is DetailedPdfItem.DoctorTotal -> {
+                    val pendingTotStr = if (item.pendingOverallPaise < 0L) {
+                        "Overpaid: ${MoneyUtils.formatPaise(-item.pendingOverallPaise)}"
+                    } else {
+                        "Pending: ${MoneyUtils.formatPaise(item.pendingOverallPaise)}"
+                    }
                     MeasuredDetailedItem.DoctorTotal(
-                        label = "Doctor Total (${item.patientCount} pts, ${item.testCount} tests) • Paid: ${MoneyUtils.formatPaise(item.paidInRangePaise)} • Pending: ${MoneyUtils.formatPaise(item.pendingOverallPaise)}",
+                        label = "Doctor Total (${item.patientCount} pts, ${item.testCount} tests) • Paid: ${MoneyUtils.formatPaise(item.paidInRangePaise)} • $pendingTotStr",
                         billedText = MoneyUtils.formatPaise(item.billedPaise),
                         commText = MoneyUtils.formatPaise(item.commissionPaise)
                     )
@@ -650,11 +700,24 @@ object AllDoctorsPdfGenerator {
             }
         }
 
-        val pages = paginateDetailedItems(
+        val mainPages = paginateDetailedItems(
             items = measuredItems,
             heightOf = { it.height },
             isHeading = { it is MeasuredDetailedItem.DoctorHeading },
             isTrailingSummary = { it is MeasuredDetailedItem.GrandTotal },
+            page1StartY = PAGE_1_START_Y,
+            nextPageStartY = NEXT_PAGE_START_Y,
+            tableHeaderHeight = TABLE_HEADER_HEIGHT,
+            maxBodyY = MAX_BODY_Y
+        )
+
+        val pages = PdfAccountAndPaymentsHelper.appendTrailingSections(
+            mainPages = mainPages,
+            mainHeightOf = { it.height },
+            accountSummary = report.accountSummary,
+            payments = report.paymentsInRange,
+            contentWidth = CONTENT_WIDTH,
+            showDoctorColumn = true,
             page1StartY = PAGE_1_START_Y,
             nextPageStartY = NEXT_PAGE_START_Y,
             tableHeaderHeight = TABLE_HEADER_HEIGHT,
@@ -721,70 +784,85 @@ object AllDoctorsPdfGenerator {
                     )
 
                     var y = if (pageObj.pageNumber == 1) PAGE_1_START_Y else NEXT_PAGE_START_Y
-                    drawTableHeaderRow(canvas, y, detailedColWidths, detailedColTitles, rightAlignFromIndex = 4)
-                    y += TABLE_HEADER_HEIGHT
+                    val drawMainHeader = pageObj.mainItems.isNotEmpty() || (pageObj.pageNumber == 1 && measuredItems.isEmpty())
+                    if (drawMainHeader) {
+                        drawTableHeaderRow(canvas, y, detailedColWidths, detailedColTitles, rightAlignFromIndex = 4)
+                        y += TABLE_HEADER_HEIGHT
 
-                    if (pageObj.rows.isEmpty()) {
-                        val emptyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                            color = Color.parseColor("#64748B")
-                            textSize = 10f
-                        }
-                        canvas.drawText("No doctor entries in selected period.", MARGIN + 8f, y + 22f, emptyPaint)
-                    } else {
-                        pageObj.rows.forEach { item ->
-                            when (item) {
-                                is MeasuredDetailedItem.DoctorHeading -> {
-                                    canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + item.height, headingBgPaint)
-                                    canvas.drawLine(MARGIN, y + item.height, PAGE_WIDTH - MARGIN, y + item.height, headingBorderPaint)
-                                    canvas.save()
-                                    canvas.translate(MARGIN + 5f, y + 4.5f)
-                                    item.titleLayout.draw(canvas)
-                                    canvas.restore()
-                                    canvas.drawText(item.rightMeta, PAGE_WIDTH - MARGIN - 5f, y + 14.5f, headingMetaPaint)
-                                }
-                                is MeasuredDetailedItem.PatientRow -> {
-                                    if (item.zebra) {
-                                        canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + item.height, zebraPaint)
-                                    }
-                                    canvas.drawLine(MARGIN, y + item.height, PAGE_WIDTH - MARGIN, y + item.height, rowLinePaint)
-                                    var x = MARGIN
-                                    item.layouts.forEachIndexed { idx, layout ->
-                                        canvas.save()
-                                        canvas.translate(x + 3f, y + 4.5f)
-                                        layout.draw(canvas)
-                                        canvas.restore()
-                                        x += detailedColWidths[idx]
-                                    }
-                                }
-                                is MeasuredDetailedItem.DoctorTotal -> {
-                                    canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + item.height, docTotalBgPaint)
-                                    canvas.drawLine(MARGIN, y + item.height, PAGE_WIDTH - MARGIN, y + item.height, docTotalLinePaint)
-                                    val maxLabelW = detailedColWidths[0] + detailedColWidths[1] + detailedColWidths[2] + detailedColWidths[3] - 12f
-                                    val safeLabel = TextUtils.ellipsize(item.label, TextPaint(docTotalLabelPaint), maxLabelW, TextUtils.TruncateAt.END).toString()
-                                    canvas.drawText(safeLabel, MARGIN + 6f, y + 14f, docTotalLabelPaint)
-                                    val priceRightX = PAGE_WIDTH - MARGIN - detailedColWidths[5] - 3f
-                                    val commRightX = PAGE_WIDTH - MARGIN - 3f
-                                    docTotalRightPaint.color = Color.parseColor("#0F172A")
-                                    canvas.drawText(item.billedText, priceRightX, y + 14f, docTotalRightPaint)
-                                    docTotalRightPaint.color = Color.parseColor("#0B4F6C")
-                                    canvas.drawText(item.commText, commRightX, y + 14f, docTotalRightPaint)
-                                }
-                                is MeasuredDetailedItem.GrandTotal -> {
-                                    canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + item.height, grandBgPaint)
-                                    canvas.drawLine(MARGIN, y + item.height, PAGE_WIDTH - MARGIN, y + item.height, grandLinePaint)
-                                    val maxLabelW = detailedColWidths[0] + detailedColWidths[1] + detailedColWidths[2] + detailedColWidths[3] - 12f
-                                    val safeLabel = TextUtils.ellipsize(item.label, TextPaint(grandLabelPaint), maxLabelW, TextUtils.TruncateAt.END).toString()
-                                    canvas.drawText(safeLabel, MARGIN + 6f, y + 16.5f, grandLabelPaint)
-                                    val priceRightX = PAGE_WIDTH - MARGIN - detailedColWidths[5] - 3f
-                                    val commRightX = PAGE_WIDTH - MARGIN - 3f
-                                    grandRightPaint.color = Color.parseColor("#0F172A")
-                                    canvas.drawText(item.billedText, priceRightX, y + 16.5f, grandRightPaint)
-                                    grandRightPaint.color = Color.parseColor("#0B4F6C")
-                                    canvas.drawText(item.commText, commRightX, y + 16.5f, grandRightPaint)
-                                }
+                        if (pageObj.mainItems.isEmpty()) {
+                            val emptyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                color = Color.parseColor("#64748B")
+                                textSize = 10f
                             }
-                            y += item.height
+                            canvas.drawText("No doctor entries in selected period.", MARGIN + 8f, y + 22f, emptyPaint)
+                            y += 36f
+                        } else {
+                            pageObj.mainItems.forEach { item ->
+                                when (item) {
+                                    is MeasuredDetailedItem.DoctorHeading -> {
+                                        canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + item.height, headingBgPaint)
+                                        canvas.drawLine(MARGIN, y + item.height, PAGE_WIDTH - MARGIN, y + item.height, headingBorderPaint)
+                                        canvas.save()
+                                        canvas.translate(MARGIN + 5f, y + 4.5f)
+                                        item.titleLayout.draw(canvas)
+                                        canvas.restore()
+                                        canvas.drawText(item.rightMeta, PAGE_WIDTH - MARGIN - 5f, y + 14.5f, headingMetaPaint)
+                                    }
+                                    is MeasuredDetailedItem.PatientRow -> {
+                                        if (item.zebra) {
+                                            canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + item.height, zebraPaint)
+                                        }
+                                        canvas.drawLine(MARGIN, y + item.height, PAGE_WIDTH - MARGIN, y + item.height, rowLinePaint)
+                                        var x = MARGIN
+                                        item.layouts.forEachIndexed { idx, layout ->
+                                            canvas.save()
+                                            canvas.translate(x + 3f, y + 4.5f)
+                                            layout.draw(canvas)
+                                            canvas.restore()
+                                            x += detailedColWidths[idx]
+                                        }
+                                    }
+                                    is MeasuredDetailedItem.DoctorTotal -> {
+                                        canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + item.height, docTotalBgPaint)
+                                        canvas.drawLine(MARGIN, y + item.height, PAGE_WIDTH - MARGIN, y + item.height, docTotalLinePaint)
+                                        val maxLabelW = detailedColWidths[0] + detailedColWidths[1] + detailedColWidths[2] + detailedColWidths[3] - 12f
+                                        val safeLabel = TextUtils.ellipsize(item.label, TextPaint(docTotalLabelPaint), maxLabelW, TextUtils.TruncateAt.END).toString()
+                                        canvas.drawText(safeLabel, MARGIN + 6f, y + 14f, docTotalLabelPaint)
+                                        val priceRightX = PAGE_WIDTH - MARGIN - detailedColWidths[5] - 3f
+                                        val commRightX = PAGE_WIDTH - MARGIN - 3f
+                                        docTotalRightPaint.color = Color.parseColor("#0F172A")
+                                        canvas.drawText(item.billedText, priceRightX, y + 14f, docTotalRightPaint)
+                                        docTotalRightPaint.color = Color.parseColor("#0B4F6C")
+                                        canvas.drawText(item.commText, commRightX, y + 14f, docTotalRightPaint)
+                                    }
+                                    is MeasuredDetailedItem.GrandTotal -> {
+                                        canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + item.height, grandBgPaint)
+                                        canvas.drawLine(MARGIN, y + item.height, PAGE_WIDTH - MARGIN, y + item.height, grandLinePaint)
+                                        val maxLabelW = detailedColWidths[0] + detailedColWidths[1] + detailedColWidths[2] + detailedColWidths[3] - 12f
+                                        val safeLabel = TextUtils.ellipsize(item.label, TextPaint(grandLabelPaint), maxLabelW, TextUtils.TruncateAt.END).toString()
+                                        canvas.drawText(safeLabel, MARGIN + 6f, y + 16.5f, grandLabelPaint)
+                                        val priceRightX = PAGE_WIDTH - MARGIN - detailedColWidths[5] - 3f
+                                        val commRightX = PAGE_WIDTH - MARGIN - 3f
+                                        grandRightPaint.color = Color.parseColor("#0F172A")
+                                        canvas.drawText(item.billedText, priceRightX, y + 16.5f, grandRightPaint)
+                                        grandRightPaint.color = Color.parseColor("#0B4F6C")
+                                        canvas.drawText(item.commText, commRightX, y + 16.5f, grandRightPaint)
+                                    }
+                                }
+                                y += item.height
+                            }
+                            y += 10f
                         }
+                    }
+
+                    if (pageObj.trailingItems.isNotEmpty()) {
+                        PdfAccountAndPaymentsHelper.drawTrailingItems(
+                            canvas = canvas,
+                            items = pageObj.trailingItems,
+                            margin = MARGIN,
+                            pageWidth = PAGE_WIDTH,
+                            startY = y
+                        )
                     }
 
                     drawFooter(canvas, pageObj.pageFooterLabel())
@@ -901,12 +979,15 @@ object AllDoctorsPdfGenerator {
             // Row 2: 3 cards
             val row2Y = 142f
             val boxW2 = (CONTENT_WIDTH - gap * 2) / 3f
+            val thirdLabel = MoneyUtils.pendingLabelFor(report.totalPendingOverallPaise, "Pending (Overall)", compact = true) +
+                if (report.totalPendingOverallPaise < 0L) " (Overall)" else ""
+            val thirdValue = MoneyUtils.formatBalanceCell(report.totalPendingOverallPaise, compact = true)
             val row2Metrics = listOf(
                 Triple("Total Commission", MoneyUtils.formatPaise(report.totalCommissionPaise), Color.parseColor("#0B4F6C")),
                 Triple("Paid (In Range)", MoneyUtils.formatPaise(report.totalPaidInRangePaise), Color.parseColor("#047857")),
                 Triple(
-                    "Pending (Overall)",
-                    MoneyUtils.formatPaise(report.totalPendingOverallPaise),
+                    thirdLabel,
+                    thirdValue,
                     if (report.totalPendingOverallPaise > 0L) Color.parseColor("#B45309") else Color.parseColor("#047857")
                 )
             )

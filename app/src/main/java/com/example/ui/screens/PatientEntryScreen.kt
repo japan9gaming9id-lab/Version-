@@ -70,11 +70,13 @@ import com.example.data.model.PaymentSource
 import com.example.data.model.TestDepartment
 import com.example.data.repository.EntrySaveRequest
 import com.example.data.repository.EntryTestDraft
+import com.example.data.repository.PatientEntrySaveOutcome
 import com.example.domain.CommissionEngine
 import com.example.domain.DateUtils
 import com.example.domain.DoctorCommissionCalculator
 import com.example.domain.ExistingEntryMatcher
 import com.example.domain.MoneyUtils
+import com.example.domain.NewEntryFormExistingMatch
 import com.example.ui.LabViewModel
 import com.example.ui.components.AddTestsToEntryDialog
 import com.example.ui.components.CommissionUnitToggle
@@ -150,6 +152,9 @@ fun PatientEntryScreen(
     var isDateValid by remember { mutableStateOf(true) }
     var dismissedSameDayEntryIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var addTestsTargetEntry by remember { mutableStateOf<PatientEntryWithDetails?>(null) }
+    var pendingMergeChoiceMatches by remember { mutableStateOf<List<NewEntryFormExistingMatch>?>(null) }
+    var selectedChoiceTargetId by remember { mutableStateOf<String?>(null) }
+    var pendingSaveRequest by remember { mutableStateOf<EntrySaveRequest?>(null) }
 
     LaunchedEffect(settings.autoPayOnEntrySave, editingEntryId, existingHasActiveAutoPayment) {
         if (!payCheckboxTouched) {
@@ -336,6 +341,9 @@ fun PatientEntryScreen(
     val visibleSameDayMatch = remember(sameDayMatch, dismissedSameDayEntryIds) {
         sameDayMatch?.takeIf { it.targetEntry.entry.id !in dismissedSameDayEntryIds }
     }
+    val msgMergedFmt = str(R.string.new_entry_merged_fmt)
+    val msgMergedWithSkippedFmt = str(R.string.new_entry_merged_with_skipped_fmt)
+    val msgAlreadyEnteredFmt = str(R.string.new_entry_already_entered_fmt)
 
     val handleBack = {
         if (isDirty) showDiscardDialog = true else onBack()
@@ -1091,33 +1099,74 @@ fun PatientEntryScreen(
                             firstLineError != null -> errorMessage = firstLineError
                             else -> {
                                 errorMessage = null
-                                viewModel.savePatientEntry(
-                                    request = EntrySaveRequest(
-                                        existingEntryId = editingEntryId,
-                                        entryDate = entryDate,
-                                        patientName = patientName,
-                                        patientAge = patientAge.toIntOrNull(),
-                                        patientGender = patientGender,
-                                        patientMobile = patientMobile,
-                                        doctorId = selectedDoctorId,
-                                        tests = selectedTests,
-                                        discountPaise = discountPaise,
-                                        manualOverrideType = overrideType,
-                                        manualOverrideValue = overrideValue,
-                                        notes = notes,
-                                        payCommissionNow = settings.autoPayOnEntrySave && payCommissionNow,
-                                        autoPayMethod = settings.autoPayMethod
-                                    ),
-                                    onSuccess = { result ->
-                                        isDirty = false
-                                        if (result.autoPaidPaise > 0L) {
-                                            viewModel.emitMessage(
-                                                "Entry saved. Commission ${MoneyUtils.formatPaise(result.autoPaidPaise)} paid to ${result.details.entry.doctorNameSnapshot}"
-                                            )
-                                        } else {
-                                            viewModel.emitMessage("Saved Serial #${result.details.entry.serialNo}")
+                                val request = EntrySaveRequest(
+                                    existingEntryId = editingEntryId,
+                                    entryDate = entryDate,
+                                    patientName = patientName,
+                                    patientAge = patientAge.toIntOrNull(),
+                                    patientGender = patientGender,
+                                    patientMobile = patientMobile,
+                                    doctorId = selectedDoctorId,
+                                    tests = selectedTests,
+                                    discountPaise = discountPaise,
+                                    manualOverrideType = overrideType,
+                                    manualOverrideValue = overrideValue,
+                                    notes = notes,
+                                    payCommissionNow = settings.autoPayOnEntrySave && payCommissionNow,
+                                    autoPayMethod = settings.autoPayMethod
+                                )
+                                val bypassForDismissed = visibleSameDayMatch == null && sameDayMatch != null
+                                viewModel.saveOrAutoMergePatientEntry(
+                                    request = request,
+                                    bypassAutoMerge = bypassForDismissed,
+                                    onOutcome = { outcome ->
+                                        when (outcome) {
+                                            is PatientEntrySaveOutcome.SavedNew -> {
+                                                val result = outcome.result
+                                                isDirty = false
+                                                if (result.autoPaidPaise > 0L) {
+                                                    viewModel.emitMessage(
+                                                        "Entry saved. Commission ${MoneyUtils.formatPaise(result.autoPaidPaise)} paid to ${result.details.entry.doctorNameSnapshot}"
+                                                    )
+                                                } else {
+                                                    viewModel.emitMessage("Saved Serial #${result.details.entry.serialNo}")
+                                                }
+                                                onSaved()
+                                            }
+                                            is PatientEntrySaveOutcome.Merged -> {
+                                                val res = outcome.result
+                                                isDirty = false
+                                                val addedJoined = res.addedTestNames.joinToString(", ")
+                                                val msg = if (res.skippedTestNames.isNotEmpty()) {
+                                                    String.format(
+                                                        msgMergedWithSkippedFmt,
+                                                        res.targetSerialNo,
+                                                        addedJoined,
+                                                        res.skippedTestNames.joinToString(", ")
+                                                    )
+                                                } else {
+                                                    String.format(msgMergedFmt, res.targetSerialNo, addedJoined)
+                                                }
+                                                viewModel.emitMessage(msg)
+                                                onSaved()
+                                            }
+                                            is PatientEntrySaveOutcome.AlreadyEntered -> {
+                                                isDirty = false
+                                                viewModel.emitMessage(
+                                                    String.format(msgAlreadyEnteredFmt, outcome.targetEntry.entry.serialNo)
+                                                )
+                                                onSaved()
+                                            }
+                                            is PatientEntrySaveOutcome.NeedsMergeChoice -> {
+                                                pendingSaveRequest = request
+                                                selectedChoiceTargetId = if (outcome.candidates.size == 1) {
+                                                    outcome.candidates.first().targetEntry.entry.id
+                                                } else {
+                                                    null
+                                                }
+                                                pendingMergeChoiceMatches = outcome.candidates
+                                            }
                                         }
-                                        onSaved()
                                     },
                                     onError = { err -> errorMessage = err }
                                 )
@@ -1205,6 +1254,166 @@ fun PatientEntryScreen(
                 )
             },
             onDismiss = { addTestsTargetEntry = null }
+        )
+    }
+
+    if (pendingMergeChoiceMatches != null && pendingSaveRequest != null) {
+        val matches = pendingMergeChoiceMatches!!
+        val req = pendingSaveRequest!!
+        val selectedMatch = selectedChoiceTargetId?.let { tid ->
+            matches.firstOrNull { it.targetEntry.entry.id == tid }
+        }
+        AlertDialog(
+            onDismissRequest = {
+                pendingMergeChoiceMatches = null
+                selectedChoiceTargetId = null
+            },
+            title = { Text(str(R.string.merge_choice_dialog_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = str(R.string.merge_choice_dialog_msg_fmt, matches.size),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    if (matches.size > 1) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            matches.forEach { m ->
+                                val testsSummary = m.targetEntry.tests.joinToString(", ") { it.testNameSnapshot }.ifBlank { "-" }
+                                FilterChip(
+                                    selected = m.targetEntry.entry.id == selectedChoiceTargetId,
+                                    onClick = { selectedChoiceTargetId = m.targetEntry.entry.id },
+                                    label = {
+                                        Text("#${m.targetEntry.entry.serialNo} • $testsSummary • ${MoneyUtils.formatPaise(m.targetEntry.entry.finalCollectedPaise)}")
+                                    },
+                                    modifier = Modifier.testTag("merge_choice_chip_${m.targetEntry.entry.serialNo}")
+                                )
+                            }
+                        }
+                    }
+                    if (selectedMatch != null) {
+                        val e = selectedMatch.targetEntry
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "#${e.entry.serialNo} • ${e.entry.patientName}" +
+                                        (e.entry.patientAge?.let { " ($it)" } ?: ""),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "${e.tests.joinToString(", ") { it.testNameSnapshot }} • ${MoneyUtils.formatPaise(e.entry.finalCollectedPaise)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (selectedMatch.isUnsure) {
+                                    Text(
+                                        text = str(R.string.scan_unsure_resolve_hint),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalAlignment = Alignment.End
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(
+                            onClick = {
+                                pendingMergeChoiceMatches = null
+                                selectedChoiceTargetId = null
+                                pendingSaveRequest = null
+                            },
+                            modifier = Modifier.testTag("merge_choice_skip_btn")
+                        ) {
+                            Text(str(R.string.scan_action_skip))
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                pendingMergeChoiceMatches = null
+                                selectedChoiceTargetId = null
+                                pendingSaveRequest = null
+                                viewModel.saveOrAutoMergePatientEntry(
+                                    request = req,
+                                    bypassAutoMerge = true,
+                                    onOutcome = { outcome ->
+                                        if (outcome is PatientEntrySaveOutcome.SavedNew) {
+                                            isDirty = false
+                                            viewModel.emitMessage("Saved Serial #${outcome.result.details.entry.serialNo}")
+                                            onSaved()
+                                        }
+                                    },
+                                    onError = { err -> errorMessage = err }
+                                )
+                            },
+                            modifier = Modifier.testTag("merge_choice_save_new_btn")
+                        ) {
+                            Text(str(R.string.scan_action_save_new))
+                        }
+                    }
+                    Button(
+                        enabled = selectedChoiceTargetId != null,
+                        onClick = {
+                            val targetId = selectedChoiceTargetId ?: return@Button
+                            pendingMergeChoiceMatches = null
+                            selectedChoiceTargetId = null
+                            pendingSaveRequest = null
+                            viewModel.saveOrAutoMergePatientEntry(
+                                request = req,
+                                explicitMergeTargetEntryId = targetId,
+                                onOutcome = { outcome ->
+                                    when (outcome) {
+                                        is PatientEntrySaveOutcome.Merged -> {
+                                            val res = outcome.result
+                                            isDirty = false
+                                            val addedJoined = res.addedTestNames.joinToString(", ")
+                                            val msg = if (res.skippedTestNames.isNotEmpty()) {
+                                                String.format(
+                                                    msgMergedWithSkippedFmt,
+                                                    res.targetSerialNo,
+                                                    addedJoined,
+                                                    res.skippedTestNames.joinToString(", ")
+                                                )
+                                            } else {
+                                                String.format(msgMergedFmt, res.targetSerialNo, addedJoined)
+                                            }
+                                            viewModel.emitMessage(msg)
+                                            onSaved()
+                                        }
+                                        is PatientEntrySaveOutcome.AlreadyEntered -> {
+                                            isDirty = false
+                                            viewModel.emitMessage(
+                                                String.format(msgAlreadyEnteredFmt, outcome.targetEntry.entry.serialNo)
+                                            )
+                                            onSaved()
+                                        }
+                                        else -> Unit
+                                    }
+                                },
+                                onError = { err -> errorMessage = err }
+                            )
+                        },
+                        modifier = Modifier.testTag("merge_choice_merge_btn")
+                    ) {
+                        Text(str(R.string.scan_action_merge_existing))
+                    }
+                }
+            }
         )
     }
 

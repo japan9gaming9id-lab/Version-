@@ -425,6 +425,61 @@
     <string name="add_tests_existing_count_fmt">Already in entry (%1$d): %2$s</string>
     <string name="add_tests_duplicate_hint">Already in this entry</string>
 
+    <!-- Auto-Merge Same Patient & Duplicate Entries Cleanup -->
+    <string name="auto_merge_same_patient_title">Auto-merge same patient on same date</string>
+    <string name="auto_merge_same_patient_sub">Same date, patient, and doctor combine into one entry keeping the lowest serial</string>
+    <string name="scan_badge_will_merge_serial_fmt">Will merge into Serial #%1$d</string>
+    <string name="scan_will_skip_repeated_fmt">Will skip repeated: %1$s</string>
+    <string name="scan_pick_target_hint">Multiple matches found. Tap a serial chip above, or choose Save as new / Skip.</string>
+    <string name="merge_choice_dialog_title">Same Patient Exists Today</string>
+    <string name="merge_choice_dialog_msg_fmt">Found %1$d matching entry(s) on this date. Choose how to save:</string>
+    <string name="new_entry_merged_fmt">Merged into Serial #%1$d. Added: %2$s</string>
+    <string name="new_entry_merged_with_skipped_fmt">Merged into Serial #%1$d. Added: %2$s. Already present: %3$s</string>
+    <string name="new_entry_already_entered_fmt">Already entered in Serial #%1$d</string>
+    <string name="merge_duplicate_entries_title">Merge Duplicate Entries</string>
+    <string name="merge_duplicate_entries_sub">Combine split USG &amp; Pathology entries for the same patient on the same date</string>
+    <string name="merge_dup_entries_scanning">Scanning entries…</string>
+    <string name="merge_dup_entries_summary_fmt">%1$d exact duplicate groups, %2$d unsure groups to check</string>
+    <string name="merge_dup_entries_empty">No duplicate patient entries found on the same date.</string>
+    <string name="merge_dup_entries_selected_btn_fmt">Merge selected (%1$d)</string>
+    <string name="merge_dup_entries_locked_badge">Month locked, skipped</string>
+    <string name="merge_dup_entries_keep_fmt">Keep Serial #%1$d (merging: %2$s)</string>
+    <string name="merge_dup_entries_add_fmt">Add: %1$s</string>
+    <string name="merge_dup_entries_drop_fmt">Drop repeated: %1$s</string>
+    <string name="merge_dup_entries_comm_fmt">Commission: %1$s -&gt; %2$s%3$s</string>
+    <string name="merge_dup_entries_confirm_title">Merge Selected Duplicate Entries?</string>
+    <string name="merge_dup_entries_confirm_msg_fmt">Saves a Safety Backup CSV first, then merges %1$d group(s) atomically. Lowest serial is kept, repeated tests are dropped, and auto-payments are recalculated while keeping manual payments untouched.</string>
+    <string name="merge_dup_entries_done_fmt">Merged %1$d group(s), removed %2$d duplicate(s), commission adjusted by %3$s</string>
+    <string name="scan_again">Scan Again</string>
+
+    <!-- Patient-wise Ledger, Overpaid/Advance & Check Ledger -->
+    <string name="overview_tab">Overview</string>
+    <string name="patient_wise_ledger_tab">Patient-wise ledger</string>
+    <string name="overpaid_advance_label">Overpaid / Advance</string>
+    <string name="overpaid_label">Overpaid</string>
+    <string name="overpaid_doctors_title">Overpaid Doctors (Advance)</string>
+    <string name="payment_source_reversal">Reversal</string>
+    <string name="filter_by_doctor">Doctor Filter</string>
+    <string name="all_doctors_filter">All Doctors</string>
+    <string name="entry_deleted_not_reversed">Entry deleted, not reversed</string>
+    <string name="opening_balance_line">Opening balance</string>
+    <string name="general_manual_payments_title">General payments (manual, not linked to an entry)</string>
+    <string name="deleted_entry_payments_title">Payments for deleted entries</string>
+    <string name="reconciliation_summary_title">Account Reconciliation</string>
+    <string name="check_ledger_title">Check Ledger</string>
+    <string name="check_ledger_sub">Find and fix entry payment mismatches, deleted-entry payments, overpayments, and duplicates</string>
+    <string name="check_ledger_mismatches_title">Entry Payment Mismatches</string>
+    <string name="check_ledger_orphans_title">Payments for Deleted Entries (Not Reversed)</string>
+    <string name="check_ledger_overpaid_title">Overpaid Doctors</string>
+    <string name="check_ledger_duplicates_title">Duplicate Same-Day Entries</string>
+    <string name="check_ledger_all_clean">Ledger is clean! No problems found.</string>
+    <string name="check_ledger_fix_action">Fix</string>
+    <string name="check_ledger_fix_all">Fix All (%1$d)</string>
+    <string name="check_ledger_confirm_title">Fix Selected Ledger Items?</string>
+    <string name="check_ledger_confirm_msg_fmt">Saves an automatic Safety Backup CSV first, then adds %1$d correction payment/reversal row(s). No payment is ever deleted, entries stay untouched, and locked months are skipped.</string>
+    <string name="open_merge_duplicates">Open Merge Duplicate Entries</string>
+    <string name="locked_month_cannot_fix">Month locked</string>
+
     <!-- General -->
     <string name="ok">OK</string>
     <string name="confirm">Confirm</string>

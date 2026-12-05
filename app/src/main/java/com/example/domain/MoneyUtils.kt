@@ -77,6 +77,46 @@ object MoneyUtils {
         if (value.isNaN() || value.isInfinite()) return null
         return (value * 100.0).roundToLong().toInt().coerceIn(0, 10000)
     }
+
+    fun formatPendingOrOverpaid(
+        pendingPaise: Long,
+        compact: Boolean = false,
+        includeSymbol: Boolean = true
+    ): String {
+        return when {
+            pendingPaise < 0L -> {
+                val absAmount = formatPaise(-pendingPaise, includeSymbol = includeSymbol)
+                if (compact) "Overpaid $absAmount" else "Overpaid / Advance $absAmount"
+            }
+            pendingPaise > 0L -> "Pending ${formatPaise(pendingPaise, includeSymbol = includeSymbol)}"
+            else -> if (compact) formatPaise(0L, includeSymbol = includeSymbol) else "Settled (${formatPaise(0L, includeSymbol = includeSymbol)})"
+        }
+    }
+
+    fun formatBalanceCell(
+        pendingPaise: Long,
+        compact: Boolean = true,
+        includeSymbol: Boolean = true
+    ): String {
+        return if (pendingPaise < 0L) {
+            val absAmount = formatPaise(-pendingPaise, includeSymbol = includeSymbol)
+            if (compact) "Overpaid $absAmount" else "Overpaid / Advance $absAmount"
+        } else {
+            formatPaise(pendingPaise, includeSymbol = includeSymbol)
+        }
+    }
+
+    fun pendingLabelFor(
+        pendingPaise: Long,
+        pendingLabel: String,
+        compact: Boolean = false
+    ): String {
+        return if (pendingPaise < 0L) {
+            if (compact) "Overpaid" else "Overpaid / Advance"
+        } else {
+            pendingLabel
+        }
+    }
 }
 
 enum class DateInputError {

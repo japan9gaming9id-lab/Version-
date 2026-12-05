@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.model.DepartmentFilter
+import com.example.domain.AccountSummaryData
 import com.example.domain.DateRangePreset
 import com.example.domain.DateUtils
 import com.example.domain.DoctorCommissionCalculator
@@ -155,7 +156,14 @@ fun DoctorCommissionScreen(
         value = when {
             isAllDoctorsSelected -> {
                 val rangeJoinedEntries = viewModel.loadAllDoctorsEntriesInRange(fromDate, toDate)
+                val docIdSet = doctors.mapTo(HashSet()) { it.id }
                 val totalOverallPending = balances.sumOf { it.pendingPaise }
+                val allTimeComm = balances.sumOf { it.totalCommissionPaise }
+                val allTimePaidNet = balances.sumOf { it.netPaidPaise }
+                val allTimeOpening = doctors.sumOf { it.openingBalancePaise }
+                val allTimeReversals = payments
+                    .filter { it.isReversal && docIdSet.contains(it.doctorId) }
+                    .sumOf { it.amountPaise }
                 withContext(Dispatchers.Default) {
                     DoctorCommissionCalculator.buildAllDoctorsStatementReport(
                         doctors = doctors,
@@ -164,7 +172,14 @@ fun DoctorCommissionScreen(
                         fromDate = fromDate,
                         toDate = toDate,
                         departmentFilter = departmentFilter,
-                        precomputedOverallPendingPaise = totalOverallPending
+                        precomputedOverallPendingPaise = totalOverallPending,
+                        allTimeSummaryOverride = AccountSummaryData(
+                            openingBalancePaise = allTimeOpening,
+                            allTimeCommissionPaise = allTimeComm,
+                            allTimePaidNetPaise = allTimePaidNet,
+                            allTimeReversalsPaise = allTimeReversals,
+                            overallPendingPaise = totalOverallPending
+                        )
                     )
                 }
             }
@@ -462,15 +477,15 @@ fun DoctorCommissionScreen(
                                 )
                                 if (report.isAllDoctors) {
                                     CommissionMetricBox(
-                                        label = str(R.string.pending_due_label),
-                                        value = MoneyUtils.formatPaise(report.overallPendingPaise),
+                                        label = if (report.overallPendingPaise < 0L) str(R.string.overpaid_advance_label) else str(R.string.pending_due_label),
+                                        value = MoneyUtils.formatBalanceCell(report.overallPendingPaise, compact = true),
                                         modifier = Modifier.weight(1f),
                                         highlightColor = if (report.overallPendingPaise > 0L) MedicoAmberTertiary else MedicoEmerald
                                     )
                                 } else {
                                     CommissionMetricBox(
-                                        label = str(R.string.range_pending),
-                                        value = MoneyUtils.formatPaise(report.rangePendingPaise),
+                                        label = if (report.rangePendingPaise < 0L) str(R.string.overpaid_advance_label) else str(R.string.range_pending),
+                                        value = MoneyUtils.formatBalanceCell(report.rangePendingPaise, compact = true),
                                         modifier = Modifier.weight(1f),
                                         highlightColor = if (report.rangePendingPaise > 0L) MedicoAmberTertiary else MedicoEmerald
                                     )
@@ -487,7 +502,7 @@ fun DoctorCommissionScreen(
                                             R.string.all_doctors_info_fmt,
                                             report.totalDoctors,
                                             report.totalPatients,
-                                            MoneyUtils.formatPaise(report.overallPendingPaise)
+                                            MoneyUtils.formatPendingOrOverpaid(report.overallPendingPaise, compact = true)
                                         ),
                                         style = MaterialTheme.typography.labelMedium,
                                         fontFamily = JetBrainsMono,
@@ -502,13 +517,13 @@ fun DoctorCommissionScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = str(R.string.overall_pending),
+                                            text = if (report.overallPendingPaise < 0L) str(R.string.overpaid_advance_label) else str(R.string.overall_pending),
                                             style = MaterialTheme.typography.labelMedium,
                                             fontWeight = FontWeight.SemiBold,
                                             color = MaterialTheme.colorScheme.onTertiaryContainer
                                         )
                                         Text(
-                                            text = MoneyUtils.formatPaise(report.overallPendingPaise),
+                                            text = MoneyUtils.formatBalanceCell(report.overallPendingPaise, compact = false),
                                             style = MaterialTheme.typography.titleSmall,
                                             fontFamily = JetBrainsMono,
                                             fontWeight = FontWeight.Bold,

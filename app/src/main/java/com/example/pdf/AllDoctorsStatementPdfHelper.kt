@@ -376,10 +376,23 @@ object AllDoctorsStatementPdfHelper {
             }
         }
 
-        val pages = DoctorStatementPdfGenerator.paginateByHeight(
+        val mainPages = DoctorStatementPdfGenerator.paginateByHeight(
             items = measuredItems,
             heightOf = { it.height },
             isTrailingSummary = { it is MeasuredFlat.GrandTotal }
+        )
+
+        val pages = PdfAccountAndPaymentsHelper.appendTrailingSections(
+            mainPages = mainPages,
+            mainHeightOf = { it.height },
+            accountSummary = report.accountSummary,
+            payments = report.paymentsInRange,
+            contentWidth = CONTENT_WIDTH,
+            showDoctorColumn = true,
+            page1StartY = PAGE_1_START_Y,
+            nextPageStartY = NEXT_PAGE_START_Y,
+            tableHeaderHeight = TABLE_HEADER_HEIGHT,
+            maxBodyY = MAX_BODY_Y
         )
 
         val pdfDocument = PdfDocument()
@@ -393,28 +406,43 @@ object AllDoctorsStatementPdfHelper {
                     drawHeader(canvas, report, includeSummaryCards = (pageObj.pageNumber == 1), groupByDoctor = false)
 
                     var y = if (pageObj.pageNumber == 1) PAGE_1_START_Y else NEXT_PAGE_START_Y
-                    drawTableHeader(canvas, y, flatColTitles, flatColWidths, rightAlignFromIndex = 5)
-                    y += TABLE_HEADER_HEIGHT
+                    val drawMainHeader = pageObj.mainItems.isNotEmpty() || (pageObj.pageNumber == 1 && measuredItems.isEmpty())
+                    if (drawMainHeader) {
+                        drawTableHeader(canvas, y, flatColTitles, flatColWidths, rightAlignFromIndex = 5)
+                        y += TABLE_HEADER_HEIGHT
 
-                    if (pageObj.rows.isEmpty()) {
-                        drawEmptyMessage(canvas, y)
-                    } else {
-                        pageObj.rows.forEach { item ->
-                            when (item) {
-                                is MeasuredFlat.PatientRow -> drawRowLayouts(canvas, item.layouts, flatColWidths, item.zebra, item.height, y)
-                                is MeasuredFlat.GrandTotal -> drawGrandTotalRow(
-                                    canvas = canvas,
-                                    label = item.label,
-                                    billedText = item.billedText,
-                                    commissionText = item.commissionText,
-                                    labelX = MARGIN + flatColWidths[0] + flatColWidths[1] + 3f,
-                                    lastColWidth = flatColWidths.last(),
-                                    height = item.height,
-                                    y = y
-                                )
+                        if (pageObj.mainItems.isEmpty()) {
+                            drawEmptyMessage(canvas, y)
+                            y += 36f
+                        } else {
+                            pageObj.mainItems.forEach { item ->
+                                when (item) {
+                                    is MeasuredFlat.PatientRow -> drawRowLayouts(canvas, item.layouts, flatColWidths, item.zebra, item.height, y)
+                                    is MeasuredFlat.GrandTotal -> drawGrandTotalRow(
+                                        canvas = canvas,
+                                        label = item.label,
+                                        billedText = item.billedText,
+                                        commissionText = item.commissionText,
+                                        labelX = MARGIN + flatColWidths[0] + flatColWidths[1] + 3f,
+                                        lastColWidth = flatColWidths.last(),
+                                        height = item.height,
+                                        y = y
+                                    )
+                                }
+                                y += item.height
                             }
-                            y += item.height
+                            y += 10f
                         }
+                    }
+
+                    if (pageObj.trailingItems.isNotEmpty()) {
+                        PdfAccountAndPaymentsHelper.drawTrailingItems(
+                            canvas = canvas,
+                            items = pageObj.trailingItems,
+                            margin = MARGIN,
+                            pageWidth = PAGE_WIDTH,
+                            startY = y
+                        )
                     }
 
                     drawFooter(canvas, pageObj.pageFooterLabel())
@@ -530,11 +558,24 @@ object AllDoctorsStatementPdfHelper {
             }
         }
 
-        val pages = paginateAllDoctorsGroupedItems(
+        val mainPages = paginateAllDoctorsGroupedItems(
             items = measuredItems,
             heightOf = { it.height },
             isHeading = { it is MeasuredGrouped.DoctorHeading },
             isTrailingSummary = { it is MeasuredGrouped.GrandTotal }
+        )
+
+        val pages = PdfAccountAndPaymentsHelper.appendTrailingSections(
+            mainPages = mainPages,
+            mainHeightOf = { it.height },
+            accountSummary = report.accountSummary,
+            payments = report.paymentsInRange,
+            contentWidth = CONTENT_WIDTH,
+            showDoctorColumn = true,
+            page1StartY = PAGE_1_START_Y,
+            nextPageStartY = NEXT_PAGE_START_Y,
+            tableHeaderHeight = TABLE_HEADER_HEIGHT,
+            maxBodyY = MAX_BODY_Y
         )
 
         val headingBgPaint = Paint().apply { color = Color.parseColor("#EFF6FF") }
@@ -567,48 +608,63 @@ object AllDoctorsStatementPdfHelper {
                     drawHeader(canvas, report, includeSummaryCards = (pageObj.pageNumber == 1), groupByDoctor = true)
 
                     var y = if (pageObj.pageNumber == 1) PAGE_1_START_Y else NEXT_PAGE_START_Y
-                    drawTableHeader(canvas, y, groupedColTitles, groupedColWidths, rightAlignFromIndex = 4)
-                    y += TABLE_HEADER_HEIGHT
+                    val drawMainHeader = pageObj.mainItems.isNotEmpty() || (pageObj.pageNumber == 1 && measuredItems.isEmpty())
+                    if (drawMainHeader) {
+                        drawTableHeader(canvas, y, groupedColTitles, groupedColWidths, rightAlignFromIndex = 4)
+                        y += TABLE_HEADER_HEIGHT
 
-                    if (pageObj.rows.isEmpty()) {
-                        drawEmptyMessage(canvas, y)
-                    } else {
-                        pageObj.rows.forEach { item ->
-                            when (item) {
-                                is MeasuredGrouped.DoctorHeading -> {
-                                    canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + item.height, headingBgPaint)
-                                    canvas.drawRect(MARGIN, y, MARGIN + 3f, y + item.height, headingAccentPaint)
-                                    canvas.save()
-                                    canvas.translate(MARGIN + 8f, y + 5f)
-                                    item.layout.draw(canvas)
-                                    canvas.restore()
-                                    canvas.drawText(item.rightMeta, PAGE_WIDTH - MARGIN - 6f, y + item.height / 2f + 3f, headingMetaPaint)
-                                    canvas.drawLine(MARGIN, y + item.height, PAGE_WIDTH - MARGIN, y + item.height, docTotalLinePaint)
+                        if (pageObj.mainItems.isEmpty()) {
+                            drawEmptyMessage(canvas, y)
+                            y += 36f
+                        } else {
+                            pageObj.mainItems.forEach { item ->
+                                when (item) {
+                                    is MeasuredGrouped.DoctorHeading -> {
+                                        canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + item.height, headingBgPaint)
+                                        canvas.drawRect(MARGIN, y, MARGIN + 3f, y + item.height, headingAccentPaint)
+                                        canvas.save()
+                                        canvas.translate(MARGIN + 8f, y + 5f)
+                                        item.layout.draw(canvas)
+                                        canvas.restore()
+                                        canvas.drawText(item.rightMeta, PAGE_WIDTH - MARGIN - 6f, y + item.height / 2f + 3f, headingMetaPaint)
+                                        canvas.drawLine(MARGIN, y + item.height, PAGE_WIDTH - MARGIN, y + item.height, docTotalLinePaint)
+                                    }
+                                    is MeasuredGrouped.PatientRow -> drawRowLayouts(canvas, item.layouts, groupedColWidths, item.zebra, item.height, y)
+                                    is MeasuredGrouped.DoctorTotal -> {
+                                        canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + item.height, docTotalBgPaint)
+                                        canvas.drawLine(MARGIN, y + item.height, PAGE_WIDTH - MARGIN, y + item.height, docTotalLinePaint)
+                                        val labelX = MARGIN + groupedColWidths[0] + groupedColWidths[1] + 3f
+                                        canvas.drawText(item.label, labelX, y + 15f, docTotalLabelPaint)
+                                        val priceRightX = PAGE_WIDTH - MARGIN - groupedColWidths.last() - 3f
+                                        val commRightX = PAGE_WIDTH - MARGIN - 3f
+                                        canvas.drawText(item.billedText, priceRightX, y + 15f, docTotalRightPaint)
+                                        canvas.drawText(item.commissionText, commRightX, y + 15f, docTotalRightPaint)
+                                    }
+                                    is MeasuredGrouped.GrandTotal -> drawGrandTotalRow(
+                                        canvas = canvas,
+                                        label = item.label,
+                                        billedText = item.billedText,
+                                        commissionText = item.commissionText,
+                                        labelX = MARGIN + groupedColWidths[0] + groupedColWidths[1] + 3f,
+                                        lastColWidth = groupedColWidths.last(),
+                                        height = item.height,
+                                        y = y
+                                    )
                                 }
-                                is MeasuredGrouped.PatientRow -> drawRowLayouts(canvas, item.layouts, groupedColWidths, item.zebra, item.height, y)
-                                is MeasuredGrouped.DoctorTotal -> {
-                                    canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + item.height, docTotalBgPaint)
-                                    canvas.drawLine(MARGIN, y + item.height, PAGE_WIDTH - MARGIN, y + item.height, docTotalLinePaint)
-                                    val labelX = MARGIN + groupedColWidths[0] + groupedColWidths[1] + 3f
-                                    canvas.drawText(item.label, labelX, y + 15f, docTotalLabelPaint)
-                                    val priceRightX = PAGE_WIDTH - MARGIN - groupedColWidths.last() - 3f
-                                    val commRightX = PAGE_WIDTH - MARGIN - 3f
-                                    canvas.drawText(item.billedText, priceRightX, y + 15f, docTotalRightPaint)
-                                    canvas.drawText(item.commissionText, commRightX, y + 15f, docTotalRightPaint)
-                                }
-                                is MeasuredGrouped.GrandTotal -> drawGrandTotalRow(
-                                    canvas = canvas,
-                                    label = item.label,
-                                    billedText = item.billedText,
-                                    commissionText = item.commissionText,
-                                    labelX = MARGIN + groupedColWidths[0] + groupedColWidths[1] + 3f,
-                                    lastColWidth = groupedColWidths.last(),
-                                    height = item.height,
-                                    y = y
-                                )
+                                y += item.height
                             }
-                            y += item.height
+                            y += 10f
                         }
+                    }
+
+                    if (pageObj.trailingItems.isNotEmpty()) {
+                        PdfAccountAndPaymentsHelper.drawTrailingItems(
+                            canvas = canvas,
+                            items = pageObj.trailingItems,
+                            margin = MARGIN,
+                            pageWidth = PAGE_WIDTH,
+                            startY = y
+                        )
                     }
 
                     drawFooter(canvas, pageObj.pageFooterLabel())
@@ -699,30 +755,38 @@ object AllDoctorsStatementPdfHelper {
                 textSize = 10.2f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             }
+            val fifthLabel = MoneyUtils.pendingLabelFor(report.overallPendingPaise, "Pending Due", compact = true)
+            val fifthValue = MoneyUtils.formatBalanceCell(report.overallPendingPaise, compact = true)
             val metrics = listOf(
                 "Total Tests" to report.totalTests.toString(),
                 "Total Billed" to MoneyUtils.formatPaise(report.totalBilledPaise),
                 "Commission" to MoneyUtils.formatPaise(report.totalCommissionPaise),
                 "Paid (Range)" to MoneyUtils.formatPaise(report.paidInRangePaise),
-                "Pending Due" to MoneyUtils.formatPaise(report.overallPendingPaise)
+                fifthLabel to fifthValue
             )
             metrics.forEachIndexed { idx, (label, value) ->
                 val x = MARGIN + idx * (boxW + gap)
                 canvas.drawRoundRect(x, boxY, x + boxW, boxY + boxH, 6f, 6f, boxBg)
                 canvas.drawRoundRect(x, boxY, x + boxW, boxY + boxH, 6f, 6f, boxBorder)
                 canvas.drawText(label, x + 7f, boxY + 18f, labelPaint)
-                valuePaint.color = if (idx == 4 && report.overallPendingPaise > 0) {
-                    Color.parseColor("#B45309")
-                } else {
-                    Color.parseColor("#0F172A")
+                valuePaint.color = when {
+                    idx == 4 && report.overallPendingPaise > 0L -> Color.parseColor("#B45309")
+                    idx == 4 && report.overallPendingPaise <= 0L -> Color.parseColor("#047857")
+                    else -> Color.parseColor("#0F172A")
                 }
-                canvas.drawText(value, x + 7f, boxY + 38f, valuePaint)
+                val fitted = TextUtils.ellipsize(value, TextPaint(valuePaint), boxW - 12f, TextUtils.TruncateAt.END).toString()
+                canvas.drawText(fitted, x + 7f, boxY + 38f, valuePaint)
             }
             val notePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.parseColor("#64748B")
                 textSize = 8f
             }
-            val infoLine = "Doctors: ${report.totalDoctors}  |  Patients: ${report.totalPatients}  |  Overall Pending: ${MoneyUtils.formatPaise(report.overallPendingPaise)}"
+            val pendingInfo = if (report.overallPendingPaise < 0L) {
+                "Overall Overpaid: ${MoneyUtils.formatPaise(-report.overallPendingPaise)}"
+            } else {
+                "Overall Pending: ${MoneyUtils.formatPaise(report.overallPendingPaise)}"
+            }
+            val infoLine = "Doctors: ${report.totalDoctors}  |  Patients: ${report.totalPatients}  |  $pendingInfo"
             canvas.drawText(infoLine, MARGIN, 196f, notePaint)
         }
     }

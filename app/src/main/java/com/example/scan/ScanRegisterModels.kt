@@ -98,8 +98,11 @@ data class ScanRegisterUiState(
     val unresolvedUnsureCount: Int get() = reviewEntries.count { it.unresolvedUnsureMatch }
     val hasPendingMergeCandidates: Boolean
         get() = reviewEntries.any {
+            val cand = it.existingMatch.selectedCandidate
             it.existingMatch.classification == com.example.domain.ExistingMatchClassification.MERGE_CANDIDATE &&
-                it.existingMatch.selectedCandidate?.isMonthLocked != true &&
+                cand != null &&
+                !cand.isMonthLocked &&
+                cand.newLineIds.isNotEmpty() &&
                 it.mergeAction != com.example.domain.ScanMergeAction.MERGE
         }
     val hasPendingDuplicates: Boolean

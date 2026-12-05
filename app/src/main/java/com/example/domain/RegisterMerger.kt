@@ -71,14 +71,24 @@ data class MergedPatientEntry(
 
     val linesEffectiveForSave: List<MatchedTestLine>
         get() = when (mergeAction) {
+            ScanMergeAction.MERGE,
             ScanMergeAction.MERGE_NEW_ONLY ->
-                tests.filter { it.lineId in existingMatch.newLineIds }
+                tests.filter { it.lineId !in existingMatch.duplicateLineIds }
             ScanMergeAction.SKIP -> emptyList()
             else -> tests
         }
 
     val unresolvedUnsureMatch: Boolean
         get() = existingMatch.classification == ExistingMatchClassification.UNSURE && mergeAction == null
+
+    val needsTargetSelection: Boolean
+        get() = existingMatch.candidates.size > 1 &&
+            existingMatch.selectedCandidate == null &&
+            mergeAction != ScanMergeAction.SAVE_AS_NEW &&
+            mergeAction != ScanMergeAction.SKIP
+
+    val needsExplicitMergeChoice: Boolean
+        get() = existingMatch.needsMergeChoice && mergeAction == null
 
     val blockedLockedMerge: Boolean
         get() = existingMatch.isMatched &&
@@ -92,7 +102,7 @@ data class MergedPatientEntry(
     val hasProblem: Boolean
         get() {
             if (isSkippedAction) return false
-            if (unresolvedUnsureMatch || blockedLockedMerge) return true
+            if (unresolvedUnsureMatch || blockedLockedMerge || needsTargetSelection || needsExplicitMergeChoice) return true
             val effectiveTests = linesEffectiveForSave
             if (patientName.isBlank() || effectiveTests.isEmpty()) return true
             if (effectiveTests.any { !it.isMatched }) return true

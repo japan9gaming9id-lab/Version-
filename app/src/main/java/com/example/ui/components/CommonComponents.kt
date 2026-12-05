@@ -519,7 +519,7 @@ fun SearchableDoctorPickerDialog(
                                     if (duePaise != null) {
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(
-                                            text = MoneyUtils.formatPaise(duePaise),
+                                            text = MoneyUtils.formatBalanceCell(duePaise, compact = true),
                                             fontFamily = JetBrainsMono,
                                             fontWeight = FontWeight.Bold,
                                             style = MaterialTheme.typography.labelLarge,
