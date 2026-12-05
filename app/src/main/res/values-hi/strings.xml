@@ -80,7 +80,7 @@
     <string name="no_entries_found">कोई प्रविष्टि नहीं मिली</string>
     <string name="entry_receipt">प्रविष्टि रसीद</string>
     <string name="delete_entry">प्रविष्टि हटाएँ</string>
-    <string name="delete_entry_confirm">यह प्रविष्टि हटाएँ? ऑडिट लॉग में पूर्ण JSON स्नैपशॉट सहेजा जाएगा और सीरियल नंबर मुक्त होगा।</string>
+    <string name="delete_entry_confirm">यह प्रविष्टि हटाएँ? इस प्रविष्टि का कोई भी AUTO भुगतान हट जाएगा, ऑडिट लॉग में पूर्ण JSON स्नैपशॉट सहेजा जाएगा और सक्षम होने पर उसी दिनांक के बड़े सीरियल नंबर 1 से घट जाएंगे।</string>
     <string name="delete_action">हटाएँ</string>
     <string name="cancel">रद्द करें</string>
     <string name="edit_action">संपादित करें</string>
@@ -467,7 +467,7 @@
     <string name="deleted_entry_payments_title">हटाई गई प्रविष्टियों के भुगतान</string>
     <string name="reconciliation_summary_title">खाता मिलान सारांश</string>
     <string name="check_ledger_title">खाता जांच (Check Ledger)</string>
-    <string name="check_ledger_sub">भुगतान अंतर, हटाई गई प्रविष्टि भुगतान, अधिक भुगतान और डुप्लीकेट जांचें व ठीक करें</string>
+    <string name="check_ledger_sub">हटाई गई प्रविष्टियों के मैनुअल भुगतान, अधिक भुगतान और डुप्लीकेट जांचें व ठीक करें</string>
     <string name="check_ledger_mismatches_title">प्रविष्टि भुगतान अंतर</string>
     <string name="check_ledger_orphans_title">हटाई गई प्रविष्टियों के बिना रिवर्सल भुगतान</string>
     <string name="check_ledger_overpaid_title">अधिक भुगतान वाले डॉक्टर</string>
@@ -479,6 +479,54 @@
     <string name="check_ledger_confirm_msg_fmt">पहले स्वतः सेफ्टी बैकअप CSV सहेजा जाएगा, फिर %1$d सुधार भुगतान/रिवर्सल जोड़े जाएंगे। कोई भुगतान नहीं हटेगा, प्रविष्टियाँ नहीं बदलेंगी और लॉक माह छोड़े जाएंगे।</string>
     <string name="open_merge_duplicates">डुप्लीकेट प्रविष्टियाँ मर्ज खोलें</string>
     <string name="locked_month_cannot_fix">माह लॉक</string>
+
+    <!-- Undo Reversal, Entry Payment Info & Serial Renumber -->
+    <string name="undo_reversal_action">रिवर्सल वापस लें</string>
+    <string name="undo_reversal_confirm_title">क्या यह रिवर्सल वापस लें?</string>
+    <string name="undo_reversal_pending_effect_fmt">बकाया राशि %1$s से बदलकर %2$s हो जाएगी</string>
+    <string name="badge_undone">वापस लिया गया</string>
+    <string name="badge_reversal_undo">रिवर्सल वापसी</string>
+    <string name="payment_info_title">भुगतान</string>
+    <string name="payment_info_will_record_fmt">ऑटो-पे %1$s (अंतिम, प्रविष्टि के अनुसार)</string>
+    <string name="payment_info_no_auto_pay_fmt">कोई ऑटो-पे नहीं (%1$s)</string>
+    <string name="payment_info_auto_sync_diff_fmt">AUTO भुगतान %1$s -&gt; %2$s (स्वतः अपडेट होगा)</string>
+    <string name="payment_info_auto_sync_unchanged_fmt">AUTO भुगतान %1$s (कोई बदलाव नहीं)</string>
+    <string name="payment_info_auto_remove_fmt">AUTO भुगतान %1$s हटा दिया जाएगा</string>
+    <string name="payment_info_reversals_title">इस प्रविष्टि पर रिवर्सल</string>
+    <string name="payment_info_status_active">सक्रिय</string>
+    <string name="reason_auto_pay_off">सेटिंग्स में ऑटो-पे बंद है</string>
+    <string name="reason_self_doctor">स्वयं / कोई डॉक्टर नहीं</string>
+    <string name="reason_zero_commission">कमीशन ₹0</string>
+    <string name="reason_pay_now_unchecked">अभी कमीशन भुगतान अनचेक है</string>
+    <string name="reason_row_skipped">पंक्ति छोड़ी गई</string>
+    <string name="reason_select_doctor">पहले डॉक्टर चुनें</string>
+    <string name="renumber_serials_after_delete_title">हटाने के बाद सीरियल पुनः क्रमांकित करें</string>
+    <string name="renumber_serials_after_delete_sub">प्रविष्टि हटाने पर उसी दिनांक के बड़े सीरियल नंबर 1 से घटाएं</string>
+
+    <!-- Manual Overpay Advance, Hard Delete & Normalize Auto Payments -->
+    <string name="this_becomes_advance_fmt">यह अग्रिम %1$s बन जाएगा</string>
+    <string name="record_advance_title">अग्रिम भुगतान दर्ज करें?</string>
+    <string name="record_advance_msg_fmt">%2$s को %1$s भुगतान करने से अग्रिम / अधिक भुगतान %3$s हो जाएगा। क्या यह भुगतान सहेजें?</string>
+    <string name="save_anyway">फिर भी सहेजें</string>
+    <string name="delete_payment_action">हटाएँ</string>
+    <string name="delete_payment_confirm_title">मैनुअल भुगतान हटाएँ?</string>
+    <string name="delete_payment_confirm_summary_fmt">डॉक्टर: %1$s\nदिनांक: %2$s\nराशि: %3$s</string>
+    <string name="delete_payment_linked_rows_fmt">जुड़ी हुई पंक्तियाँ भी हटेंगी (%1$d):</string>
+    <string name="normalize_auto_title">ऑटो भुगतान सामान्य करें (Normalize)</string>
+    <string name="normalize_auto_sub">बेमेल AUTO भुगतान सुधारें, पुराने AUTO रिवर्सल हटाएँ और खाता सिंक करें</string>
+    <string name="normalize_auto_clean">सभी AUTO भुगतान पहले से सिंक में हैं।</string>
+    <string name="normalize_auto_confirm_title">ऑटो भुगतान सामान्य करें?</string>
+    <string name="normalize_auto_confirm_msg_fmt">पहले सेफ्टी बैकअप CSV सहेजा जाएगा, %1$d AUTO भुगतान सुधारे जाएंगे, %2$d अनाथ AUTO पंक्तियाँ और %3$d पुराने AUTO रिवर्सल हटाए जाएंगे, तथा कुल बकाया %4$s से %5$s हो जाएगा।</string>
+    <string name="normalize_auto_now">अभी सामान्य करें</string>
+    <string name="normalize_auto_dismiss">छोड़ें</string>
+    <string name="normalize_auto_fix_count_fmt">अपडेट किए जाने वाले AUTO भुगतान: %1$d</string>
+    <string name="normalize_auto_orphan_count_fmt">हटाई जाने वाली अनाथ AUTO पंक्तियाँ: %1$d</string>
+    <string name="normalize_auto_rev_count_fmt">हटाए जाने वाले पुराने AUTO रिवर्सल/वापसी: %1$d</string>
+    <string name="normalize_auto_pending_before_after_fmt">कुल बकाया: %1$s -&gt; %2$s</string>
+    <string name="normalize_auto_doctor_deltas_title">प्रभावित डॉक्टर</string>
+    <string name="normalize_auto_locked_title">छोड़े गए (लॉक माह)</string>
+    <string name="normalize_auto_done_fmt">%1$d सुधारे गए, %2$d हटाए गए, अब बकाया %3$s</string>
+    <string name="month_locked_skipped">माह लॉक है, छोड़ा गया</string>
 
     <!-- General -->
     <string name="ok">ठीक है</string>

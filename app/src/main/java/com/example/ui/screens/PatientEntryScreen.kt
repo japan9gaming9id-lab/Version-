@@ -23,6 +23,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Lock
@@ -77,6 +78,7 @@ import com.example.domain.DoctorCommissionCalculator
 import com.example.domain.ExistingEntryMatcher
 import com.example.domain.MoneyUtils
 import com.example.domain.NewEntryFormExistingMatch
+import com.example.domain.PatientLedgerPlanner
 import com.example.ui.LabViewModel
 import com.example.ui.components.AddTestsToEntryDialog
 import com.example.ui.components.CommissionUnitToggle
@@ -111,19 +113,24 @@ fun PatientEntryScreen(
     val existingEntry = remember(editingEntryId, entries) {
         editingEntryId?.let { id -> entries.firstOrNull { it.entry.id == id } }
     }
-    val existingHasActiveAutoPayment = remember(editingEntryId, payments) {
-        if (editingEntryId == null) false
-        else {
-            val reversedIds = payments.mapNotNull { it.reversedPaymentId }.toHashSet()
-            payments.any {
-                it.entryId == editingEntryId &&
-                    it.source == PaymentSource.AUTO &&
-                    !it.isReversal &&
-                    it.amountPaise > 0L &&
-                    !reversedIds.contains(it.id)
+    val existingAutoState = remember(editingEntryId, payments) {
+        if (editingEntryId == null) {
+            false to 0L
+        } else {
+            val autoCls = PatientLedgerPlanner.classifyAutoPayments(payments)
+            val isActive = autoCls.activeAutoEntryIds.contains(editingEntryId)
+            val amt = if (isActive) {
+                payments.filter { it.entryId == editingEntryId && autoCls.isAutoRelated(it) }
+                    .sumOf { it.amountPaise }
+                    .coerceAtLeast(0L)
+            } else {
+                0L
             }
+            isActive to amt
         }
     }
+    val existingHasActiveAutoPayment = existingAutoState.first
+    val existingAutoPaidPaise = existingAutoState.second
 
     var initialized by remember { mutableStateOf(false) }
     var patientName by remember { mutableStateOf("") }
@@ -1039,50 +1046,119 @@ fun PatientEntryScreen(
             item {
                 val canAutoPay = settings.autoPayOnEntrySave
                 val checked = canAutoPay && payCommissionNow
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 1.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(enabled = canAutoPay) {
-                            payCommissionNow = !payCommissionNow
-                            payCheckboxTouched = true
-                            isDirty = true
-                        }
-                ) {
-                    Row(
+                val willAutoPay = checked && selectedDoctor != null && liveCommission.totalCommissionPaise > 0L
+                val reasonText = when {
+                    !canAutoPay -> str(R.string.reason_auto_pay_off)
+                    !payCommissionNow -> str(R.string.reason_pay_now_unchecked)
+                    selectedDoctor == null -> str(R.string.reason_self_doctor)
+                    else -> str(R.string.reason_zero_commission)
+                }
+                val paymentStatusText = if (editingEntryId != null) {
+                    when {
+                        existingHasActiveAutoPayment && willAutoPay && existingAutoPaidPaise != liveCommission.totalCommissionPaise ->
+                            str(
+                                R.string.payment_info_auto_sync_diff_fmt,
+                                MoneyUtils.formatPaise(existingAutoPaidPaise),
+                                MoneyUtils.formatPaise(liveCommission.totalCommissionPaise)
+                            )
+                        existingHasActiveAutoPayment && willAutoPay ->
+                            str(R.string.payment_info_auto_sync_unchanged_fmt, MoneyUtils.formatPaise(existingAutoPaidPaise))
+                        existingHasActiveAutoPayment ->
+                            str(R.string.payment_info_auto_remove_fmt, MoneyUtils.formatPaise(existingAutoPaidPaise))
+                        willAutoPay ->
+                            str(R.string.payment_info_will_record_fmt, MoneyUtils.formatPaise(liveCommission.totalCommissionPaise))
+                        else ->
+                            str(R.string.payment_info_no_auto_pay_fmt, reasonText)
+                    }
+                } else {
+                    if (willAutoPay) {
+                        str(R.string.payment_info_will_record_fmt, MoneyUtils.formatPaise(liveCommission.totalCommissionPaise))
+                    } else {
+                        str(R.string.payment_info_no_auto_pay_fmt, reasonText)
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .testTag("entry_payment_info_card")
                     ) {
-                        Checkbox(
-                            checked = checked,
-                            enabled = canAutoPay,
-                            onCheckedChange = { isChecked ->
-                                payCommissionNow = isChecked
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.AccountBalanceWallet,
+                                contentDescription = str(R.string.payment_info_title),
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = str(R.string.payment_info_title),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = paymentStatusText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 1.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = canAutoPay) {
+                                payCommissionNow = !payCommissionNow
                                 payCheckboxTouched = true
                                 isDirty = true
-                            },
-                            modifier = Modifier.testTag("pay_commission_now_checkbox")
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = str(R.string.pay_commission_now),
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = if (canAutoPay) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = if (canAutoPay) {
-                                    "${str(R.string.auto_pay_method)}: ${settings.autoPayMethod.name}"
-                                } else {
-                                    str(R.string.auto_pay_off_in_settings)
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                enabled = canAutoPay,
+                                onCheckedChange = { isChecked ->
+                                    payCommissionNow = isChecked
+                                    payCheckboxTouched = true
+                                    isDirty = true
                                 },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                modifier = Modifier.testTag("pay_commission_now_checkbox")
                             )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = str(R.string.pay_commission_now),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (canAutoPay) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = if (canAutoPay) {
+                                        "${str(R.string.auto_pay_method)}: ${settings.autoPayMethod.name}"
+                                    } else {
+                                        str(R.string.auto_pay_off_in_settings)
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }

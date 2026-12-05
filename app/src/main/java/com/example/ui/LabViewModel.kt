@@ -44,7 +44,6 @@ import com.example.data.repository.EntrySaveRequest
 import com.example.data.repository.EntrySaveResult
 import com.example.data.repository.EntryTestDraft
 import com.example.data.repository.MonthLockedException
-import com.example.data.repository.OverpaymentException
 import com.example.data.repository.PatientEntrySaveOutcome
 import com.example.data.repository.ScanBatchSaveRequest
 import com.example.domain.AccountSummaryData
@@ -64,6 +63,8 @@ import com.example.domain.LedgerHealthReport
 import com.example.domain.MatchedTestLine
 import com.example.domain.MergedPatientEntry
 import com.example.domain.MoneyUtils
+import com.example.domain.NormalizeAutoPreview
+import com.example.domain.NormalizeAutoResult
 import com.example.domain.PatientLedgerPlanner
 import com.example.domain.RegisterMatcher
 import com.example.domain.RegisterMerger
@@ -226,6 +227,15 @@ class LabViewModel(
     private val _isFixingLedger = MutableStateFlow(false)
     val isFixingLedger: StateFlow<Boolean> = _isFixingLedger.asStateFlow()
 
+    private val _normalizeAutoPreview = MutableStateFlow<NormalizeAutoPreview?>(null)
+    val normalizeAutoPreview: StateFlow<NormalizeAutoPreview?> = _normalizeAutoPreview.asStateFlow()
+
+    private val _isNormalizingAuto = MutableStateFlow(false)
+    val isNormalizingAuto: StateFlow<Boolean> = _isNormalizingAuto.asStateFlow()
+
+    private val _showAutoNormalizePrompt = MutableStateFlow(false)
+    val showAutoNormalizePrompt: StateFlow<Boolean> = _showAutoNormalizePrompt.asStateFlow()
+
     private val _scanState = MutableStateFlow(ScanRegisterUiState())
     val scanState: StateFlow<ScanRegisterUiState> = _scanState.asStateFlow()
     private var scanPagesJob: Job? = null
@@ -381,6 +391,20 @@ class LabViewModel(
                 }
             } catch (e: Exception) {
                 emitMessage("Doctor seed error: ${e.message ?: e::class.java.simpleName}")
+            }
+            if (!initialPrefs.autoNormalizePromptHandled) {
+                try {
+                    _isInitialDataLoaded.first { it }
+                    val preview = repository.getNormalizeAutoPaymentsPreview()
+                    if (preview.hasAnyActionable) {
+                        _normalizeAutoPreview.value = preview
+                        _showAutoNormalizePrompt.value = true
+                    } else {
+                        settingsStore.setAutoNormalizePromptHandled(true)
+                    }
+                } catch (_: Exception) {
+                    // Leave prompt unhandled so next check can retry cleanly
+                }
             }
         }
         viewModelScope.launch {
@@ -610,6 +634,16 @@ class LabViewModel(
         }
     }
 
+    fun updateRenumberSerialsAfterDelete(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateRenumberSerialsAfterDelete(enabled)
+            emitMessage(
+                if (enabled) "Renumber serials after delete enabled"
+                else "Renumber serials after delete disabled"
+            )
+        }
+    }
+
     suspend fun previewNextSerial(entryDate: String): Int = repository.previewNextSerial(entryDate)
 
     suspend fun isMonthLocked(monthKey: String): Boolean = repository.isMonthLocked(monthKey)
@@ -659,8 +693,14 @@ class LabViewModel(
     fun deletePatientEntry(entryId: String) {
         viewModelScope.launch {
             try {
-                repository.deletePatientEntry(entryId)
-                emitMessage("Entry deleted (snapshot saved in Audit Log)")
+                val res = repository.deletePatientEntry(entryId)
+                val renumbered = res?.renumberedCount ?: 0
+                if (renumbered > 0) {
+                    val word = if (renumbered == 1) "entry" else "entries"
+                    emitMessage("Entry deleted. $renumbered $word renumbered.")
+                } else {
+                    emitMessage("Entry deleted (snapshot saved in Audit Log)")
+                }
             } catch (e: MonthLockedException) {
                 emitMessage("Cannot delete: month ${e.monthKey} is locked")
             } catch (e: Exception) {
@@ -772,8 +812,6 @@ class LabViewModel(
                 onSuccess()
             } catch (e: MonthLockedException) {
                 onError("Month ${e.monthKey} is locked.")
-            } catch (e: OverpaymentException) {
-                onError("Overpayment blocked: pending balance is ${MoneyUtils.formatPaise(e.pendingPaise)}")
             } catch (e: Exception) {
                 onError(e.message ?: "Failed to save payment")
             }
@@ -789,6 +827,106 @@ class LabViewModel(
                 emitMessage("Month ${e.monthKey} is locked")
             } catch (e: Exception) {
                 emitMessage(e.message ?: "Failed to reverse payment")
+            }
+        }
+    }
+
+    fun undoReversal(reversalPaymentId: String) {
+        viewModelScope.launch {
+            try {
+                repository.undoReversal(reversalPaymentId, DateUtils.todayIso())
+                emitMessage("Reversal undone")
+            } catch (e: MonthLockedException) {
+                emitMessage("Month ${e.monthKey} is locked")
+            } catch (e: Exception) {
+                emitMessage(e.message ?: "Failed to undo reversal")
+            }
+        }
+    }
+
+    fun deleteManualPayment(
+        paymentId: String,
+        onDone: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    ensureDailySafetyBackupCsv()
+                    repository.deleteManualPayment(paymentId)
+                }
+                val linkedMsg = if (res.deletedLinkedCount > 0) {
+                    " (+${res.deletedLinkedCount} linked)"
+                } else {
+                    ""
+                }
+                emitMessage("Payment deleted$linkedMsg • ${res.doctorName}")
+                onDone()
+            } catch (e: MonthLockedException) {
+                emitMessage("Month ${e.monthKey} is locked")
+            } catch (e: Exception) {
+                emitMessage(e.message ?: "Failed to delete payment")
+            }
+        }
+    }
+
+    private suspend fun ensureDailySafetyBackupCsv() {
+        val dir = File(app.filesDir, "backups").apply { mkdirs() }
+        val todayPrefix = "safety_backup_${DateUtils.todayIso().replace("-", "")}"
+        val alreadyExists = dir.listFiles()?.any {
+            it.name.startsWith(todayPrefix) && it.name.endsWith(".csv")
+        } == true
+        if (!alreadyExists) {
+            val csv = csvManager.exportToCsv()
+            AutoBackupWorker.writeSafetyBackupFile(app, csv)
+        }
+    }
+
+    fun refreshNormalizeAutoPreview() {
+        viewModelScope.launch {
+            try {
+                _normalizeAutoPreview.value = repository.getNormalizeAutoPaymentsPreview()
+            } catch (e: Exception) {
+                emitMessage("Normalize preview failed: ${e.message ?: e::class.java.simpleName}")
+            }
+        }
+    }
+
+    fun dismissAutoNormalizePrompt() {
+        _showAutoNormalizePrompt.value = false
+        viewModelScope.launch {
+            settingsStore.setAutoNormalizePromptHandled(true)
+        }
+    }
+
+    fun runNormalizeAutoPayments(
+        onDone: (NormalizeAutoResult) -> Unit = {},
+        onError: (String) -> Unit = { emitMessage(it) }
+    ) {
+        if (_isNormalizingAuto.value) return
+        viewModelScope.launch {
+            _isNormalizingAuto.value = true
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val safetyCsv = csvManager.exportToCsv()
+                    AutoBackupWorker.writeSafetyBackupFile(app, safetyCsv)
+                    val res = repository.normalizeAutoPaymentsAtomic()
+                    settingsStore.setAutoNormalizePromptHandled(true)
+                    res
+                }
+                _showAutoNormalizePrompt.value = false
+                _normalizeAutoPreview.value = repository.getNormalizeAutoPaymentsPreview()
+                val pendingText = if (result.updatedTotalPendingPaise < 0L) {
+                    MoneyUtils.formatPendingOrOverpaid(result.updatedTotalPendingPaise, compact = true)
+                } else {
+                    "pending now ${MoneyUtils.formatPaise(result.updatedTotalPendingPaise)}"
+                }
+                emitMessage("${result.fixedCount} fixed, ${result.removedCount} removed, $pendingText")
+                onDone(result)
+            } catch (e: Exception) {
+                val msg = "Normalize failed: ${e.message ?: e::class.java.simpleName}"
+                onError(msg)
+            } finally {
+                _isNormalizingAuto.value = false
             }
         }
     }
@@ -1162,13 +1300,21 @@ class LabViewModel(
                     val totalBilled = docEntries.sumOf { it.entry.finalCollectedPaise }
                     val totalComm = docEntries.sumOf { it.entry.totalCommissionPaise }
                     val periodPaid = docPayments.sumOf { it.amountPaise }
-                    val allTimeComm = allDocEntries.sumOf { it.entry.totalCommissionPaise }
-                    val allTimePaid = allDocPayments.sumOf { it.amountPaise }
-                    val allTimeReversals = allDocPayments.filter { it.isReversal }.sumOf { it.amountPaise }
-                    val totalPending = doctor.openingBalancePaise + allTimeComm - allTimePaid
+                    val cls = PatientLedgerPlanner.classifyAutoPayments(allDocPayments)
+                    val breakdown = PatientLedgerPlanner.computeDoctorPendingBreakdown(
+                        openingBalancePaise = doctor.openingBalancePaise,
+                        docEntries = allDocEntries.map { it.entry },
+                        docPayments = allDocPayments
+                    )
+                    val allTimeComm = breakdown.totalEntriesCommissionPaise
+                    val allTimePaid = breakdown.totalPaidAllModesPaise
+                    val allTimeReversals = allDocPayments
+                        .filter { !cls.isAutoRelated(it) && (it.isReversal || it.source == PaymentSource.REVERSAL_UNDO) }
+                        .sumOf { it.amountPaise }
+                    val totalPending = breakdown.pendingPaise
 
                     val entriesById = allDocEntries.associateBy { it.entry.id }
-                    val autoIds = allDocPayments.filter { it.source == PaymentSource.AUTO }.mapTo(HashSet()) { it.id }
+                    val autoIds = PatientLedgerPlanner.collectEntryAutoPaymentIds(allDocPayments)
                     val paymentReportRows = docPayments
                         .sortedWith(compareBy<PaymentEntity> { it.paymentDate }.thenBy { it.createdAt })
                         .map { p -> DoctorCommissionCalculator.toPaymentReportRow(p, doctor.name, entriesById, autoIds) }

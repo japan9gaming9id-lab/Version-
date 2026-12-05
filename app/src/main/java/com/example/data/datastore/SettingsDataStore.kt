@@ -51,7 +51,8 @@ data class AppPreferences(
     val usgColumnDividers: ColumnDividers = ColumnDividers.DEFAULT_USG,
     val pathologyColumnsConfigured: Boolean = false,
     val pathologyColumnDividers: ColumnDividers = ColumnDividers.DEFAULT_PATHOLOGY,
-    val autoMergeSamePatient: Boolean = true
+    val autoMergeSamePatient: Boolean = true,
+    val autoNormalizePromptHandled: Boolean = false
 ) {
     val hasPinConfigured: Boolean
         get() = pinSaltBase64.isNotBlank() && pinHashBase64.isNotBlank()
@@ -110,6 +111,7 @@ class SettingsDataStore(private val context: Context) {
         val PATH_COL_DIV_2 = floatPreferencesKey("path_col_div_2")
         val PATH_COL_DIV_3 = floatPreferencesKey("path_col_div_3")
         val AUTO_MERGE_SAME_PATIENT = booleanPreferencesKey("auto_merge_same_patient")
+        val AUTO_NORMALIZE_PROMPT_HANDLED = booleanPreferencesKey("auto_normalize_prompt_handled")
     }
 
     val preferencesFlow: Flow<AppPreferences> = context.settingsDataStore.data.map { prefs ->
@@ -155,7 +157,8 @@ class SettingsDataStore(private val context: Context) {
             usgColumnDividers = usgDivs,
             pathologyColumnsConfigured = prefs[Keys.PATH_COLUMNS_CONFIGURED] ?: false,
             pathologyColumnDividers = pathDivs,
-            autoMergeSamePatient = prefs[Keys.AUTO_MERGE_SAME_PATIENT] ?: true
+            autoMergeSamePatient = prefs[Keys.AUTO_MERGE_SAME_PATIENT] ?: true,
+            autoNormalizePromptHandled = prefs[Keys.AUTO_NORMALIZE_PROMPT_HANDLED] ?: false
         )
     }
 
@@ -301,6 +304,12 @@ class SettingsDataStore(private val context: Context) {
     suspend fun setAutoMergeSamePatient(enabled: Boolean) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.AUTO_MERGE_SAME_PATIENT] = enabled
+        }
+    }
+
+    suspend fun setAutoNormalizePromptHandled(handled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.AUTO_NORMALIZE_PROMPT_HANDLED] = handled
         }
     }
 

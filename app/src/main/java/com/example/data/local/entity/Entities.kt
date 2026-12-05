@@ -177,7 +177,8 @@ data class EntryCommissionEntity(
     indices = [
         Index(value = ["doctorId"]),
         Index(value = ["paymentDate"]),
-        Index(value = ["entryId"])
+        Index(value = ["entryId"]),
+        Index(value = ["linkedPaymentId"])
     ]
 )
 data class PaymentEntity(
@@ -190,6 +191,7 @@ data class PaymentEntity(
     val notes: String = "",
     val isReversal: Boolean = false,
     val reversedPaymentId: String? = null,
+    val linkedPaymentId: String? = null,
     val entryId: String? = null,
     val source: PaymentSource = PaymentSource.MANUAL,
     val createdAt: Long = System.currentTimeMillis(),
@@ -250,7 +252,8 @@ data class CommissionSettingsEntity(
     val pathologyCommissionType: CommissionRateType = CommissionRateType.PERCENT,
     val pathologyFixedPaise: Long = 0L,
     val xrayCommissionType: CommissionRateType = CommissionRateType.PERCENT,
-    val xrayFixedPaise: Long = 0L
+    val xrayFixedPaise: Long = 0L,
+    val renumberSerialsAfterDelete: Boolean = true
 )
 
 data class PatientEntryWithDetails(

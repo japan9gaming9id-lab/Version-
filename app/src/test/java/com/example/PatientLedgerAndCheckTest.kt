@@ -42,7 +42,11 @@ import org.robolectric.annotation.Config
 import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36], application = android.app.Application::class)
+@Config(
+    sdk = [36],
+    application = android.app.Application::class,
+    shadows = [ShadowPdfDocumentCompat::class, ShadowPdfRendererCompat::class]
+)
 class PatientLedgerAndCheckTest {
 
     private lateinit var context: Context
@@ -66,7 +70,7 @@ class PatientLedgerAndCheckTest {
             clinic = "City Clinic",
             openingBalancePaise = 200_00L,
             defaultCommissionType = CommissionRateType.PERCENT,
-            defaultCommissionValue = 50L
+            defaultCommissionValue = 5000L
         )
         docB = DoctorEntity(
             id = "doc-b",
@@ -74,7 +78,7 @@ class PatientLedgerAndCheckTest {
             clinic = "North Care",
             openingBalancePaise = 0L,
             defaultCommissionType = CommissionRateType.PERCENT,
-            defaultCommissionValue = 50L
+            defaultCommissionValue = 5000L
         )
         repo.saveDoctor(docA)
         repo.saveDoctor(docB)
@@ -139,8 +143,8 @@ class PatientLedgerAndCheckTest {
     }
 
     @Test
-    fun `reversePayment preserves AUTO source and patient ledger excludes manual payments from entry row paid`() = runTest {
-        val saved = repo.savePatientEntry(
+    fun `auto payment cannot be reversed while manual reversal and undo are add-only and match pending`() = runTest {
+        val savedAuto = repo.savePatientEntry(
             entryReq(
                 entryDate = "2026-11-10",
                 patientName = "Rohan Das",
@@ -149,17 +153,32 @@ class PatientLedgerAndCheckTest {
                 pricePaise = 1000_00L
             )
         )
+        val autoEntryId = savedAuto.entry.id
+        val autoPayment = repo.paymentsFlow.first().single { it.entryId == autoEntryId && it.source == PaymentSource.AUTO }
 
-        val entryId = saved.entry.id
-        val autoPayment = repo.paymentsFlow.first().single { it.entryId == entryId && it.source == PaymentSource.AUTO }
+        // PART 3: Reversing an AUTO payment is strictly blocked
+        var autoRevBlocked = false
+        try {
+            repo.reversePayment(autoPayment.id, "2026-11-11", "Entered wrong method")
+        } catch (_: IllegalArgumentException) {
+            autoRevBlocked = true
+        }
+        assertTrue(autoRevBlocked)
 
-        // Reverse the AUTO payment -> reversal must keep source = AUTO
-        val reversal = repo.reversePayment(autoPayment.id, "2026-11-11", "Entered wrong method")
-        assertEquals(PaymentSource.AUTO, reversal.source)
-        assertTrue(reversal.isReversal)
+        // Add an unpaid entry (comm 400). Pending = opening(200) + unpaid(400) = 600 (autoEntry 500 is settled)
+        val unpaidId = repo.savePatientEntry(
+            entryReq(
+                entryDate = "2026-11-11",
+                patientName = "Sita Verma",
+                doctorId = docA.id,
+                payNow = false,
+                pricePaise = 800_00L
+            )
+        ).entry.id
+        assertEquals(600_00L, repo.getDoctorPendingPaise(docA.id))
 
-        // Add a general manual payment not linked to entry (opening 200 + comm 500 = 700 pending, paying 600)
-        repo.recordPayment(
+        // Record general manual payment (600), reverse it, then undo reversal
+        val manual = repo.recordPayment(
             doctorId = docA.id,
             paymentDate = "2026-11-12",
             amountPaise = 600_00L,
@@ -167,6 +186,27 @@ class PatientLedgerAndCheckTest {
             reference = "UTR-MANUAL-1",
             notes = "Manual settlement"
         )
+        assertEquals(0L, repo.getDoctorPendingPaise(docA.id))
+
+        val reversal = repo.reversePayment(manual.id, "2026-11-13", "Wrong reference")
+        assertEquals(PaymentSource.MANUAL, reversal.source)
+        assertTrue(reversal.isReversal)
+        assertEquals(600_00L, repo.getDoctorPendingPaise(docA.id))
+
+        val undo = repo.undoReversal(reversal.id, "2026-11-14")
+        assertEquals(PaymentSource.REVERSAL_UNDO, undo.source)
+        assertEquals(reversal.id, undo.linkedPaymentId)
+        assertEquals(600_00L, undo.amountPaise)
+        assertEquals(0L, repo.getDoctorPendingPaise(docA.id))
+
+        // Undoing same reversal twice is blocked
+        var secondUndoBlocked = false
+        try {
+            repo.undoReversal(reversal.id, "2026-11-14")
+        } catch (_: IllegalArgumentException) {
+            secondUndoBlocked = true
+        }
+        assertTrue(secondUndoBlocked)
 
         val entries = repo.entriesFlow.first()
         val payments = repo.paymentsFlow.first()
@@ -176,27 +216,28 @@ class PatientLedgerAndCheckTest {
             allPayments = payments
         )
 
-        assertEquals(1, ledger.rows.size)
-        val row = ledger.rows.single()
-        assertEquals(500_00L, row.commissionPaise)
-        // Net AUTO payment for entry after reversal = 0
-        assertEquals(0L, row.paidAutoPaise)
-        assertEquals(500_00L, row.balancePaise)
-        assertTrue(row.isMismatch)
+        assertEquals(2, ledger.rows.size)
+        val rowAuto = ledger.rows.single { it.entryId == autoEntryId }
+        assertEquals(500_00L, rowAuto.paidAutoPaise)
+        assertEquals(0L, rowAuto.balancePaise)
+        assertFalse(rowAuto.isMismatch)
 
-        // General manual payment appears separately
-        assertEquals(1, ledger.generalManualPayments.size)
+        val rowUnpaid = ledger.rows.single { it.entryId == unpaidId }
+        assertEquals(0L, rowUnpaid.paidAutoPaise)
+        assertEquals(400_00L, rowUnpaid.balancePaise)
+        assertFalse(rowUnpaid.isMismatch)
+
+        assertEquals(3, ledger.generalManualPayments.size)
         assertEquals(600_00L, ledger.generalManualPaidPaise)
         assertTrue(ledger.deletedEntryPayments.isEmpty())
 
-        // Opening(200) + Commission(500) - NetPaid(0 + 600) = 100
-        assertEquals(100_00L, ledger.overallPendingPaise)
+        assertEquals(0L, ledger.overallPendingPaise)
         val balanceSummary = repo.doctorBalancesFlow.first().single { it.doctor.id == docA.id }
         assertEquals(balanceSummary.pendingPaise, ledger.overallPendingPaise)
     }
 
     @Test
-    fun `deleted entry payment is flagged orphan and resolved atomically by Check Ledger while preserving entries`() = runTest {
+    fun `deleted manual entry payment is flagged orphan while AUTO orphans and mismatches are excluded from Check Ledger`() = runTest {
         val e1 = repo.savePatientEntry(
             entryReq(
                 entryDate = "2026-11-05",
@@ -207,8 +248,8 @@ class PatientLedgerAndCheckTest {
             )
         ).entry.id
 
-        // Entry 2 saved WITHOUT auto-pay -> underpaid mismatch (paid=0, comm=400)
-        val e2 = repo.savePatientEntry(
+        // Entry 2 saved WITHOUT auto-pay -> under PART 3 this is NOT a mismatch
+        repo.savePatientEntry(
             entryReq(
                 entryDate = "2026-11-06",
                 patientName = "Mohan Lal",
@@ -216,21 +257,46 @@ class PatientLedgerAndCheckTest {
                 payNow = false,
                 pricePaise = 800_00L
             )
-        ).entry.id
+        )
 
-        // Simulate an orphan payment whose entry was deleted before orphan reversal rule
-        val orphanPayment = PaymentEntity(
+        // Simulate a MANUAL orphan payment whose entry was deleted (flagged) and an AUTO orphan (ignored)
+        val manualOrphanPayment = PaymentEntity(
             id = "orphan-pay-1",
             doctorId = docB.id,
             paymentDate = "2026-11-07",
             amountPaise = 350_00L,
             method = PaymentMethod.CASH,
-            reference = "AUTO #99 Deleted Patient",
-            notes = "Auto-paid on entry save (#99 Deleted Patient)",
+            reference = "MANUAL #99 Deleted Patient",
+            notes = "Manual payment (#99 Deleted Patient)",
             entryId = "missing-entry-99",
+            source = PaymentSource.MANUAL
+        )
+        val autoOrphanPayment = PaymentEntity(
+            id = "orphan-auto-1",
+            doctorId = docB.id,
+            paymentDate = "2026-11-07",
+            amountPaise = 200_00L,
+            method = PaymentMethod.CASH,
+            reference = "AUTO #98 Deleted Auto",
+            entryId = "missing-entry-98",
             source = PaymentSource.AUTO
         )
-        db.paymentDao().insert(orphanPayment)
+        db.paymentDao().insert(manualOrphanPayment)
+        db.paymentDao().insert(autoOrphanPayment)
+
+        // Locked manual orphan in 2026-10 -> detected but not fixable
+        val lockedManualOrphan = PaymentEntity(
+            id = "orphan-locked-1",
+            doctorId = docA.id,
+            paymentDate = "2026-10-18",
+            amountPaise = 150_00L,
+            method = PaymentMethod.CASH,
+            reference = "MANUAL #77 Locked Deleted",
+            entryId = "missing-locked-77",
+            source = PaymentSource.MANUAL
+        )
+        db.paymentDao().insert(lockedManualOrphan)
+        repo.lockMonth("2026-10")
 
         // Create same-day duplicate entries for docB
         repo.savePatientEntry(
@@ -272,18 +338,6 @@ class PatientLedgerAndCheckTest {
             )
         )
 
-        // Lock month 2026-10 with a mismatched entry to verify locked months are skipped
-        val lockedEntry = repo.savePatientEntry(
-            entryReq(
-                entryDate = "2026-10-15",
-                patientName = "Locked Patient",
-                doctorId = docA.id,
-                payNow = false,
-                pricePaise = 600_00L
-            )
-        ).entry.id
-        repo.lockMonth("2026-10")
-
         val reportBefore = PatientLedgerPlanner.scanLedgerHealth(
             doctors = repo.doctorsFlow.first(),
             allEntries = repo.entriesFlow.first(),
@@ -293,35 +347,37 @@ class PatientLedgerAndCheckTest {
             preferredAutoPayMethod = PaymentMethod.CASH
         )
 
-        // Verify detections: e2 mismatch, lockedEntry mismatch (locked), orphanPayment, docC overpaid (-250), and duplicate group
-        assertTrue(reportBefore.mismatchedEntries.any { it.entryId == e2 && it.isFixable })
-        assertTrue(reportBefore.mismatchedEntries.any { it.entryId == lockedEntry && it.isMonthLocked && !it.isFixable })
-        assertEquals(1, reportBefore.orphanPayments.size)
-        val detectedOrphan = reportBefore.orphanPayments.single()
-        assertEquals(99, detectedOrphan.parsedSerialNo)
-        assertEquals("Deleted Patient", detectedOrphan.parsedPatientName)
+        // PART 3: mismatchedEntries always empty; only MANUAL orphans flagged
+        assertTrue(reportBefore.mismatchedEntries.isEmpty())
+        assertEquals(2, reportBefore.orphanPayments.size)
+        val unlockedOrphan = reportBefore.orphanPayments.single { it.payment.id == manualOrphanPayment.id }
+        assertEquals(99, unlockedOrphan.parsedSerialNo)
+        assertEquals("Deleted Patient", unlockedOrphan.parsedPatientName)
+        assertTrue(unlockedOrphan.isFixable)
+        val lockedOrphanIssue = reportBefore.orphanPayments.single { it.payment.id == lockedManualOrphan.id }
+        assertTrue(lockedOrphanIssue.isMonthLocked)
+        assertFalse(lockedOrphanIssue.isFixable)
+
         assertTrue(reportBefore.overpaidDoctors.any { it.doctor.id == docC.id && it.pendingPaise == -250_00L })
         assertTrue(reportBefore.duplicateEntryGroups.isNotEmpty())
 
-        // Execute atomic fix for e2, lockedEntry (must skip), and orphanPayment
+        // Execute atomic fix for unlocked manual orphan + locked orphan (must skip)
         val originalEntryCount = repo.entriesFlow.first().size
         val result = repo.fixLedgerItemsAtomic(
             listOf(
-                LedgerFixRequest.FixEntryMismatch(e2, 400_00L, 0L),
-                LedgerFixRequest.FixEntryMismatch(lockedEntry, 300_00L, 0L),
-                LedgerFixRequest.ReverseOrphanPayment(orphanPayment.id)
+                LedgerFixRequest.ReverseOrphanPayment(manualOrphanPayment.id),
+                LedgerFixRequest.ReverseOrphanPayment(lockedManualOrphan.id)
             )
         )
 
-        assertEquals(2, result.fixedCount)
+        assertEquals(1, result.fixedCount)
         assertEquals(1, result.skippedLockedCount)
         assertEquals(originalEntryCount, repo.entriesFlow.first().size)
 
-        // AuditAction.LEDGER_FIX should be recorded
         val auditLogs = repo.auditLogsFlow.first()
         assertTrue(auditLogs.any { it.action == AuditAction.LEDGER_FIX })
 
-        // Re-scan: e2 mismatch and orphanPayment are gone; lockedEntry remains locked
+        // Re-scan: unlocked orphan gone; locked orphan remains
         val reportAfter = PatientLedgerPlanner.scanLedgerHealth(
             doctors = repo.doctorsFlow.first(),
             allEntries = repo.entriesFlow.first(),
@@ -330,9 +386,8 @@ class PatientLedgerAndCheckTest {
             lockedMonthKeys = repo.lockedMonthsFlow.first().mapTo(HashSet()) { it.monthKey },
             preferredAutoPayMethod = PaymentMethod.CASH
         )
-        assertFalse(reportAfter.mismatchedEntries.any { it.entryId == e2 })
-        assertTrue(reportAfter.mismatchedEntries.any { it.entryId == lockedEntry })
-        assertTrue(reportAfter.orphanPayments.isEmpty())
+        assertFalse(reportAfter.orphanPayments.any { it.payment.id == manualOrphanPayment.id })
+        assertTrue(reportAfter.orphanPayments.any { it.payment.id == lockedManualOrphan.id })
 
         // e1 remained untouched
         val e1Ledger = PatientLedgerPlanner.buildDoctorLedger(
@@ -344,7 +399,7 @@ class PatientLedgerAndCheckTest {
     }
 
     @Test
-    fun `doctor and all-doctors commission csv and pdf support 0 1 and 200 rows with account summary and payments in range`() = runTest {
+    fun `doctor and all-doctors commission csv and pdf support 0 1 and 200 rows with account summary and without payments in range`() = runTest {
         val docZero = DoctorEntity(
             id = "doc-zero",
             name = "Dr. Overpaid Zero",
@@ -379,8 +434,8 @@ class PatientLedgerAndCheckTest {
         assertEquals(-250_00L, report0.overallPendingPaise)
         val csv0 = CsvBackupManager.exportDoctorCommissionCsv(report0)
         assertTrue(csv0.contains("Account summary"))
-        assertTrue(csv0.contains("Payments in range"))
-        assertTrue(csv0.contains("ADV-ZERO"))
+        assertFalse(csv0.contains("Payments in range"))
+        assertFalse(csv0.contains("ADV-ZERO"))
         assertTrue(csv0.contains("Overpaid"))
         assertFalse(csv0.contains("-₹"))
 
@@ -388,7 +443,7 @@ class PatientLedgerAndCheckTest {
         assertPdfValid(pdf0, expectedMinPages = 1)
         pdf0.delete()
 
-        // Add 200 entries across docA and docB to test multi-page pagination with trailing Account Summary + Payments in range
+        // Add 200 entries across docA and docB to test multi-page pagination with trailing Account Summary
         for (i in 1..200) {
             val targetDoc = if (i % 2 == 0) docA else docB
             val day = ((i - 1) % 28) + 1
@@ -475,7 +530,7 @@ class PatientLedgerAndCheckTest {
         assertTrue(allDoctorsCsv.contains("Sr. No."))
         assertTrue(allDoctorsCsv.contains("GRAND TOTAL"))
         assertTrue(allDoctorsCsv.contains("Account summary"))
-        assertTrue(allDoctorsCsv.contains("Payments in range"))
+        assertFalse(allDoctorsCsv.contains("Payments in range"))
         assertTrue(allDoctorsCsv.contains("Overpaid 250"))
 
         val allSummaryPdf = AllDoctorsPdfGenerator.generateAllDoctorsSummaryPdf(context, allDoctorsReport)

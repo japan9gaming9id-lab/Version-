@@ -49,6 +49,9 @@ interface DoctorDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(doctor: DoctorEntity)
 
+    @Update
+    suspend fun update(doctor: DoctorEntity)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(doctors: List<DoctorEntity>)
 
@@ -81,6 +84,9 @@ interface TestCatalogDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(test: TestCatalogEntity)
+
+    @Update
+    suspend fun update(test: TestCatalogEntity)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(tests: List<TestCatalogEntity>)
@@ -164,6 +170,9 @@ interface PatientEntryDao {
     @Query("SELECT serialNo FROM patient_entries WHERE entryDate = :entryDate ORDER BY serialNo ASC")
     suspend fun getSerialsForDate(entryDate: String): List<Int>
 
+    @Query("SELECT * FROM patient_entries WHERE entryDate = :entryDate ORDER BY serialNo ASC")
+    suspend fun getEntriesByDateAscending(entryDate: String): List<PatientEntryEntity>
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertEntry(entry: PatientEntryEntity)
 
@@ -227,6 +236,12 @@ interface PaymentDao {
     @Query("SELECT reversedPaymentId FROM payments WHERE reversedPaymentId IS NOT NULL")
     suspend fun getAllReversedPaymentIds(): List<String>
 
+    @Query("SELECT COUNT(*) FROM payments WHERE linkedPaymentId = :reversalId")
+    suspend fun getUndosForReversalCount(reversalId: String): Int
+
+    @Query("SELECT linkedPaymentId FROM payments WHERE linkedPaymentId IS NOT NULL")
+    suspend fun getAllUndoneReversalIds(): List<String>
+
     @Query("SELECT COALESCE(SUM(amountPaise), 0) FROM payments WHERE doctorId = :doctorId")
     suspend fun getNetPaidForDoctor(doctorId: String): Long
 
@@ -236,8 +251,20 @@ interface PaymentDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(payments: List<PaymentEntity>)
 
+    @Update
+    suspend fun update(payment: PaymentEntity)
+
+    @Query("UPDATE payments SET reference = :reference, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun updatePaymentReference(id: String, reference: String, updatedAt: Long)
+
     @Query("UPDATE payments SET doctorId = :newDoctorId WHERE doctorId = :oldDoctorId")
     suspend fun repointDoctorId(oldDoctorId: String, newDoctorId: String)
+
+    @Query("DELETE FROM payments WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM payments WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<String>)
 
     @Query("DELETE FROM payments")
     suspend fun deleteAll()

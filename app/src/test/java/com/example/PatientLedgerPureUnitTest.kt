@@ -107,6 +107,7 @@ class PatientLedgerPureUnitTest {
         val e2 = makeEntry("e2", "2026-11-11", 2, "Sita Verma", docA, 800_00L, 400_00L)
         val e3 = makeEntry("e3", "2026-10-15", 1, "Locked Patient", docA, 600_00L, 300_00L)
 
+        // Cancelled AUTO + AUTO REVERSAL on e1 -> net auto = 0 -> e1 is unpaid (no active AUTO)
         val pAuto1 = PaymentEntity(
             id = "p-auto-1",
             doctorId = docA.id,
@@ -129,7 +130,8 @@ class PatientLedgerPureUnitTest {
             entryId = "e1",
             source = PaymentSource.AUTO
         )
-        val pAuto2Partial = PaymentEntity(
+        // Active AUTO on e2 -> settled (even if historic amount differs, PART 3 treats active AUTO as settled)
+        val pAuto2 = PaymentEntity(
             id = "p-auto-2",
             doctorId = docA.id,
             paymentDate = "2026-11-11",
@@ -139,6 +141,7 @@ class PatientLedgerPureUnitTest {
             entryId = "e2",
             source = PaymentSource.AUTO
         )
+        // Manual payment + reversal + undo (add-only net = 600) + extra 100
         val pManualGeneral = PaymentEntity(
             id = "p-man-1",
             doctorId = docA.id,
@@ -149,22 +152,72 @@ class PatientLedgerPureUnitTest {
             entryId = null,
             source = PaymentSource.MANUAL
         )
-        val pDeletedOrphan = PaymentEntity(
-            id = "p-orphan-1",
+        val pManualRev = PaymentEntity(
+            id = "p-man-rev-1",
+            doctorId = docA.id,
+            paymentDate = "2026-11-12",
+            amountPaise = -600_00L,
+            method = PaymentMethod.UPI,
+            reference = "REV-UTR-MANUAL-1",
+            isReversal = true,
+            reversedPaymentId = "p-man-1",
+            entryId = null,
+            source = PaymentSource.MANUAL
+        )
+        val pManualUndo = PaymentEntity(
+            id = "p-man-undo-1",
+            doctorId = docA.id,
+            paymentDate = "2026-11-13",
+            amountPaise = 600_00L,
+            method = PaymentMethod.UPI,
+            reference = "UNDO-REV-UTR-MANUAL-1",
+            isReversal = false,
+            linkedPaymentId = "p-man-rev-1",
+            entryId = null,
+            source = PaymentSource.REVERSAL_UNDO
+        )
+        val pManualExtra = PaymentEntity(
+            id = "p-man-2",
+            doctorId = docA.id,
+            paymentDate = "2026-11-14",
+            amountPaise = 100_00L,
+            method = PaymentMethod.CASH,
+            reference = "CASH-MANUAL-2",
+            entryId = null,
+            source = PaymentSource.MANUAL
+        )
+        // Manual payment linked to a deleted entry appears in deletedEntryPayments
+        val pDeletedManualOrphan = PaymentEntity(
+            id = "p-orphan-man",
             doctorId = docA.id,
             paymentDate = "2026-11-08",
             amountPaise = 250_00L,
             method = PaymentMethod.CASH,
-            reference = "AUTO #99 Deleted Patient",
-            notes = "Auto-paid on entry save (#99 Deleted Patient)",
+            reference = "MANUAL #99 Deleted Patient",
+            notes = "Manual (#99 Deleted Patient)",
             entryId = "missing-99",
+            source = PaymentSource.MANUAL
+        )
+        // AUTO payment linked to a deleted entry is excluded from manual pending & deletedEntryPayments
+        val pDeletedAutoOrphan = PaymentEntity(
+            id = "p-orphan-auto",
+            doctorId = docA.id,
+            paymentDate = "2026-11-08",
+            amountPaise = 150_00L,
+            method = PaymentMethod.CASH,
+            reference = "AUTO #100 Deleted Auto",
+            entryId = "missing-100",
             source = PaymentSource.AUTO
         )
 
         val ledger = PatientLedgerPlanner.buildDoctorLedger(
             doctor = docA,
             allEntries = listOf(e1, e2, e3),
-            allPayments = listOf(pAuto1, pAutoRev1, pAuto2Partial, pManualGeneral, pDeletedOrphan),
+            allPayments = listOf(
+                pAuto1, pAutoRev1, pAuto2,
+                pManualGeneral, pManualRev, pManualUndo, pManualExtra,
+                pDeletedManualOrphan, pDeletedAutoOrphan
+            ),
             fromDate = "2026-11-01",
             toDate = "2026-11-30",
             lockedMonthKeys = setOf("2026-10")
@@ -175,39 +228,50 @@ class PatientLedgerPureUnitTest {
         assertEquals("Rohan Das", ledger.rows[0].patientName)
         assertEquals(0L, ledger.rows[0].paidAutoPaise)
         assertEquals(500_00L, ledger.rows[0].balancePaise)
-        assertTrue(ledger.rows[0].isMismatch)
+        assertFalse(ledger.rows[0].isMismatch)
 
         assertEquals("Sita Verma", ledger.rows[1].patientName)
         assertEquals(400_00L, ledger.rows[1].paidAutoPaise)
         assertEquals(0L, ledger.rows[1].balancePaise)
         assertFalse(ledger.rows[1].isMismatch)
 
-        assertEquals(1, ledger.generalManualPayments.size)
-        assertEquals(600_00L, ledger.generalManualPaidPaise)
+        assertEquals(4, ledger.generalManualPayments.size)
+        assertEquals(700_00L, ledger.generalManualPaidPaise)
         assertEquals(1, ledger.deletedEntryPayments.size)
+        assertEquals("p-orphan-man", ledger.deletedEntryPayments.single().id)
         assertEquals(250_00L, ledger.deletedEntryPaidPaise)
 
-        // Opening(200) + AllTimeComm(500 + 400 + 300 = 1200) - NetPaid(0 + 400 + 600 + 250 = 1250) = 150
-        assertEquals(150_00L, ledger.overallPendingPaise)
+        // PART 3 Pending: Opening(200) + UnsettledComm(e1=500 + e3=300 = 800) - NetManualPaid(700 + 250 = 950) = 50
+        assertEquals(50_00L, ledger.overallPendingPaise)
     }
 
     @Test
-    fun `scanLedgerHealth detects mismatch orphan overpaid doctor and duplicates respecting locked months`() {
-        val e1 = makeEntry("e1", "2026-11-05", 1, "Mohan Lal", docA, 800_00L, 400_00L) // paid 0 -> mismatch
-        val eLocked = makeEntry("e-lock", "2026-10-15", 1, "Locked Patient", docA, 600_00L, 300_00L) // paid 0, locked
+    fun `scanLedgerHealth ignores AUTO mismatches and AUTO orphans and detects manual orphans overpaid and duplicates`() {
+        val e1 = makeEntry("e1", "2026-11-05", 1, "Mohan Lal", docA, 800_00L, 400_00L) // no AUTO -> not a mismatch
+        val eLocked = makeEntry("e-lock", "2026-10-15", 1, "Locked Patient", docA, 600_00L, 300_00L)
         val dup1 = makeEntry("d1", "2026-11-08", 1, "Geeta Rani", docB, 1000_00L, 500_00L)
         val dup2 = makeEntry("d2", "2026-11-08", 2, "Geeta Rani", docB, 1000_00L, 500_00L)
 
-        val orphan = PaymentEntity(
-            id = "p-orphan",
+        val autoOrphan = PaymentEntity(
+            id = "p-orphan-auto",
+            doctorId = docB.id,
+            paymentDate = "2026-11-07",
+            amountPaise = 200_00L,
+            method = PaymentMethod.CASH,
+            reference = "AUTO #98 Deleted Auto",
+            entryId = "missing-98",
+            source = PaymentSource.AUTO
+        )
+        val manualOrphan = PaymentEntity(
+            id = "p-orphan-manual",
             doctorId = docB.id,
             paymentDate = "2026-11-07",
             amountPaise = 350_00L,
             method = PaymentMethod.CASH,
-            reference = "AUTO #99 Deleted Patient",
-            notes = "Auto-paid on entry save (#99 Deleted Patient)",
+            reference = "MANUAL #99 Deleted Patient",
+            notes = "Manual on entry (#99 Deleted Patient)",
             entryId = "missing-99",
-            source = PaymentSource.AUTO
+            source = PaymentSource.MANUAL
         )
 
         val balances = listOf(
@@ -218,22 +282,17 @@ class PatientLedgerPureUnitTest {
         val report = PatientLedgerPlanner.scanLedgerHealth(
             doctors = listOf(docA, docB),
             allEntries = listOf(e1, eLocked, dup1, dup2),
-            allPayments = listOf(orphan),
+            allPayments = listOf(autoOrphan, manualOrphan),
             balances = balances,
             lockedMonthKeys = setOf("2026-10"),
             preferredAutoPayMethod = PaymentMethod.CASH
         )
 
-        val e1Issue = report.mismatchedEntries.single { it.entryId == "e1" }
-        assertTrue(e1Issue.isFixable)
-        assertEquals(400_00L, e1Issue.deltaPaise)
-
-        val lockedIssue = report.mismatchedEntries.single { it.entryId == "e-lock" }
-        assertTrue(lockedIssue.isMonthLocked)
-        assertFalse(lockedIssue.isFixable)
+        assertTrue(report.mismatchedEntries.isEmpty())
 
         assertEquals(1, report.orphanPayments.size)
         val detectedOrphan = report.orphanPayments.single()
+        assertEquals("p-orphan-manual", detectedOrphan.payment.id)
         assertEquals(99, detectedOrphan.parsedSerialNo)
         assertEquals("Deleted Patient", detectedOrphan.parsedPatientName)
         assertTrue(detectedOrphan.isFixable)
@@ -244,7 +303,7 @@ class PatientLedgerPureUnitTest {
     }
 
     @Test
-    fun `csv exports and pagination support 0 1 and 200 rows with account summary and payments in range`() {
+    fun `csv exports and pagination support 0 1 and 200 rows with account summary and without payments in range`() {
         val docZero = DoctorEntity(id = "doc-z", name = "Dr. Zero", clinic = "Clinic Z")
         val pAdv = PaymentEntity(
             id = "p-adv",
@@ -265,8 +324,8 @@ class PatientLedgerPureUnitTest {
         assertEquals(-250_00L, report0.overallPendingPaise)
         val csv0 = CsvBackupManager.exportDoctorCommissionCsv(report0)
         assertTrue(csv0.contains("Account summary"))
-        assertTrue(csv0.contains("Payments in range"))
-        assertTrue(csv0.contains("ADV-ZERO"))
+        assertFalse(csv0.contains("Payments in range"))
+        assertFalse(csv0.contains("ADV-ZERO"))
         assertTrue(csv0.contains("Overpaid"))
         assertFalse(csv0.contains("-₹"))
 
@@ -301,8 +360,8 @@ class PatientLedgerPureUnitTest {
         assertTrue(csv200.contains("Sr. No."))
         assertTrue(csv200.contains("GRAND TOTAL"))
         assertTrue(csv200.contains("Account summary"))
-        assertTrue(csv200.contains("Payments in range"))
-        assertTrue(csv200.contains("NEFT-200"))
+        assertFalse(csv200.contains("Payments in range"))
+        assertFalse(csv200.contains("NEFT-200"))
 
         val allReport = DoctorCommissionCalculator.buildAllDoctorsCommissionReport(
             doctors = listOf(docA, docB, docZero),
@@ -319,7 +378,7 @@ class PatientLedgerPureUnitTest {
         assertTrue(allCsv.contains("Sr. No."))
         assertTrue(allCsv.contains("GRAND TOTAL"))
         assertTrue(allCsv.contains("Account summary"))
-        assertTrue(allCsv.contains("Payments in range"))
+        assertFalse(allCsv.contains("Payments in range"))
         assertTrue(allCsv.contains("Overpaid 250"))
 
         // Verify sectioned pagination handles 200 items cleanly without orphaned total

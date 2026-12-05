@@ -2,8 +2,10 @@ package com.example.ui
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,6 +22,8 @@ import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.People
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -32,6 +36,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -56,6 +61,7 @@ import androidx.navigation.navArgument
 import com.example.R
 import com.example.data.model.DepartmentFilter
 import com.example.domain.DateRangePreset
+import com.example.domain.MoneyUtils
 import com.example.ui.screens.AllDoctorsCommissionScreen
 import com.example.ui.screens.AppLockGateScreen
 import com.example.ui.screens.AppLockSettingsScreen
@@ -72,6 +78,7 @@ import com.example.ui.screens.MergeDuplicateEntriesScreen
 import com.example.ui.screens.MonthLockScreen
 import com.example.ui.screens.MoreMenuScreen
 import com.example.ui.screens.MoreRoutes
+import com.example.ui.screens.NormalizeAutoPaymentsScreen
 import com.example.ui.screens.PatientEntryScreen
 import com.example.ui.screens.PaymentsScreen
 import com.example.ui.screens.RemoveDuplicatesScreen
@@ -108,6 +115,9 @@ fun MedicoRootApp(viewModel: LabViewModel) {
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val isLocked by viewModel.isAppLocked.collectAsStateWithLifecycle()
     val dashboardState by viewModel.dashboardState.collectAsStateWithLifecycle()
+    val showAutoNormalizePrompt by viewModel.showAutoNormalizePrompt.collectAsStateWithLifecycle()
+    val normalizeAutoPreview by viewModel.normalizeAutoPreview.collectAsStateWithLifecycle()
+    val isNormalizingAuto by viewModel.isNormalizingAuto.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -428,12 +438,55 @@ fun MedicoRootApp(viewModel: LabViewModel) {
                                             onBack = { navController.popBackStack() }
                                         )
                                     }
+                                    composable(MoreRoutes.NORMALIZE_AUTO_PAYMENTS) {
+                                        NormalizeAutoPaymentsScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                                    }
                                     composable(MoreRoutes.DOCTOR_DEBUG) {
                                         DoctorDebugScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
                                     }
                                 }
                             }
                         }
+                    }
+
+                    val normPreview = normalizeAutoPreview
+                    if (showAutoNormalizePrompt && normPreview != null && normPreview.hasAnyActionable) {
+                        AlertDialog(
+                            onDismissRequest = { if (!isNormalizingAuto) viewModel.dismissAutoNormalizePrompt() },
+                            title = { Text(str(R.string.normalize_auto_title)) },
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        str(
+                                            R.string.normalize_auto_confirm_msg_fmt,
+                                            normPreview.autoPaymentsToFixCount,
+                                            normPreview.orphanAutoToRemoveCount,
+                                            normPreview.oldAutoReversalsToRemoveCount,
+                                            MoneyUtils.formatPendingOrOverpaid(normPreview.totalPendingBeforePaise, compact = false),
+                                            MoneyUtils.formatPendingOrOverpaid(normPreview.totalPendingAfterPaise, compact = false)
+                                        )
+                                    )
+                                }
+                            },
+                            confirmButton = {
+                                Button(
+                                    enabled = !isNormalizingAuto,
+                                    onClick = { viewModel.runNormalizeAutoPayments() },
+                                    modifier = Modifier.testTag("startup_normalize_confirm_btn")
+                                ) {
+                                    Text(str(R.string.normalize_auto_now))
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(
+                                    enabled = !isNormalizingAuto,
+                                    onClick = { viewModel.dismissAutoNormalizePrompt() },
+                                    modifier = Modifier.testTag("startup_normalize_dismiss_btn")
+                                ) {
+                                    Text(str(R.string.normalize_auto_dismiss))
+                                }
+                            }
+                        )
                     }
                 }
             }

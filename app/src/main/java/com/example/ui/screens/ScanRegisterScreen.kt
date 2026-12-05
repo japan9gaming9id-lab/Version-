@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -903,6 +904,44 @@ fun ScanRegisterScreen(
                                     Text(
                                         text = str(R.string.scan_pay_commission_now),
                                         style = MaterialTheme.typography.bodyMedium
+                                    )
+                                }
+                            }
+                            val scanWillAutoPay = commSettings.autoPayOnEntrySave && scanState.payCommissionNow && grandCommissionPaise > 0L
+                            val scanPayInfoText = if (scanWillAutoPay) {
+                                str(R.string.payment_info_will_record_fmt, MoneyUtils.formatPaise(grandCommissionPaise))
+                            } else {
+                                val reason = when {
+                                    !commSettings.autoPayOnEntrySave -> str(R.string.reason_auto_pay_off)
+                                    !scanState.payCommissionNow -> str(R.string.reason_pay_now_unchecked)
+                                    scanState.actionableCount == 0 -> str(R.string.reason_row_skipped)
+                                    else -> str(R.string.reason_zero_commission)
+                                }
+                                str(R.string.payment_info_no_auto_pay_fmt, reason)
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("scan_payment_info_card")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.AccountBalanceWallet,
+                                        contentDescription = str(R.string.payment_info_title),
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "${str(R.string.payment_info_title)}: $scanPayInfoText",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface
                                     )
                                 }
                             }

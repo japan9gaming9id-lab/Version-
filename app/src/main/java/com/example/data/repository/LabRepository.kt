@@ -25,6 +25,7 @@ import com.example.data.model.PaymentMethod
 import com.example.data.model.PaymentSource
 import com.example.data.model.TestDepartment
 import com.example.data.model.TestLevel
+import com.example.domain.AutoPaymentNormalizer
 import com.example.domain.CommissionEngine
 import com.example.domain.DateUtils
 import com.example.domain.DuplicateEntryGroupPlan
@@ -33,6 +34,8 @@ import com.example.domain.LedgerFixRequest
 import com.example.domain.LedgerFixResult
 import com.example.domain.MoneyUtils
 import com.example.domain.NewEntryFormExistingMatch
+import com.example.domain.NormalizeAutoPreview
+import com.example.domain.NormalizeAutoResult
 import com.example.domain.PatientLedgerPlanner
 import com.example.domain.SerialManager
 import kotlinx.coroutines.Dispatchers
@@ -178,6 +181,19 @@ data class ScanBatchSaveResult(
     val skippedCount: Int get() = mergedResults.count { it.addedTestsCount == 0 }
 }
 
+data class DeleteEntryResult(
+    val entryDate: String,
+    val deletedSerialNo: Int,
+    val renumberedCount: Int
+)
+
+data class DeletePaymentResult(
+    val deletedPayment: PaymentEntity,
+    val deletedLinkedCount: Int,
+    val doctorName: String,
+    val updatedPendingPaise: Long
+)
+
 class MonthLockedException(val monthKey: String) :
     IllegalStateException("Month $monthKey is locked and cannot be modified.")
 
@@ -240,15 +256,17 @@ class LabRepository(private val db: AppDatabase) {
             val docEntries = entriesByDoctor[doc.id].orEmpty()
             val docPayments = paymentsByDoctor[doc.id].orEmpty()
             val totalBilled = docEntries.sumOf { it.entry.finalCollectedPaise }
-            val totalCommission = docEntries.sumOf { it.entry.totalCommissionPaise }
-            val netPaid = docPayments.sumOf { it.amountPaise }
-            val pending = doc.openingBalancePaise + totalCommission - netPaid
+            val breakdown = PatientLedgerPlanner.computeDoctorPendingBreakdown(
+                openingBalancePaise = doc.openingBalancePaise,
+                docEntries = docEntries.map { it.entry },
+                docPayments = docPayments
+            )
             DoctorBalanceSummary(
                 doctor = doc,
                 totalBilledPaise = totalBilled,
-                totalCommissionPaise = totalCommission,
-                netPaidPaise = netPaid,
-                pendingPaise = pending,
+                totalCommissionPaise = breakdown.totalEntriesCommissionPaise,
+                netPaidPaise = breakdown.totalPaidAllModesPaise,
+                pendingPaise = breakdown.pendingPaise,
                 entryCount = docEntries.size
             )
         }
@@ -288,6 +306,7 @@ class LabRepository(private val db: AppDatabase) {
             xrayPercentBps = xrayPercentBps.coerceIn(0, 10000),
             autoPayOnEntrySave = current.autoPayOnEntrySave,
             autoPayMethod = current.autoPayMethod,
+            renumberSerialsAfterDelete = current.renumberSerialsAfterDelete,
             updatedAt = System.currentTimeMillis(),
             normalCommissionType = sanitizeType(normalCommissionType),
             normalFixedPaise = normalFixedPaise.coerceAtLeast(0L),
@@ -355,6 +374,15 @@ class LabRepository(private val db: AppDatabase) {
         val updated = current.copy(
             autoPayOnEntrySave = enabled,
             autoPayMethod = method,
+            updatedAt = System.currentTimeMillis()
+        )
+        settingsDao.upsert(updated)
+    }
+
+    suspend fun updateRenumberSerialsAfterDelete(enabled: Boolean) {
+        val current = getSettings()
+        val updated = current.copy(
+            renumberSerialsAfterDelete = enabled,
             updatedAt = System.currentTimeMillis()
         )
         settingsDao.upsert(updated)
@@ -502,6 +530,7 @@ class LabRepository(private val db: AppDatabase) {
             var totalCommissionCorrectedPaise = 0L
 
             val groupSnapshots = JSONArray()
+            val removedSerialsByDate = linkedMapOf<String, MutableList<Int>>()
 
             selectedGroups.forEach { plan ->
                 val freshEntries = plan.allEntries.mapNotNull { entryDao.getWithDetailsById(it.entry.id) }
@@ -596,112 +625,50 @@ class LabRepository(private val db: AppDatabase) {
                 if (newCommsForKept.isNotEmpty()) {
                     entryDao.insertEntryCommissions(newCommsForKept)
                 }
-                entryDao.updateEntry(
-                    kept.entry.copy(
-                        patientAge = betterAge,
-                        patientGender = betterGender,
-                        patientMobile = betterMobile,
-                        totalOriginalPricePaise = newKeptTotalOriginal,
-                        finalCollectedPaise = newKeptFinalCollected,
-                        totalCommissionPaise = newKeptTotalCommission,
-                        updatedAt = now
-                    )
+                val updatedKept = kept.entry.copy(
+                    patientAge = betterAge,
+                    patientGender = betterGender,
+                    patientMobile = betterMobile,
+                    totalOriginalPricePaise = newKeptTotalOriginal,
+                    finalCollectedPaise = newKeptFinalCollected,
+                    totalCommissionPaise = newKeptTotalCommission,
+                    updatedAt = now
                 )
+                entryDao.updateEntry(updatedKept)
 
-                // Reconcile AUTO payments: reverse removed entries' AUTO payments cleanly to net 0
-                var removedReversedAutoTotal = 0L
+                // Hard-delete AUTO payments on removed duplicate entries (never create AUTO REVERSAL)
+                var removedHadActiveAuto = false
                 removed.forEach { rem ->
                     val remPayments = paymentDao.getByEntryId(rem.entry.id)
-                    val activeAuto = remPayments.filter {
-                        it.source == PaymentSource.AUTO &&
-                            !it.isReversal &&
-                            it.amountPaise > 0L &&
-                            !reversedIds.contains(it.id)
+                    val remCls = PatientLedgerPlanner.classifyAutoPayments(remPayments)
+                    if (remCls.activeAutoEntryIds.contains(rem.entry.id)) {
+                        removedHadActiveAuto = true
                     }
-                    var reversalSum = 0L
-                    activeAuto.forEach { orig ->
-                        val rev = PaymentEntity(
-                            doctorId = orig.doctorId,
-                            paymentDate = orig.paymentDate,
-                            amountPaise = -orig.amountPaise,
-                            method = orig.method,
-                            reference = "AUTO REVERSAL #${rem.entry.serialNo}",
-                            notes = "Duplicate entry #${rem.entry.serialNo} merged into #${kept.entry.serialNo}",
-                            isReversal = true,
-                            reversedPaymentId = orig.id,
-                            entryId = rem.entry.id,
-                            source = PaymentSource.AUTO,
-                            createdAt = now,
-                            updatedAt = now
-                        )
-                        paymentDao.insert(rev)
-                        reversedIds.add(orig.id)
-                        reversalSum += rev.amountPaise
+                    val remAutoIdsToDelete = remPayments
+                        .filter { remCls.isAutoRelated(it) }
+                        .map { it.id }
+                    if (remAutoIdsToDelete.isNotEmpty()) {
+                        remAutoIdsToDelete.chunked(500).forEach { paymentDao.deleteByIds(it) }
                     }
-                    removedReversedAutoTotal += (-reversalSum)
-                    val remainingNetAuto = remPayments
-                        .filter { it.source == PaymentSource.AUTO }
-                        .sumOf { it.amountPaise } + reversalSum
-                    if (remainingNetAuto != 0L && rem.entry.doctorId != null) {
-                        paymentDao.insert(
-                            PaymentEntity(
-                                doctorId = rem.entry.doctorId,
-                                paymentDate = rem.entry.entryDate,
-                                amountPaise = -remainingNetAuto,
-                                method = activeAuto.lastOrNull()?.method ?: settings.autoPayMethod,
-                                reference = "AUTO REVERSAL #${rem.entry.serialNo}",
-                                notes = "Duplicate entry #${rem.entry.serialNo} merged into #${kept.entry.serialNo}",
-                                isReversal = true,
-                                reversedPaymentId = null,
-                                entryId = rem.entry.id,
-                                source = PaymentSource.AUTO,
-                                createdAt = now,
-                                updatedAt = now
-                            )
-                        )
-                        if (remainingNetAuto > 0L) {
-                            removedReversedAutoTotal += remainingNetAuto
-                        }
-                    }
+                    removedSerialsByDate.getOrPut(rem.entry.entryDate) { mutableListOf() }
+                        .add(rem.entry.serialNo)
                     entryDao.deleteEntryById(rem.entry.id)
                 }
 
-                // Adjust kept entry AUTO payment without overwriting manual payments on kept entry
-                val keptDocId = kept.entry.doctorId
-                if (keptDocId != null) {
-                    val keptPayments = paymentDao.getByEntryId(kept.entry.id)
-                    val currentNetAutoKept = keptPayments
-                        .filter { it.source == PaymentSource.AUTO }
-                        .sumOf { it.amountPaise }
-                    val currentNetManualKept = keptPayments
-                        .filter { it.source == PaymentSource.MANUAL }
-                        .sumOf { it.amountPaise }
-                    val autoDelta = when {
-                        currentNetAutoKept > 0L ->
-                            (newKeptTotalCommission - currentNetAutoKept - currentNetManualKept).coerceAtLeast(0L)
-                        removedReversedAutoTotal > 0L ->
-                            addedCommPaise.coerceAtLeast(0L)
-                        else -> 0L
-                    }
-                    if (autoDelta > 0L) {
-                        paymentDao.insert(
-                            PaymentEntity(
-                                doctorId = keptDocId,
-                                paymentDate = kept.entry.entryDate,
-                                amountPaise = autoDelta,
-                                method = settings.autoPayMethod,
-                                reference = "AUTO #${kept.entry.serialNo} ${kept.entry.patientName} (merged)",
-                                notes = "Auto-paid on duplicate entry merge (#${kept.entry.serialNo})",
-                                isReversal = false,
-                                reversedPaymentId = null,
-                                entryId = kept.entry.id,
-                                source = PaymentSource.AUTO,
-                                createdAt = now,
-                                updatedAt = now
-                            )
-                        )
-                    }
-                }
+                // Sync single AUTO row on kept entry matching its updated commission
+                val keptDoc = updatedKept.doctorId?.let { doctorDao.getById(it) }
+                val keptExistingPayments = paymentDao.getByEntryId(updatedKept.id)
+                val keptHasActiveAuto = PatientLedgerPlanner.classifyAutoPayments(keptExistingPayments)
+                    .activeAutoEntryIds.contains(updatedKept.id)
+                syncAutoPaymentInsideTx(
+                    entry = updatedKept,
+                    doctor = keptDoc,
+                    settings = settings,
+                    preferredMethod = settings.autoPayMethod,
+                    explicitPayNow = if (keptHasActiveAuto || removedHadActiveAuto) true else false,
+                    now = now,
+                    isNewEntry = false
+                )
 
                 groupsMergedCount++
                 entriesRemovedCount += removed.size
@@ -740,6 +707,11 @@ class LabRepository(private val db: AppDatabase) {
                         updatedAt = now
                     )
                 )
+                if (settings.renumberSerialsAfterDelete) {
+                    removedSerialsByDate.forEach { (date, serials) ->
+                        renumberAfterDeleteInsideTx(date, serials, now)
+                    }
+                }
             }
 
             DuplicateEntryMergeResult(
@@ -975,30 +947,15 @@ class LabRepository(private val db: AppDatabase) {
             )
         )
 
-        val payMethod = request.autoPayMethod ?: settings.autoPayMethod
-        var insertedAutoPayment: PaymentEntity? = null
-        if (doctor != null &&
-            addedEngineResult.totalCommissionPaise > 0L &&
-            settings.autoPayOnEntrySave &&
-            (request.payCommissionNow ?: true)
-        ) {
-            val newAuto = PaymentEntity(
-                doctorId = doctor.id,
-                paymentDate = existing.entry.entryDate,
-                amountPaise = addedEngineResult.totalCommissionPaise,
-                method = payMethod,
-                reference = "AUTO #${existing.entry.serialNo} ${existing.entry.patientName} (added)",
-                notes = "Auto-paid on merged tests (#${existing.entry.serialNo})",
-                isReversal = false,
-                reversedPaymentId = null,
-                entryId = entryId,
-                source = PaymentSource.AUTO,
-                createdAt = now,
-                updatedAt = now
-            )
-            paymentDao.insert(newAuto)
-            insertedAutoPayment = newAuto
-        }
+        val syncedAutoPayment = syncAutoPaymentInsideTx(
+            entry = updatedEntry,
+            doctor = doctor,
+            settings = settings,
+            preferredMethod = request.autoPayMethod,
+            explicitPayNow = request.payCommissionNow,
+            now = now,
+            isNewEntry = false
+        )
 
         val refreshed = entryDao.getWithDetailsById(entryId)
             ?: PatientEntryWithDetails(
@@ -1012,8 +969,8 @@ class LabRepository(private val db: AppDatabase) {
             addedTestsCount = newTestEntities.size,
             addedTotalPaise = addedEngineResult.totalOriginalPricePaise,
             addedCommissionPaise = addedEngineResult.totalCommissionPaise,
-            autoPaidPaise = insertedAutoPayment?.amountPaise ?: 0L,
-            autoPayment = insertedAutoPayment,
+            autoPaidPaise = syncedAutoPayment?.amountPaise ?: 0L,
+            autoPayment = syncedAutoPayment,
             addedTestNames = addedNames,
             skippedTestNames = skippedNames,
             targetSerialNo = existing.entry.serialNo
@@ -1156,8 +1113,13 @@ class LabRepository(private val db: AppDatabase) {
                     action = AuditAction.ENTRY_EDIT,
                     entityType = "PATIENT_ENTRY",
                     entityId = entryId,
-                    summary = "Edited Serial #${entryEntity.serialNo} (${entryEntity.entryDate}) - ${entryEntity.patientName}",
-                    snapshotJson = buildEntrySnapshotJson(existing)
+                    summary = "Edited Serial #${entryEntity.serialNo} (${entryEntity.entryDate}) - ${entryEntity.patientName} (Comm ${MoneyUtils.formatPaise(existing.entry.totalCommissionPaise)} -> ${MoneyUtils.formatPaise(entryEntity.totalCommissionPaise)})",
+                    snapshotJson = buildEntryEditSnapshotJson(
+                        before = existing,
+                        afterEntry = entryEntity,
+                        afterTests = entryTestEntities,
+                        afterCommissions = commissionEntities
+                    )
                 )
             )
         } else {
@@ -1199,108 +1161,15 @@ class LabRepository(private val db: AppDatabase) {
             )
         )
 
-        val payMethod = request.autoPayMethod ?: settings.autoPayMethod
-        val reversedIds = paymentDao.getAllReversedPaymentIds().toHashSet()
-        val existingActiveAuto = if (existing != null) {
-            paymentDao.getByEntryId(entryId).filter {
-                it.source == PaymentSource.AUTO &&
-                    !it.isReversal &&
-                    it.amountPaise > 0L &&
-                    !reversedIds.contains(it.id)
-            }
-        } else {
-            emptyList()
-        }
-
-        var insertedAutoPayment: PaymentEntity? = null
-        if (existing != null) {
-            val hasExistingActiveAuto = existingActiveAuto.isNotEmpty()
-            val wantAutoPayNow = settings.autoPayOnEntrySave &&
-                (request.payCommissionNow ?: hasExistingActiveAuto)
-            val doctorChanged = doctor?.id != existing.entry.doctorId
-            val commissionChanged = engineResult.totalCommissionPaise != existing.entry.totalCommissionPaise
-            val dateChanged = entryEntity.entryDate != existing.entry.entryDate
-
-            if (hasExistingActiveAuto) {
-                if (doctorChanged || commissionChanged || dateChanged || !wantAutoPayNow) {
-                    existingActiveAuto.forEach { orig ->
-                        val reversal = PaymentEntity(
-                            doctorId = orig.doctorId,
-                            paymentDate = orig.paymentDate,
-                            amountPaise = -orig.amountPaise,
-                            method = orig.method,
-                            reference = "AUTO REVERSAL #${existing.entry.serialNo}",
-                            notes = "Auto-payment reversed on entry edit (#${existing.entry.serialNo} ${entryEntity.patientName})",
-                            isReversal = true,
-                            reversedPaymentId = orig.id,
-                            entryId = entryId,
-                            source = PaymentSource.AUTO,
-                            createdAt = now,
-                            updatedAt = now
-                        )
-                        paymentDao.insert(reversal)
-                    }
-                    if (wantAutoPayNow && doctor != null && engineResult.totalCommissionPaise > 0L) {
-                        val newAuto = PaymentEntity(
-                            doctorId = doctor.id,
-                            paymentDate = entryEntity.entryDate,
-                            amountPaise = engineResult.totalCommissionPaise,
-                            method = payMethod,
-                            reference = "AUTO #${entryEntity.serialNo} ${entryEntity.patientName}",
-                            notes = "Auto-paid on entry save (#${entryEntity.serialNo})",
-                            isReversal = false,
-                            reversedPaymentId = null,
-                            entryId = entryId,
-                            source = PaymentSource.AUTO,
-                            createdAt = now,
-                            updatedAt = now
-                        )
-                        paymentDao.insert(newAuto)
-                        insertedAutoPayment = newAuto
-                    }
-                }
-            } else if (wantAutoPayNow && doctor != null && engineResult.totalCommissionPaise > 0L) {
-                val newAuto = PaymentEntity(
-                    doctorId = doctor.id,
-                    paymentDate = entryEntity.entryDate,
-                    amountPaise = engineResult.totalCommissionPaise,
-                    method = payMethod,
-                    reference = "AUTO #${entryEntity.serialNo} ${entryEntity.patientName}",
-                    notes = "Auto-paid on entry save (#${entryEntity.serialNo})",
-                    isReversal = false,
-                    reversedPaymentId = null,
-                    entryId = entryId,
-                    source = PaymentSource.AUTO,
-                    createdAt = now,
-                    updatedAt = now
-                )
-                paymentDao.insert(newAuto)
-                insertedAutoPayment = newAuto
-            }
-        } else {
-            if (doctor != null &&
-                engineResult.totalCommissionPaise > 0L &&
-                settings.autoPayOnEntrySave &&
-                (request.payCommissionNow ?: true)
-            ) {
-                val newAuto = PaymentEntity(
-                    doctorId = doctor.id,
-                    paymentDate = entryEntity.entryDate,
-                    amountPaise = engineResult.totalCommissionPaise,
-                    method = payMethod,
-                    reference = "AUTO #${entryEntity.serialNo} ${entryEntity.patientName}",
-                    notes = "Auto-paid on entry save (#${entryEntity.serialNo})",
-                    isReversal = false,
-                    reversedPaymentId = null,
-                    entryId = entryId,
-                    source = PaymentSource.AUTO,
-                    createdAt = now,
-                    updatedAt = now
-                )
-                paymentDao.insert(newAuto)
-                insertedAutoPayment = newAuto
-            }
-        }
+        val syncedAutoPayment = syncAutoPaymentInsideTx(
+            entry = entryEntity,
+            doctor = doctor,
+            settings = settings,
+            preferredMethod = request.autoPayMethod,
+            explicitPayNow = request.payCommissionNow,
+            now = now,
+            isNewEntry = existing == null
+        )
 
         return EntrySaveResult(
             details = PatientEntryWithDetails(
@@ -1308,79 +1177,215 @@ class LabRepository(private val db: AppDatabase) {
                 tests = entryTestEntities,
                 commissions = commissionEntities
             ),
-            autoPaidPaise = insertedAutoPayment?.amountPaise ?: 0L,
-            autoPayment = insertedAutoPayment
+            autoPaidPaise = syncedAutoPayment?.amountPaise ?: 0L,
+            autoPayment = syncedAutoPayment
         )
     }
 
-    suspend fun deletePatientEntry(entryId: String) {
-        db.withTransaction {
-            val existing = entryDao.getWithDetailsById(entryId) ?: return@withTransaction
+    private suspend fun syncAutoPaymentInsideTx(
+        entry: PatientEntryEntity,
+        doctor: DoctorEntity?,
+        settings: CommissionSettingsEntity,
+        preferredMethod: PaymentMethod?,
+        explicitPayNow: Boolean?,
+        now: Long,
+        isNewEntry: Boolean
+    ): PaymentEntity? {
+        val existingPayments = paymentDao.getByEntryId(entry.id)
+        val cls = PatientLedgerPlanner.classifyAutoPayments(existingPayments)
+        val baseAutos = existingPayments
+            .filter { it.source == PaymentSource.AUTO && !it.isReversal }
+            .sortedBy { it.createdAt }
+        val legacyAutoRevAndUndos = (cls.autoReversalIds + cls.autoUndoIds).toList()
+        if (legacyAutoRevAndUndos.isNotEmpty()) {
+            legacyAutoRevAndUndos.chunked(500).forEach { paymentDao.deleteByIds(it) }
+        }
+
+        val hadActiveAuto = cls.activeAutoEntryIds.contains(entry.id)
+        val wantAuto = when {
+            doctor == null || entry.totalCommissionPaise <= 0L -> false
+            isNewEntry -> settings.autoPayOnEntrySave && (explicitPayNow ?: true)
+            else -> explicitPayNow ?: hadActiveAuto
+        }
+
+        if (!wantAuto) {
+            val baseIdsToDelete = baseAutos.map { it.id }
+            if (baseIdsToDelete.isNotEmpty()) {
+                baseIdsToDelete.chunked(500).forEach { paymentDao.deleteByIds(it) }
+            }
+            return null
+        }
+
+        val kept = baseAutos.firstOrNull()
+        val extraIds = baseAutos.drop(1).map { it.id }
+        if (extraIds.isNotEmpty()) {
+            extraIds.chunked(500).forEach { paymentDao.deleteByIds(it) }
+        }
+
+        val targetMethod = preferredMethod ?: kept?.method ?: settings.autoPayMethod
+        val targetRef = "AUTO #${entry.serialNo} ${entry.patientName}"
+        val targetNotes = "Auto-paid on entry save (#${entry.serialNo})"
+
+        return if (kept != null) {
+            val updated = kept.copy(
+                doctorId = doctor!!.id,
+                paymentDate = entry.entryDate,
+                amountPaise = entry.totalCommissionPaise,
+                method = targetMethod,
+                reference = targetRef,
+                notes = targetNotes,
+                isReversal = false,
+                reversedPaymentId = null,
+                entryId = entry.id,
+                source = PaymentSource.AUTO,
+                updatedAt = now
+            )
+            paymentDao.update(updated)
+            updated
+        } else {
+            val newAuto = PaymentEntity(
+                doctorId = doctor!!.id,
+                paymentDate = entry.entryDate,
+                amountPaise = entry.totalCommissionPaise,
+                method = targetMethod,
+                reference = targetRef,
+                notes = targetNotes,
+                isReversal = false,
+                reversedPaymentId = null,
+                entryId = entry.id,
+                source = PaymentSource.AUTO,
+                createdAt = now,
+                updatedAt = now
+            )
+            paymentDao.insert(newAuto)
+            newAuto
+        }
+    }
+
+    suspend fun deletePatientEntry(entryId: String): DeleteEntryResult? {
+        return db.withTransaction {
+            val existing = entryDao.getWithDetailsById(entryId) ?: return@withTransaction null
             val monthKey = DateUtils.monthKeyOf(existing.entry.entryDate)
             if (lockedMonthDao.getByMonthKey(monthKey) != null) {
                 throw MonthLockedException(monthKey)
             }
             val now = System.currentTimeMillis()
+            val settings = getSettings()
             val entryPayments = paymentDao.getByEntryId(entryId)
-            val reversedIds = paymentDao.getAllReversedPaymentIds().toHashSet()
-            val activeAutoPayments = entryPayments.filter {
-                it.source == PaymentSource.AUTO &&
-                    !it.isReversal &&
-                    it.amountPaise > 0L &&
-                    !reversedIds.contains(it.id)
+            val cls = PatientLedgerPlanner.classifyAutoPayments(entryPayments)
+            val deletedAutoPayments = entryPayments.filter { cls.isAutoRelated(it) }
+            if (deletedAutoPayments.isNotEmpty()) {
+                deletedAutoPayments.map { it.id }.chunked(500).forEach { paymentDao.deleteByIds(it) }
             }
-            val createdReversals = activeAutoPayments.map { orig ->
-                val reversal = PaymentEntity(
-                    doctorId = orig.doctorId,
-                    paymentDate = orig.paymentDate,
-                    amountPaise = -orig.amountPaise,
-                    method = orig.method,
-                    reference = "AUTO REVERSAL #${existing.entry.serialNo}",
-                    notes = "Auto-payment reversed on entry delete (#${existing.entry.serialNo} ${existing.entry.patientName})",
-                    isReversal = true,
-                    reversedPaymentId = orig.id,
-                    entryId = existing.entry.id,
-                    source = PaymentSource.AUTO,
-                    createdAt = now,
-                    updatedAt = now
-                )
-                paymentDao.insert(reversal)
-                reversal
-            }.toMutableList()
-            val remainingNetAuto = entryPayments
-                .filter { it.source == PaymentSource.AUTO }
-                .sumOf { it.amountPaise } + createdReversals.sumOf { it.amountPaise }
-            if (remainingNetAuto > 0L && existing.entry.doctorId != null) {
-                val residualReversal = PaymentEntity(
-                    doctorId = existing.entry.doctorId,
-                    paymentDate = existing.entry.entryDate,
-                    amountPaise = -remainingNetAuto,
-                    method = activeAutoPayments.lastOrNull()?.method ?: getSettings().autoPayMethod,
-                    reference = "AUTO REVERSAL #${existing.entry.serialNo}",
-                    notes = "Residual auto-payment reversed on entry delete (#${existing.entry.serialNo} ${existing.entry.patientName})",
-                    isReversal = true,
-                    reversedPaymentId = null,
-                    entryId = existing.entry.id,
-                    source = PaymentSource.AUTO,
-                    createdAt = now,
-                    updatedAt = now
-                )
-                paymentDao.insert(residualReversal)
-                createdReversals.add(residualReversal)
+            val deletedAutoSum = deletedAutoPayments.sumOf { it.amountPaise }
+            val snapshotJson = buildEntrySnapshotJson(
+                details = existing,
+                deletedAutoPayments = deletedAutoPayments,
+                entryPayments = entryPayments
+            )
+            val autoSuffix = if (deletedAutoPayments.isNotEmpty()) {
+                " + Auto-Pay Removed (${MoneyUtils.formatPaise(deletedAutoSum)})"
+            } else {
+                ""
             }
-            val snapshotJson = buildEntrySnapshotJson(existing, createdReversals, entryPayments)
-            val revSuffix = if (createdReversals.isNotEmpty()) " + Auto-Pay Reversed" else ""
             auditDao.insert(
                 AuditLogEntity(
                     action = AuditAction.ENTRY_DELETE,
                     entityType = "PATIENT_ENTRY",
                     entityId = existing.entry.id,
-                    summary = "Deleted Serial #${existing.entry.serialNo} (${existing.entry.entryDate}) - ${existing.entry.patientName} (${MoneyUtils.formatPaise(existing.entry.finalCollectedPaise)})$revSuffix",
+                    summary = "Deleted Serial #${existing.entry.serialNo} (${existing.entry.entryDate}) - ${existing.entry.patientName} (${MoneyUtils.formatPaise(existing.entry.finalCollectedPaise)})$autoSuffix",
                     snapshotJson = snapshotJson
                 )
             )
             entryDao.deleteEntryById(entryId)
+            val renumberedCount = if (settings.renumberSerialsAfterDelete) {
+                renumberAfterDeleteInsideTx(
+                    entryDate = existing.entry.entryDate,
+                    deletedSerials = listOf(existing.entry.serialNo),
+                    now = now
+                )
+            } else {
+                0
+            }
+            DeleteEntryResult(
+                entryDate = existing.entry.entryDate,
+                deletedSerialNo = existing.entry.serialNo,
+                renumberedCount = renumberedCount
+            )
         }
+    }
+
+    private suspend fun renumberAfterDeleteInsideTx(
+        entryDate: String,
+        deletedSerials: List<Int>,
+        now: Long
+    ): Int {
+        if (deletedSerials.isEmpty()) return 0
+        val remaining = entryDao.getEntriesByDateAscending(entryDate)
+        var movedCount = 0
+        remaining.forEach { entry ->
+            val shift = deletedSerials.count { it < entry.serialNo }
+            if (shift > 0) {
+                val oldSerial = entry.serialNo
+                val newSerial = oldSerial - shift
+                entryDao.updateEntry(
+                    entry.copy(
+                        serialNo = newSerial,
+                        updatedAt = now
+                    )
+                )
+                val entryPayments = paymentDao.getByEntryId(entry.id)
+                val autoIds = PatientLedgerPlanner.collectEntryAutoPaymentIds(entryPayments)
+                val oldSerialRegex = Regex("#$oldSerial\\b")
+                entryPayments.forEach { pay ->
+                    if (pay.source == PaymentSource.AUTO ||
+                        pay.source == PaymentSource.REVERSAL_UNDO ||
+                        autoIds.contains(pay.id)
+                    ) {
+                        val updatedRef = pay.reference.replace(oldSerialRegex, "#$newSerial")
+                        if (updatedRef != pay.reference) {
+                            paymentDao.updatePaymentReference(pay.id, updatedRef, now)
+                        }
+                    }
+                }
+                movedCount++
+            }
+        }
+        val newMaxSerial = remaining.maxOfOrNull { entry ->
+            val shift = deletedSerials.count { it < entry.serialNo }
+            entry.serialNo - shift
+        } ?: 0
+        val existingCounter = serialCounterDao.getForDate(entryDate)
+        if (existingCounter != null || newMaxSerial > 0) {
+            serialCounterDao.upsert(
+                SerialCounterEntity(
+                    id = existingCounter?.id ?: UUID.randomUUID().toString(),
+                    entryDate = entryDate,
+                    highestSerial = newMaxSerial,
+                    updatedAt = now
+                )
+            )
+        }
+        if (movedCount > 0) {
+            val deletedLabel = deletedSerials.sorted().joinToString(", ") { "#$it" }
+            auditDao.insert(
+                AuditLogEntity(
+                    action = AuditAction.SERIAL_RENUMBER,
+                    entityType = "SERIAL_COUNTER",
+                    entityId = entryDate,
+                    summary = "Renumbered $movedCount entr${if (movedCount == 1) "y" else "ies"} on $entryDate after deleting $deletedLabel",
+                    snapshotJson = JSONObject().apply {
+                        put("entryDate", entryDate)
+                        put("deletedSerials", JSONArray().apply { deletedSerials.sorted().forEach { put(it) } })
+                        put("movedCount", movedCount)
+                        put("newMaxSerial", newMaxSerial)
+                    }.toString(),
+                    createdAt = now,
+                    updatedAt = now
+                )
+            )
+        }
+        return movedCount
     }
 
     suspend fun saveDoctor(doctor: DoctorEntity) {
@@ -1388,7 +1393,11 @@ class LabRepository(private val db: AppDatabase) {
         val toSave = doctor.copy(name = doctor.name.trim(), updatedAt = now)
         db.withTransaction {
             val prev = doctorDao.getById(toSave.id)
-            doctorDao.upsert(toSave)
+            if (prev != null) {
+                doctorDao.update(toSave)
+            } else {
+                doctorDao.upsert(toSave)
+            }
             if (prev != null && (prev.defaultCommissionType != toSave.defaultCommissionType ||
                         prev.defaultCommissionValue != toSave.defaultCommissionValue)
             ) {
@@ -1412,7 +1421,7 @@ class LabRepository(private val db: AppDatabase) {
 
     suspend fun toggleDoctorActive(doctorId: String) {
         val doc = doctorDao.getById(doctorId) ?: return
-        doctorDao.upsert(doc.copy(isActive = !doc.isActive, updatedAt = System.currentTimeMillis()))
+        doctorDao.update(doc.copy(isActive = !doc.isActive, updatedAt = System.currentTimeMillis()))
     }
 
     suspend fun saveTest(test: TestCatalogEntity) {
@@ -1429,7 +1438,11 @@ class LabRepository(private val db: AppDatabase) {
         )
         db.withTransaction {
             val prev = testDao.getById(toSave.id)
-            testDao.upsert(toSave)
+            if (prev != null) {
+                testDao.update(toSave)
+            } else {
+                testDao.upsert(toSave)
+            }
             if (prev != null && prev.defaultPricePaise != toSave.defaultPricePaise) {
                 auditDao.insert(
                     AuditLogEntity(
@@ -1597,7 +1610,7 @@ class LabRepository(private val db: AppDatabase) {
             preview.doctorGroups.forEach { group ->
                 val mergedOpening = (listOf(group.kept) + group.duplicates).sumOf { it.openingBalancePaise }
                 if (mergedOpening != group.kept.openingBalancePaise) {
-                    doctorDao.upsert(
+                    doctorDao.update(
                         group.kept.copy(
                             openingBalancePaise = mergedOpening,
                             updatedAt = now
@@ -1783,9 +1796,12 @@ class LabRepository(private val db: AppDatabase) {
     suspend fun getDoctorPendingPaise(doctorId: String): Long {
         val doctor = doctorDao.getById(doctorId) ?: return 0L
         val entries = entryDao.getAllEntries().filter { it.doctorId == doctorId }
-        val totalCommission = entries.sumOf { it.totalCommissionPaise }
-        val netPaid = paymentDao.getNetPaidForDoctor(doctorId)
-        return doctor.openingBalancePaise + totalCommission - netPaid
+        val payments = paymentDao.getAll().filter { it.doctorId == doctorId }
+        return PatientLedgerPlanner.computeDoctorPendingPaise(
+            openingBalancePaise = doctor.openingBalancePaise,
+            docEntries = entries,
+            docPayments = payments
+        )
     }
 
     suspend fun recordPayment(
@@ -1804,13 +1820,6 @@ class LabRepository(private val db: AppDatabase) {
             }
             val doctor = doctorDao.getById(doctorId)
                 ?: throw IllegalArgumentException("Doctor not found")
-            val entries = entryDao.getAllEntries().filter { it.doctorId == doctorId }
-            val totalCommission = entries.sumOf { it.totalCommissionPaise }
-            val netPaid = paymentDao.getNetPaidForDoctor(doctorId)
-            val pending = doctor.openingBalancePaise + totalCommission - netPaid
-            if (amountPaise > pending) {
-                throw OverpaymentException(pending, amountPaise)
-            }
 
             val now = System.currentTimeMillis()
             val payment = PaymentEntity(
@@ -1852,12 +1861,17 @@ class LabRepository(private val db: AppDatabase) {
             if (lockedMonthDao.getByMonthKey(monthKey) != null) {
                 throw MonthLockedException(monthKey)
             }
-            val original = paymentDao.getById(originalPaymentId)
+            val allPayments = paymentDao.getAll()
+            val cls = PatientLedgerPlanner.classifyAutoPayments(allPayments)
+            val original = allPayments.firstOrNull { it.id == originalPaymentId }
                 ?: throw IllegalArgumentException("Original payment not found")
+            require(!cls.isAutoRelated(original) && original.source == PaymentSource.MANUAL) {
+                "AUTO payments follow the entry and cannot be reversed"
+            }
             require(!original.isReversal && original.amountPaise > 0L) {
                 "Cannot reverse a reversal row"
             }
-            val alreadyReversed = paymentDao.getAll().any { it.reversedPaymentId == originalPaymentId }
+            val alreadyReversed = allPayments.any { it.reversedPaymentId == originalPaymentId }
             require(!alreadyReversed) { "Payment has already been reversed" }
 
             val now = System.currentTimeMillis()
@@ -1871,7 +1885,7 @@ class LabRepository(private val db: AppDatabase) {
                 isReversal = true,
                 reversedPaymentId = original.id,
                 entryId = original.entryId,
-                source = original.source,
+                source = PaymentSource.MANUAL,
                 createdAt = now,
                 updatedAt = now
             )
@@ -1894,6 +1908,292 @@ class LabRepository(private val db: AppDatabase) {
         }
     }
 
+    suspend fun undoReversal(
+        reversalPaymentId: String,
+        undoDate: String = DateUtils.todayIso()
+    ): PaymentEntity {
+        val undoMonthKey = DateUtils.monthKeyOf(undoDate)
+        return db.withTransaction {
+            if (lockedMonthDao.getByMonthKey(undoMonthKey) != null) {
+                throw MonthLockedException(undoMonthKey)
+            }
+            val allPayments = paymentDao.getAll()
+            val cls = PatientLedgerPlanner.classifyAutoPayments(allPayments)
+            val reversal = allPayments.firstOrNull { it.id == reversalPaymentId }
+                ?: throw IllegalArgumentException("Reversal payment not found")
+            val reversalMonthKey = DateUtils.monthKeyOf(reversal.paymentDate)
+            if (lockedMonthDao.getByMonthKey(reversalMonthKey) != null) {
+                throw MonthLockedException(reversalMonthKey)
+            }
+            require(!cls.isAutoRelated(reversal) && reversal.source == PaymentSource.MANUAL) {
+                "Only manual reversals can be undone"
+            }
+            require(reversal.isReversal && reversal.amountPaise < 0L) {
+                "Only reversal rows can be undone"
+            }
+            val existingUndos = paymentDao.getUndosForReversalCount(reversal.id)
+            require(existingUndos == 0) { "This reversal has already been undone" }
+
+            val now = System.currentTimeMillis()
+            val positiveAmount = -reversal.amountPaise
+            val doctor = doctorDao.getById(reversal.doctorId)
+            val undoPayment = PaymentEntity(
+                doctorId = reversal.doctorId,
+                paymentDate = undoDate,
+                amountPaise = positiveAmount,
+                method = reversal.method,
+                reference = if (reversal.reference.isNotBlank()) {
+                    "UNDO-${reversal.reference}"
+                } else {
+                    "UNDO REVERSAL"
+                },
+                notes = "Undo reversal (${reversal.paymentDate}): ${reversal.notes}".trim(),
+                isReversal = false,
+                reversedPaymentId = null,
+                entryId = reversal.entryId,
+                source = PaymentSource.REVERSAL_UNDO,
+                createdAt = now,
+                updatedAt = now,
+                linkedPaymentId = reversal.id
+            )
+            paymentDao.insert(undoPayment)
+            auditDao.insert(
+                AuditLogEntity(
+                    action = AuditAction.REVERSAL_UNDO,
+                    entityType = "PAYMENT",
+                    entityId = undoPayment.id,
+                    summary = "Undid reversal ${MoneyUtils.formatPaise(positiveAmount)} for ${doctor?.name ?: reversal.doctorId} (original rev ${reversal.paymentDate})",
+                    snapshotJson = JSONObject().apply {
+                        put("undoPaymentId", undoPayment.id)
+                        put("linkedReversalId", reversal.id)
+                        put("doctorId", reversal.doctorId)
+                        put("amountPaise", positiveAmount)
+                        put("undoDate", undoDate)
+                        put("entryId", reversal.entryId ?: JSONObject.NULL)
+                    }.toString(),
+                    createdAt = now,
+                    updatedAt = now
+                )
+            )
+            undoPayment
+        }
+    }
+
+    suspend fun deleteManualPayment(paymentId: String): DeletePaymentResult {
+        return db.withTransaction {
+            val allPayments = paymentDao.getAll()
+            val cls = PatientLedgerPlanner.classifyAutoPayments(allPayments)
+            val target = allPayments.firstOrNull { it.id == paymentId }
+                ?: throw IllegalArgumentException("Payment not found")
+            require(!cls.isAutoRelated(target)) {
+                "AUTO payments follow their entry and cannot be deleted manually"
+            }
+            val toDelete = PatientLedgerPlanner.findLinkedPaymentsForManualDelete(target, allPayments)
+            require(toDelete.isNotEmpty()) { "Payment cannot be deleted" }
+
+            toDelete.forEach { p ->
+                val mk = DateUtils.monthKeyOf(p.paymentDate)
+                if (lockedMonthDao.getByMonthKey(mk) != null) {
+                    throw MonthLockedException(mk)
+                }
+            }
+
+            val idsToDelete = toDelete.map { it.id }
+            idsToDelete.chunked(500).forEach { paymentDao.deleteByIds(it) }
+
+            val doctor = doctorDao.getById(target.doctorId)
+            val remainingDocPayments = allPayments.filter {
+                it.doctorId == target.doctorId && !idsToDelete.contains(it.id)
+            }
+            val docEntries = entryDao.getAllEntries().filter { it.doctorId == target.doctorId }
+            val updatedPending = if (doctor != null) {
+                PatientLedgerPlanner.computeDoctorPendingPaise(
+                    openingBalancePaise = doctor.openingBalancePaise,
+                    docEntries = docEntries,
+                    docPayments = remainingDocPayments
+                )
+            } else {
+                0L
+            }
+
+            val linkedCount = (toDelete.size - 1).coerceAtLeast(0)
+            val snapshot = JSONObject().apply {
+                put("primaryPaymentId", target.id)
+                put("doctorId", target.doctorId)
+                put("doctorName", doctor?.name ?: target.doctorId)
+                put("deletedCount", toDelete.size)
+                put("updatedPendingPaise", updatedPending)
+                put("deletedPayments", JSONArray().apply {
+                    toDelete.forEach { p ->
+                        put(JSONObject().apply {
+                            put("id", p.id)
+                            put("paymentDate", p.paymentDate)
+                            put("amountPaise", p.amountPaise)
+                            put("method", p.method.name)
+                            put("reference", p.reference)
+                            put("notes", p.notes)
+                            put("source", p.source.name)
+                            put("isReversal", p.isReversal)
+                            put("reversedPaymentId", p.reversedPaymentId ?: JSONObject.NULL)
+                            put("linkedPaymentId", p.linkedPaymentId ?: JSONObject.NULL)
+                            put("entryId", p.entryId ?: JSONObject.NULL)
+                        })
+                    }
+                })
+            }.toString()
+
+            val linkedNote = if (linkedCount > 0) " (+$linkedCount linked row${if (linkedCount == 1) "" else "s"})" else ""
+            auditDao.insert(
+                AuditLogEntity(
+                    action = AuditAction.PAYMENT_DELETE,
+                    entityType = "PAYMENT",
+                    entityId = target.id,
+                    summary = "Deleted payment ${MoneyUtils.formatPaise(target.amountPaise)} for ${doctor?.name ?: target.doctorId} (${target.paymentDate})$linkedNote",
+                    snapshotJson = snapshot
+                )
+            )
+
+            DeletePaymentResult(
+                deletedPayment = target,
+                deletedLinkedCount = linkedCount,
+                doctorName = doctor?.name ?: "Doctor",
+                updatedPendingPaise = updatedPending
+            )
+        }
+    }
+
+    suspend fun getNormalizeAutoPaymentsPreview(): NormalizeAutoPreview = withContext(Dispatchers.IO) {
+        val doctors = doctorDao.getAll()
+        val entries = entryDao.getAllEntries()
+        val payments = paymentDao.getAll()
+        val lockedKeys = lockedMonthDao.getAll().mapTo(HashSet()) { it.monthKey }
+        AutoPaymentNormalizer.buildPreview(
+            doctors = doctors,
+            entries = entries,
+            payments = payments,
+            lockedMonthKeys = lockedKeys
+        )
+    }
+
+    suspend fun normalizeAutoPaymentsAtomic(): NormalizeAutoResult {
+        val now = System.currentTimeMillis()
+        return db.withTransaction {
+            val doctors = doctorDao.getAll()
+            val entries = entryDao.getAllEntries()
+            val payments = paymentDao.getAll()
+            val settings = getSettings()
+            val lockedKeys = lockedMonthDao.getAll().mapTo(HashSet()) { it.monthKey }
+
+            val preview = AutoPaymentNormalizer.buildPreview(
+                doctors = doctors,
+                entries = entries,
+                payments = payments,
+                lockedMonthKeys = lockedKeys
+            )
+
+            val allDeleteIds = LinkedHashSet<String>(preview.standaloneDeletePaymentIds)
+            preview.entryPlans.forEach { plan ->
+                allDeleteIds.addAll(plan.deletePaymentIds)
+            }
+            if (allDeleteIds.isNotEmpty()) {
+                allDeleteIds.toList().chunked(500).forEach { paymentDao.deleteByIds(it) }
+            }
+
+            preview.entryPlans.forEach { plan ->
+                val targetAmount = plan.newAmountPaise
+                val keep = plan.keepPayment
+                val docId = plan.entry.doctorId
+                if (targetAmount != null) {
+                    if (keep != null) {
+                        paymentDao.update(
+                            keep.copy(
+                                doctorId = docId ?: keep.doctorId,
+                                paymentDate = plan.entry.entryDate,
+                                amountPaise = targetAmount,
+                                reference = plan.newReference,
+                                notes = "Normalized AUTO payment (#${plan.entry.serialNo})",
+                                isReversal = false,
+                                reversedPaymentId = null,
+                                entryId = plan.entry.id,
+                                source = PaymentSource.AUTO,
+                                updatedAt = now
+                            )
+                        )
+                    } else if (docId != null) {
+                        paymentDao.insert(
+                            PaymentEntity(
+                                doctorId = docId,
+                                paymentDate = plan.entry.entryDate,
+                                amountPaise = targetAmount,
+                                method = settings.autoPayMethod,
+                                reference = plan.newReference,
+                                notes = "Normalized AUTO payment (#${plan.entry.serialNo})",
+                                isReversal = false,
+                                reversedPaymentId = null,
+                                entryId = plan.entry.id,
+                                source = PaymentSource.AUTO,
+                                createdAt = now,
+                                updatedAt = now
+                            )
+                        )
+                    }
+                }
+            }
+
+            val updatedPayments = paymentDao.getAll()
+            val entriesByDoc = entries.groupBy { it.doctorId }
+            val updatedPaymentsByDoc = updatedPayments.groupBy { it.doctorId }
+            val updatedTotalPending = doctors.sumOf { doc ->
+                PatientLedgerPlanner.computeDoctorPendingPaise(
+                    openingBalancePaise = doc.openingBalancePaise,
+                    docEntries = entriesByDoc[doc.id].orEmpty(),
+                    docPayments = updatedPaymentsByDoc[doc.id].orEmpty()
+                )
+            }
+
+            val fixedCount = preview.autoPaymentsToFixCount
+            val removedCount = preview.orphanAutoToRemoveCount + preview.oldAutoReversalsToRemoveCount
+            if (preview.hasAnyActionable || preview.lockedSkipped.isNotEmpty()) {
+                auditDao.insert(
+                    AuditLogEntity(
+                        action = AuditAction.AUTO_NORMALIZE,
+                        entityType = "LEDGER",
+                        entityId = "auto_normalize_$now",
+                        summary = "Normalized AUTO payments: $fixedCount fixed, $removedCount removed, pending now ${MoneyUtils.formatPaise(updatedTotalPending)}",
+                        snapshotJson = JSONObject().apply {
+                            put("fixedCount", fixedCount)
+                            put("removedOrphanAutoCount", preview.orphanAutoToRemoveCount)
+                            put("removedOldAutoReversalCount", preview.oldAutoReversalsToRemoveCount)
+                            put("removedTotalCount", removedCount)
+                            put("skippedLockedCount", preview.lockedSkipped.size)
+                            put("pendingBeforePaise", preview.totalPendingBeforePaise)
+                            put("pendingAfterPaise", updatedTotalPending)
+                            put("doctorDeltas", JSONArray().apply {
+                                preview.doctorDeltas.forEach { d ->
+                                    put(JSONObject().apply {
+                                        put("doctorId", d.doctor.id)
+                                        put("doctorName", d.doctor.name)
+                                        put("pendingBeforePaise", d.pendingBeforePaise)
+                                        put("pendingAfterPaise", d.pendingAfterPaise)
+                                    })
+                                }
+                            })
+                        }.toString(),
+                        createdAt = now,
+                        updatedAt = now
+                    )
+                )
+            }
+
+            NormalizeAutoResult(
+                fixedCount = fixedCount,
+                removedCount = removedCount,
+                skippedLockedCount = preview.lockedSkipped.size,
+                updatedTotalPendingPaise = updatedTotalPending
+            )
+        }
+    }
+
     suspend fun fixLedgerItemsAtomic(
         requests: List<LedgerFixRequest>,
         scopeDoctorId: String? = null
@@ -1908,11 +2208,9 @@ class LabRepository(private val db: AppDatabase) {
         }
         return db.withTransaction {
             val now = System.currentTimeMillis()
-            val settings = getSettings()
             val lockedKeys = lockedMonthDao.getAll().mapTo(HashSet()) { it.monthKey }
             val existingEntryIds = entryDao.getAllEntries().mapTo(HashSet()) { it.id }
             val allPayments = paymentDao.getAll()
-            val autoIds = allPayments.filter { it.source == PaymentSource.AUTO }.mapTo(HashSet()) { it.id }
             val reversedIds = allPayments.mapNotNullTo(HashSet()) { it.reversedPaymentId }
 
             var fixedCount = 0
@@ -1923,83 +2221,17 @@ class LabRepository(private val db: AppDatabase) {
             for (req in requests) {
                 when (req) {
                     is LedgerFixRequest.FixEntryMismatch -> {
-                        val details = entryDao.getWithDetailsById(req.entryId)
-                        if (details == null || details.entry.doctorId == null) {
-                            skippedClean++
-                            continue
-                        }
-                        val e = details.entry
-                        val monthKey = DateUtils.monthKeyOf(e.entryDate)
-                        if (lockedKeys.contains(monthKey)) {
-                            skippedLocked++
-                            continue
-                        }
-                        val entryPayments = paymentDao.getByEntryId(e.id)
-                        val liveAutoIds = entryPayments
-                            .filter { it.source == PaymentSource.AUTO || autoIds.contains(it.id) }
-                            .mapTo(HashSet()) { it.id }
-                        val currentAutoPaid = entryPayments
-                            .filter { PatientLedgerPlanner.isEntryAutoPayment(it, liveAutoIds) }
-                            .sumOf { it.amountPaise }
-                        val delta = e.totalCommissionPaise - currentAutoPaid
-                        if (delta == 0L) {
-                            skippedClean++
-                            continue
-                        }
-                        if (delta < 0L) {
-                            val activePosAuto = entryPayments.filter {
-                                PatientLedgerPlanner.isEntryAutoPayment(it, liveAutoIds) &&
-                                    !it.isReversal &&
-                                    it.amountPaise > 0L &&
-                                    !reversedIds.contains(it.id)
-                            }
-                            val linkedId = if (activePosAuto.size == 1 && activePosAuto[0].amountPaise == -delta) {
-                                activePosAuto[0].id.also { reversedIds.add(it) }
-                            } else {
-                                null
-                            }
-                            val rev = PaymentEntity(
-                                doctorId = e.doctorId,
-                                paymentDate = e.entryDate,
-                                amountPaise = delta, // negative
-                                method = activePosAuto.lastOrNull()?.method ?: settings.autoPayMethod,
-                                reference = "AUTO REVERSAL #${e.serialNo}",
-                                notes = "Ledger Check Fix: adjusted overpaid AUTO amount (#${e.serialNo} ${e.patientName})",
-                                isReversal = true,
-                                reversedPaymentId = linkedId,
-                                entryId = e.id,
-                                source = PaymentSource.AUTO,
-                                createdAt = now,
-                                updatedAt = now
-                            )
-                            paymentDao.insert(rev)
-                            autoIds.add(rev.id)
-                            insertedIds.add(rev.id)
-                        } else {
-                            val topUp = PaymentEntity(
-                                doctorId = e.doctorId,
-                                paymentDate = e.entryDate,
-                                amountPaise = delta,
-                                method = settings.autoPayMethod,
-                                reference = "AUTO #${e.serialNo} ${e.patientName}",
-                                notes = "Ledger Check Fix: matched entry commission (#${e.serialNo})",
-                                isReversal = false,
-                                reversedPaymentId = null,
-                                entryId = e.id,
-                                source = PaymentSource.AUTO,
-                                createdAt = now,
-                                updatedAt = now
-                            )
-                            paymentDao.insert(topUp)
-                            autoIds.add(topUp.id)
-                            insertedIds.add(topUp.id)
-                        }
-                        fixedCount++
+                        // PART 3: AUTO payments always match entry; mismatches removed from Check Ledger
+                        skippedClean++
                     }
 
                     is LedgerFixRequest.ReverseOrphanPayment -> {
                         val orig = paymentDao.getById(req.paymentId)
-                        if (orig == null || orig.isReversal || orig.amountPaise <= 0L) {
+                        if (orig == null ||
+                            orig.source != PaymentSource.MANUAL ||
+                            orig.isReversal ||
+                            orig.amountPaise <= 0L
+                        ) {
                             skippedClean++
                             continue
                         }
@@ -2009,6 +2241,7 @@ class LabRepository(private val db: AppDatabase) {
                             continue
                         }
                         val orphanPayments = paymentDao.getByEntryId(eId)
+                            .filter { it.source == PaymentSource.MANUAL }
                         val remainingNet = orphanPayments.sumOf { it.amountPaise }
                         if (remainingNet == 0L) {
                             skippedClean++
@@ -2027,11 +2260,11 @@ class LabRepository(private val db: AppDatabase) {
                             amountPaise = -orig.amountPaise,
                             method = orig.method,
                             reference = "REV-${orig.reference}".trimEnd('-'),
-                            notes = "Ledger Check Fix: reversed payment for deleted entry ($serialLabel)",
+                            notes = "Ledger Check Fix: reversed manual payment for deleted entry ($serialLabel)",
                             isReversal = true,
                             reversedPaymentId = orig.id,
                             entryId = orig.entryId,
-                            source = orig.source,
+                            source = PaymentSource.MANUAL,
                             createdAt = now,
                             updatedAt = now
                         )
@@ -2043,28 +2276,29 @@ class LabRepository(private val db: AppDatabase) {
                 }
             }
 
+            val allEntries = entryDao.getAllEntries()
+            val refreshedPayments = paymentDao.getAll()
             val updatedPending = if (scopeDoctorId != null) {
                 val doc = doctorDao.getById(scopeDoctorId)
                 if (doc == null) {
                     0L
                 } else {
-                    val comm = entryDao.getAllEntries()
-                        .filter { it.doctorId == scopeDoctorId }
-                        .sumOf { it.totalCommissionPaise }
-                    val netPaid = paymentDao.getNetPaidForDoctor(scopeDoctorId)
-                    doc.openingBalancePaise + comm - netPaid
+                    PatientLedgerPlanner.computeDoctorPendingPaise(
+                        openingBalancePaise = doc.openingBalancePaise,
+                        docEntries = allEntries.filter { it.doctorId == scopeDoctorId },
+                        docPayments = refreshedPayments.filter { it.doctorId == scopeDoctorId }
+                    )
                 }
             } else {
                 val allDocs = doctorDao.getAll()
-                val commByDoc = entryDao.getAllEntries()
-                    .filter { it.doctorId != null }
-                    .groupBy { it.doctorId!! }
-                    .mapValues { (_, list) -> list.sumOf { it.totalCommissionPaise } }
-                val paidByDoc = paymentDao.getAll()
-                    .groupBy { it.doctorId }
-                    .mapValues { (_, list) -> list.sumOf { it.amountPaise } }
+                val entriesByDoc = allEntries.groupBy { it.doctorId }
+                val paymentsByDoc = refreshedPayments.groupBy { it.doctorId }
                 allDocs.sumOf { d ->
-                    (d.openingBalancePaise + (commByDoc[d.id] ?: 0L) - (paidByDoc[d.id] ?: 0L)).coerceAtLeast(0L)
+                    PatientLedgerPlanner.computeDoctorPendingPaise(
+                        openingBalancePaise = d.openingBalancePaise,
+                        docEntries = entriesByDoc[d.id].orEmpty(),
+                        docPayments = paymentsByDoc[d.id].orEmpty()
+                    ).coerceAtLeast(0L)
                 }
             }
 
@@ -2170,9 +2404,61 @@ class LabRepository(private val db: AppDatabase) {
         }
     }
 
+    private fun buildEntryEditSnapshotJson(
+        before: PatientEntryWithDetails,
+        afterEntry: PatientEntryEntity,
+        afterTests: List<EntryTestEntity>,
+        afterCommissions: List<EntryCommissionEntity>
+    ): String {
+        val root = JSONObject(buildEntrySnapshotJson(before))
+        root.put("oldTotalOriginalPricePaise", before.entry.totalOriginalPricePaise)
+        root.put("newTotalOriginalPricePaise", afterEntry.totalOriginalPricePaise)
+        root.put("oldFinalCollectedPaise", before.entry.finalCollectedPaise)
+        root.put("newFinalCollectedPaise", afterEntry.finalCollectedPaise)
+        root.put("oldTotalCommissionPaise", before.entry.totalCommissionPaise)
+        root.put("newTotalCommissionPaise", afterEntry.totalCommissionPaise)
+
+        val beforeCommByTestId = before.commissions.associateBy { it.entryTestId }
+        val afterCommByTestId = afterCommissions.associateBy { it.entryTestId }
+        val unmatchedBefore = before.tests.toMutableList()
+        val changesArr = JSONArray()
+        afterTests.forEach { newT ->
+            val oldMatchIdx = unmatchedBefore.indexOfFirst { oldT ->
+                (newT.testId != null && oldT.testId == newT.testId) ||
+                    oldT.testNameSnapshot.equals(newT.testNameSnapshot, ignoreCase = true)
+            }
+            val oldT = if (oldMatchIdx >= 0) unmatchedBefore.removeAt(oldMatchIdx) else null
+            val oldComm = oldT?.let { beforeCommByTestId[it.id] }
+            val newComm = afterCommByTestId[newT.id]
+            changesArr.put(JSONObject().apply {
+                put("testName", newT.testNameSnapshot)
+                put("status", if (oldT == null) "ADDED" else "KEPT_OR_EDITED")
+                put("oldPricePaise", oldT?.entryPricePaise ?: 0L)
+                put("newPricePaise", newT.entryPricePaise)
+                put("oldCommissionPaise", oldComm?.commissionPaise ?: 0L)
+                put("newCommissionPaise", newComm?.commissionPaise ?: 0L)
+                put("commissionSource", newComm?.commissionSource?.name ?: CommissionSource.AUTO.name)
+            })
+        }
+        unmatchedBefore.forEach { removedT ->
+            val oldComm = beforeCommByTestId[removedT.id]
+            changesArr.put(JSONObject().apply {
+                put("testName", removedT.testNameSnapshot)
+                put("status", "REMOVED")
+                put("oldPricePaise", removedT.entryPricePaise)
+                put("newPricePaise", 0L)
+                put("oldCommissionPaise", oldComm?.commissionPaise ?: 0L)
+                put("newCommissionPaise", 0L)
+                put("commissionSource", oldComm?.commissionSource?.name ?: CommissionSource.AUTO.name)
+            })
+        }
+        root.put("testChanges", changesArr)
+        return root.toString()
+    }
+
     private fun buildEntrySnapshotJson(
         details: PatientEntryWithDetails,
-        autoPaymentReversals: List<PaymentEntity> = emptyList(),
+        deletedAutoPayments: List<PaymentEntity> = emptyList(),
         entryPayments: List<PaymentEntity> = emptyList()
     ): String {
         val root = JSONObject()
@@ -2215,6 +2501,7 @@ class LabRepository(private val db: AppDatabase) {
                 put("rateValue", c.rateValue)
                 put("basePricePaise", c.basePricePaise)
                 put("commissionPaise", c.commissionPaise)
+                put("commissionSource", c.commissionSource.name)
             })
         }
         root.put("commissions", commArr)
@@ -2234,22 +2521,23 @@ class LabRepository(private val db: AppDatabase) {
             }
             root.put("entryPayments", payArr)
         }
-        if (autoPaymentReversals.isNotEmpty()) {
-            val revArr = JSONArray()
-            autoPaymentReversals.forEach { rev ->
-                revArr.put(JSONObject().apply {
-                    put("reversalPaymentId", rev.id)
-                    put("originalPaymentId", rev.reversedPaymentId ?: JSONObject.NULL)
-                    put("entryId", rev.entryId ?: JSONObject.NULL)
-                    put("doctorId", rev.doctorId)
-                    put("paymentDate", rev.paymentDate)
-                    put("amountPaise", rev.amountPaise)
-                    put("method", rev.method.name)
-                    put("reference", rev.reference)
-                    put("source", rev.source.name)
+        if (deletedAutoPayments.isNotEmpty()) {
+            val delArr = JSONArray()
+            deletedAutoPayments.forEach { p ->
+                delArr.put(JSONObject().apply {
+                    put("paymentId", p.id)
+                    put("entryId", p.entryId ?: JSONObject.NULL)
+                    put("doctorId", p.doctorId)
+                    put("paymentDate", p.paymentDate)
+                    put("amountPaise", p.amountPaise)
+                    put("method", p.method.name)
+                    put("reference", p.reference)
+                    put("source", p.source.name)
+                    put("isReversal", p.isReversal)
                 })
             }
-            root.put("autoPaymentReversals", revArr)
+            root.put("deletedAutoPayments", delArr)
+            root.put("deletedAutoAmountPaise", deletedAutoPayments.sumOf { it.amountPaise })
         }
         return root.toString()
     }

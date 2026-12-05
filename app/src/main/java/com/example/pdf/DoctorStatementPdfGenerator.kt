@@ -326,7 +326,7 @@ object DoctorStatementPdfGenerator {
             openingBalancePaise = summary.doctor.openingBalancePaise,
             allTimeCommissionPaise = summary.totalCommissionPaise,
             allTimePaidNetPaise = summary.totalPaidPaise,
-            allTimeReversalsPaise = summary.paymentsInRange.filter { it.isReversal }.sumOf { it.amountPaise },
+            allTimeReversalsPaise = summary.paymentsInRange.filter { it.isReversal || it.typeLabel == "Reversal Undo" }.sumOf { it.amountPaise },
             overallPendingPaise = summary.pendingPaise
         )
 
@@ -334,9 +334,6 @@ object DoctorStatementPdfGenerator {
             mainPages = mainPages,
             mainHeightOf = { it.height },
             accountSummary = resolvedAccountSummary,
-            payments = summary.paymentsInRange,
-            contentWidth = CONTENT_WIDTH,
-            showDoctorColumn = false,
             page1StartY = PAGE_1_START_Y,
             nextPageStartY = NEXT_PAGE_START_Y,
             tableHeaderHeight = TABLE_HEADER_HEIGHT,

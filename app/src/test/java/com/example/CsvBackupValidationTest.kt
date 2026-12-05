@@ -323,4 +323,43 @@ class CsvBackupValidationTest {
         assertEquals(com.example.data.model.CommissionSource.MANUAL, ec.commissionSource)
         assertEquals(100_00L, ec.commissionPaise)
     }
+
+    @Test
+    fun `parseAndValidate supports 20-col settings renumber flag and 14-col payments linkedPaymentId with REVERSAL_UNDO`() {
+        val v6Csv = """
+            ${CsvBackupManager.HEADER_VERSION}
+            ## SECTION:SETTINGS
+            id,normalPercentBps,level2PercentBps,globalPercentBps,pathologyPercentBps,xrayPercentBps,autoPayOnEntrySave,autoPayMethod,updatedAt,normalCommissionType,normalFixedPaise,level2CommissionType,level2FixedPaise,globalCommissionType,globalFixedPaise,pathologyCommissionType,pathologyFixedPaise,xrayCommissionType,xrayFixedPaise,renumberSerialsAfterDelete
+            default,5000,3000,4000,3000,3000,true,CASH,1700000000000,PERCENT,0,PERCENT,0,PERCENT,0,PERCENT,0,PERCENT,0,false
+            ## SECTION:DOCTORS
+            id,name,phone,clinic,defaultCommissionType,defaultCommissionValue,openingBalancePaise,isActive,createdAt,updatedAt
+            d1,Dr. Gupta,9876543210,City Clinic,NONE,0,0,true,1700000000000,1700000000000
+            ## SECTION:TESTS
+            id,name,category,defaultPricePaise,level,department,isActive,createdAt,updatedAt
+            ## SECTION:DOCTOR_TEST_RATES
+            id,doctorId,testId,commissionType,commissionValue,updatedAt
+            ## SECTION:ENTRIES
+            id,entryDate,serialNo,patientName,patientAge,patientGender,patientMobile,doctorId,doctorNameSnapshot,totalOriginalPricePaise,discountPaise,finalCollectedPaise,totalCommissionPaise,manualOverrideType,manualOverrideValue,notes,createdAt,updatedAt
+            ## SECTION:ENTRY_TESTS
+            id,entryId,testId,testNameSnapshot,categorySnapshot,levelSnapshot,departmentSnapshot,catalogPricePaise,entryPricePaise,updatedAt
+            ## SECTION:ENTRY_COMMISSIONS
+            id,entryId,entryTestId,doctorId,sourceRule,rateType,rateValue,basePricePaise,commissionPaise,updatedAt,commissionSource
+            ## SECTION:PAYMENTS
+            id,doctorId,paymentDate,amountPaise,method,reference,notes,isReversal,reversedPaymentId,entryId,source,createdAt,updatedAt,linkedPaymentId
+            p1,d1,2026-12-01,50000,CASH,M1,,false,,,MANUAL,1700000000000,1700000000000,
+            p2,d1,2026-12-02,-50000,CASH,REV-M1,,true,p1,,MANUAL,1700000000000,1700000000000,
+            p3,d1,2026-12-03,50000,CASH,UNDO-REV-M1,,false,,,REVERSAL_UNDO,1700000000000,1700000000000,p2
+            ## SECTION:LOCKED_MONTHS
+            id,monthKey,lockedAt,updatedAt
+            ## SECTION:SERIAL_COUNTERS
+            id,entryDate,highestSerial,updatedAt
+        """.trimIndent()
+
+        val (counts, payload) = CsvBackupManager.parseAndValidate(v6Csv)
+        assertEquals(3, counts.paymentsCount)
+        assertEquals(false, payload.settings?.renumberSerialsAfterDelete)
+        assertEquals(null, payload.payments[0].linkedPaymentId)
+        assertEquals(com.example.data.model.PaymentSource.REVERSAL_UNDO, payload.payments[2].source)
+        assertEquals("p2", payload.payments[2].linkedPaymentId)
+    }
 }

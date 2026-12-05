@@ -39,7 +39,8 @@ enum class PaymentMethod {
 
 enum class PaymentSource {
     MANUAL,
-    AUTO
+    AUTO,
+    REVERSAL_UNDO
 }
 
 enum class CommissionSource {
@@ -67,9 +68,13 @@ enum class AuditAction {
     MANUAL_COMMISSION,
     PAYMENT_ADDED,
     PAYMENT_REVERSAL,
+    REVERSAL_UNDO,
+    SERIAL_RENUMBER,
     BACKUP_RESTORE,
     DUPLICATE_CLEANUP,
     ENTRY_MERGE,
     DUPLICATE_ENTRY_MERGE,
-    LEDGER_FIX
+    LEDGER_FIX,
+    AUTO_NORMALIZE,
+    PAYMENT_DELETE
 }

@@ -235,7 +235,7 @@ class CsvBackupManager(
                         )
                     )
                 }
-                appendAccountSummaryAndPaymentsCsv(sb, report.accountSummary, report.paymentsInRange, includeDoctorColumn = true)
+                appendAccountSummaryCsv(sb, report.accountSummary)
                 return sb.toString()
             }
 
@@ -299,7 +299,7 @@ class CsvBackupManager(
                         )
                     )
                 }
-                appendAccountSummaryAndPaymentsCsv(sb, report.accountSummary, report.paymentsInRange, includeDoctorColumn = true)
+                appendAccountSummaryCsv(sb, report.accountSummary)
                 return sb.toString()
             }
 
@@ -355,7 +355,7 @@ class CsvBackupManager(
                     )
                 )
             }
-            appendAccountSummaryAndPaymentsCsv(sb, report.accountSummary, report.paymentsInRange, includeDoctorColumn = false)
+            appendAccountSummaryCsv(sb, report.accountSummary)
             return sb.toString()
         }
 
@@ -452,15 +452,13 @@ class CsvBackupManager(
                     )
                 )
             }
-            appendAccountSummaryAndPaymentsCsv(sb, report.accountSummary, report.paymentsInRange, includeDoctorColumn = true)
+            appendAccountSummaryCsv(sb, report.accountSummary)
             return sb.toString()
         }
 
-        private fun appendAccountSummaryAndPaymentsCsv(
+        private fun appendAccountSummaryCsv(
             sb: StringBuilder,
-            summary: AccountSummaryData,
-            paymentsInRange: List<PaymentReportRow>,
-            includeDoctorColumn: Boolean
+            summary: AccountSummaryData
         ) {
             sb.appendLine()
             sb.appendLine(encodeRow(listOf("Account summary")))
@@ -486,41 +484,6 @@ class CsvBackupManager(
                     )
                 )
             )
-            sb.appendLine()
-            sb.appendLine(encodeRow(listOf("Payments in range")))
-            sb.appendLine(
-                encodeRow(
-                    if (includeDoctorColumn) {
-                        listOf("Date", "Method", "Amount", "Doctor", "Reference", "Type")
-                    } else {
-                        listOf("Date", "Method", "Amount", "Reference", "Type")
-                    }
-                )
-            )
-            paymentsInRange.forEach { p ->
-                sb.appendLine(
-                    encodeRow(
-                        if (includeDoctorColumn) {
-                            listOf(
-                                p.paymentDate,
-                                p.method,
-                                MoneyUtils.paiseToEditableRupees(p.amountPaise),
-                                p.doctorName,
-                                p.reference,
-                                p.typeLabel
-                            )
-                        } else {
-                            listOf(
-                                p.paymentDate,
-                                p.method,
-                                MoneyUtils.paiseToEditableRupees(p.amountPaise),
-                                p.reference,
-                                p.typeLabel
-                            )
-                        }
-                    )
-                )
-            }
         }
 
         internal fun encodeRow(fields: List<String>): String {
@@ -658,7 +621,7 @@ class CsvBackupManager(
                 else -> throw CsvValidationException("Invalid boolean '$s' for $field")
             }
 
-            val (settingsHeader, settingsRows) = rowsWithAllowedCols("SETTINGS", 5, 6, 7, 9, 19)
+            val (settingsHeader, settingsRows) = rowsWithAllowedCols("SETTINGS", 5, 6, 7, 9, 19, 20)
             val settings = settingsRows.firstOrNull()?.let { r ->
                 when (settingsHeader.size) {
                     5 -> CommissionSettingsEntity(
@@ -724,7 +687,12 @@ class CsvBackupManager(
                         pathologyCommissionType = parseEnum<CommissionRateType>(r[15], "pathologyCommissionType"),
                         pathologyFixedPaise = parseLong(r[16], "pathologyFixedPaise"),
                         xrayCommissionType = parseEnum<CommissionRateType>(r[17], "xrayCommissionType"),
-                        xrayFixedPaise = parseLong(r[18], "xrayFixedPaise")
+                        xrayFixedPaise = parseLong(r[18], "xrayFixedPaise"),
+                        renumberSerialsAfterDelete = if (settingsHeader.size >= 20) {
+                            parseBool(r[19], "renumberSerialsAfterDelete")
+                        } else {
+                            true
+                        }
                     )
                 }
             }
@@ -863,7 +831,7 @@ class CsvBackupManager(
                 )
             }
 
-            val (paymentsHeader, paymentRows) = rowsWithAllowedCols("PAYMENTS", 11, 13)
+            val (paymentsHeader, paymentRows) = rowsWithAllowedCols("PAYMENTS", 11, 13, 14)
             val payments = paymentRows.map { r ->
                 if (paymentsHeader.size == 11) {
                     PaymentEntity(
@@ -876,6 +844,7 @@ class CsvBackupManager(
                         notes = r[6],
                         isReversal = parseBool(r[7], "payment.isReversal"),
                         reversedPaymentId = r[8].takeIf { it.isNotBlank() },
+                        linkedPaymentId = null,
                         entryId = null,
                         source = PaymentSource.MANUAL,
                         createdAt = parseLong(r[9], "payment.createdAt"),
@@ -892,6 +861,7 @@ class CsvBackupManager(
                         notes = r[6],
                         isReversal = parseBool(r[7], "payment.isReversal"),
                         reversedPaymentId = r[8].takeIf { it.isNotBlank() },
+                        linkedPaymentId = if (paymentsHeader.size >= 14) r[13].takeIf { it.isNotBlank() } else null,
                         entryId = r[9].takeIf { it.isNotBlank() },
                         source = parseEnum<PaymentSource>(r[10], "payment.source"),
                         createdAt = parseLong(r[11], "payment.createdAt"),
@@ -1116,7 +1086,8 @@ class CsvBackupManager(
                 "level2CommissionType", "level2FixedPaise",
                 "globalCommissionType", "globalFixedPaise",
                 "pathologyCommissionType", "pathologyFixedPaise",
-                "xrayCommissionType", "xrayFixedPaise"
+                "xrayCommissionType", "xrayFixedPaise",
+                "renumberSerialsAfterDelete"
             ),
             rows = listOf(
                 listOf(
@@ -1138,7 +1109,8 @@ class CsvBackupManager(
                     settings.pathologyCommissionType.name,
                     settings.pathologyFixedPaise.toString(),
                     settings.xrayCommissionType.name,
-                    settings.xrayFixedPaise.toString()
+                    settings.xrayFixedPaise.toString(),
+                    settings.renumberSerialsAfterDelete.toString()
                 )
             )
         )
@@ -1238,14 +1210,14 @@ class CsvBackupManager(
             header = listOf(
                 "id", "doctorId", "paymentDate", "amountPaise", "method",
                 "reference", "notes", "isReversal", "reversedPaymentId",
-                "entryId", "source", "createdAt", "updatedAt"
+                "entryId", "source", "createdAt", "updatedAt", "linkedPaymentId"
             ),
             rows = payments.map {
                 listOf(
                     it.id, it.doctorId, it.paymentDate, it.amountPaise.toString(), it.method.name,
                     it.reference, it.notes, it.isReversal.toString(),
                     it.reversedPaymentId ?: "", it.entryId ?: "", it.source.name,
-                    it.createdAt.toString(), it.updatedAt.toString()
+                    it.createdAt.toString(), it.updatedAt.toString(), it.linkedPaymentId ?: ""
                 )
             }
         )

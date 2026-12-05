@@ -361,13 +361,21 @@ object DoctorCommissionCalculator {
             .sumOf { it.amountPaise }
         val rangePending = totalCommission - paidInRange
 
-        val allTimeCommission = docEntriesAllTime.sumOf { it.entry.totalCommissionPaise }
-        val allTimePaid = docPaymentsAllTime.sumOf { it.amountPaise }
-        val allTimeReversals = docPaymentsAllTime.filter { it.isReversal }.sumOf { it.amountPaise }
-        val overallPending = doctor.openingBalancePaise + allTimeCommission - allTimePaid
+        val cls = PatientLedgerPlanner.classifyAutoPayments(docPaymentsAllTime)
+        val breakdown = PatientLedgerPlanner.computeDoctorPendingBreakdown(
+            openingBalancePaise = doctor.openingBalancePaise,
+            docEntries = docEntriesAllTime.map { it.entry },
+            docPayments = docPaymentsAllTime
+        )
+        val allTimeCommission = breakdown.totalEntriesCommissionPaise
+        val allTimePaid = breakdown.totalPaidAllModesPaise
+        val allTimeReversals = docPaymentsAllTime
+            .filter { !cls.isAutoRelated(it) && (it.isReversal || it.source == PaymentSource.REVERSAL_UNDO) }
+            .sumOf { it.amountPaise }
+        val overallPending = breakdown.pendingPaise
 
         val entriesById = docEntriesAllTime.associateBy { it.entry.id }
-        val autoIds = docPaymentsAllTime.filter { it.source == PaymentSource.AUTO }.mapTo(HashSet()) { it.id }
+        val autoIds = PatientLedgerPlanner.collectEntryAutoPaymentIds(docPaymentsAllTime)
         val paymentsInRange = docPaymentsAllTime
             .filter { it.paymentDate >= effectiveFrom && it.paymentDate <= effectiveTo }
             .sortedWith(compareBy<PaymentEntity> { it.paymentDate }.thenBy { it.createdAt })
@@ -527,21 +535,14 @@ object DoctorCommissionCalculator {
 
         var paidInRange = 0L
         var allTimeReversalsAllDocs = 0L
-        val allTimePaidByDoc = if (precomputedOverallPendingPaise == null) {
-            HashMap<String, Long>(doctors.size + 4)
-        } else {
-            null
-        }
         val entriesById = allEntries.associateBy { it.entry.id }
-        val autoIds = allPayments.filter { it.source == PaymentSource.AUTO }.mapTo(HashSet()) { it.id }
+        val clsAll = PatientLedgerPlanner.classifyAutoPayments(allPayments)
+        val autoIds = clsAll.baseAutoIds + clsAll.autoUndoIds
         val paymentsInRangeList = mutableListOf<PaymentEntity>()
         for (p in allPayments) {
             if (!doctorById.containsKey(p.doctorId)) continue
-            if (p.isReversal) {
+            if (!clsAll.isAutoRelated(p) && (p.isReversal || p.source == PaymentSource.REVERSAL_UNDO)) {
                 allTimeReversalsAllDocs += p.amountPaise
-            }
-            if (allTimePaidByDoc != null) {
-                allTimePaidByDoc[p.doctorId] = (allTimePaidByDoc[p.doctorId] ?: 0L) + p.amountPaise
             }
             if (p.paymentDate >= effectiveFrom && p.paymentDate <= effectiveTo) {
                 paidInRange += p.amountPaise
@@ -549,17 +550,36 @@ object DoctorCommissionCalculator {
             }
         }
 
-        val rangePending = totalCommission - paidInRange
-        val overallPending = precomputedOverallPendingPaise ?: doctors.sumOf { doc ->
-            val comm = allTimeCommByDoc[doc.id] ?: 0L
-            val paid = allTimePaidByDoc?.get(doc.id) ?: 0L
-            doc.openingBalancePaise + comm - paid
+        val docEntriesByDoc = allEntries
+            .filter { it.entry.doctorId != null && doctorById.containsKey(it.entry.doctorId) }
+            .groupBy { it.entry.doctorId!! }
+        val docPaymentsByDoc = allPayments
+            .filter { doctorById.containsKey(it.doctorId) }
+            .groupBy { it.doctorId }
+
+        var allTimeOpeningSum = 0L
+        var allTimeCommSum = 0L
+        var allTimePaidSum = 0L
+        var computedPendingSum = 0L
+        for (doc in doctors) {
+            val bd = PatientLedgerPlanner.computeDoctorPendingBreakdown(
+                openingBalancePaise = doc.openingBalancePaise,
+                docEntries = docEntriesByDoc[doc.id].orEmpty().map { it.entry },
+                docPayments = docPaymentsByDoc[doc.id].orEmpty()
+            )
+            allTimeOpeningSum += doc.openingBalancePaise
+            allTimeCommSum += bd.totalEntriesCommissionPaise
+            allTimePaidSum += bd.totalPaidAllModesPaise
+            computedPendingSum += bd.pendingPaise
         }
 
+        val rangePending = totalCommission - paidInRange
+        val overallPending = precomputedOverallPendingPaise ?: computedPendingSum
+
         val computedAccountSummary = allTimeSummaryOverride ?: AccountSummaryData(
-            openingBalancePaise = doctors.sumOf { it.openingBalancePaise },
-            allTimeCommissionPaise = doctors.sumOf { allTimeCommByDoc[it.id] ?: 0L },
-            allTimePaidNetPaise = doctors.sumOf { allTimePaidByDoc?.get(it.id) ?: 0L },
+            openingBalancePaise = allTimeOpeningSum,
+            allTimeCommissionPaise = allTimeCommSum,
+            allTimePaidNetPaise = allTimePaidSum,
             allTimeReversalsPaise = allTimeReversalsAllDocs,
             overallPendingPaise = overallPending
         )
@@ -687,12 +707,27 @@ object DoctorCommissionCalculator {
             }
         }
 
-        val allTimePaidByDoc = HashMap<String, Long>(doctors.size + 4)
+        val clsAll = PatientLedgerPlanner.classifyAutoPayments(allPayments)
+        val entriesByDoc = allEntries
+            .filter { it.entry.doctorId != null && docIds.contains(it.entry.doctorId) }
+            .groupBy { it.entry.doctorId!! }
+        val paymentsByDoc = allPayments
+            .filter { docIds.contains(it.doctorId) }
+            .groupBy { it.doctorId }
+
+        val breakdownByDoc = HashMap<String, PatientLedgerPlanner.PendingCalculationBreakdown>(doctors.size + 4)
+        for (doc in doctors) {
+            breakdownByDoc[doc.id] = PatientLedgerPlanner.computeDoctorPendingBreakdown(
+                openingBalancePaise = doc.openingBalancePaise,
+                docEntries = entriesByDoc[doc.id].orEmpty().map { it.entry },
+                docPayments = paymentsByDoc[doc.id].orEmpty()
+            )
+        }
+
         val rangePaidByDoc = HashMap<String, Long>(doctors.size + 4)
         for (p in allPayments) {
             val docId = p.doctorId
             if (!docIds.contains(docId)) continue
-            allTimePaidByDoc[docId] = (allTimePaidByDoc[docId] ?: 0L) + p.amountPaise
             if (p.paymentDate >= effectiveFrom && p.paymentDate <= effectiveTo) {
                 rangePaidByDoc[docId] = (rangePaidByDoc[docId] ?: 0L) + p.amountPaise
             }
@@ -708,7 +743,7 @@ object DoctorCommissionCalculator {
             val billed = rangeBilledByDoc[doc.id] ?: 0L
             val comm = rangeCommByDoc[doc.id] ?: 0L
             val paidInRange = rangePaidByDoc[doc.id] ?: 0L
-            val pendingOverall = doc.openingBalancePaise + (allTimeCommByDoc[doc.id] ?: 0L) - (allTimePaidByDoc[doc.id] ?: 0L)
+            val pendingOverall = breakdownByDoc[doc.id]?.pendingPaise ?: doc.openingBalancePaise
             val patientRows = rangeRowsByDoc?.get(doc.id)?.let { buildRunningSerial(it) } ?: emptyList()
 
             filtered.add(
@@ -760,22 +795,27 @@ object DoctorCommissionCalculator {
 
         val includedDocIds = sorted.mapTo(HashSet(sorted.size * 2 + 1)) { it.doctor.id }
         val entriesById = allEntries.associateBy { it.entry.id }
-        val autoIds = allPayments.filter { it.source == PaymentSource.AUTO }.mapTo(HashSet()) { it.id }
+        val autoIds = clsAll.baseAutoIds + clsAll.autoUndoIds
         val docNameById = doctors.associate { it.id to it.name }
 
         var allTimeOpening = 0L
         var allTimeComm = 0L
         var allTimePaid = 0L
         sorted.forEach { row ->
+            val bd = breakdownByDoc[row.doctor.id]
             allTimeOpening += row.doctor.openingBalancePaise
-            allTimeComm += allTimeCommByDoc[row.doctor.id] ?: 0L
-            allTimePaid += allTimePaidByDoc[row.doctor.id] ?: 0L
+            allTimeComm += bd?.totalEntriesCommissionPaise ?: 0L
+            allTimePaid += bd?.totalPaidAllModesPaise ?: 0L
         }
         var allTimeReversals = 0L
         val paymentsInRange = allPayments
             .asSequence()
             .filter { includedDocIds.contains(it.doctorId) }
-            .onEach { p -> if (p.isReversal) allTimeReversals += p.amountPaise }
+            .onEach { p ->
+                if (!clsAll.isAutoRelated(p) && (p.isReversal || p.source == PaymentSource.REVERSAL_UNDO)) {
+                    allTimeReversals += p.amountPaise
+                }
+            }
             .filter { it.paymentDate >= effectiveFrom && it.paymentDate <= effectiveTo }
             .sortedWith(compareBy<PaymentEntity> { it.paymentDate }.thenBy { it.createdAt })
             .map { p -> toPaymentReportRow(p, docNameById[p.doctorId] ?: "Doctor", entriesById, autoIds) }
@@ -815,6 +855,7 @@ object DoctorCommissionCalculator {
     ): PaymentReportRow {
         val isAuto = PatientLedgerPlanner.isEntryAutoPayment(payment, autoPaymentIds)
         val typeLabel = when {
+            payment.source == PaymentSource.REVERSAL_UNDO -> "Reversal Undo"
             payment.isReversal && isAuto -> "AUTO Reversal"
             payment.isReversal -> "MANUAL Reversal"
             isAuto -> "AUTO"

@@ -30,7 +30,6 @@ import com.example.data.repository.EntrySaveRequest
 import com.example.data.repository.EntryTestDraft
 import com.example.data.repository.LabRepository
 import com.example.data.repository.MonthLockedException
-import com.example.data.repository.OverpaymentException
 import com.example.data.repository.ScanBatchSaveRequest
 import com.example.security.PinHasher
 import org.json.JSONObject
@@ -70,7 +69,7 @@ class LabDatabaseRobolectricTest {
     }
 
     @Test
-    fun `serial restarts daily and fills gaps in room transaction`() = runTest {
+    fun `serial restarts daily renumbers higher serials by default and supports gap-fill when disabled`() = runTest {
         val doc = DoctorEntity(id = "d1", name = "Dr. Verma")
         repo.saveDoctor(doc)
         val test = TestCatalogEntity(id = "t1", name = "USG Abdomen", defaultPricePaise = 1000_00L, level = TestLevel.NORMAL)
@@ -89,6 +88,7 @@ class LabDatabaseRobolectricTest {
             manualOverrideValue = 0L
         )
 
+        // Default ON: deleting serial 2 renumbers serial 3 -> 2 and next gets 3
         val e1 = repo.savePatientEntry(req("2026-11-24", "Patient 1"))
         val e2 = repo.savePatientEntry(req("2026-11-24", "Patient 2"))
         val e3 = repo.savePatientEntry(req("2026-11-24", "Patient 3"))
@@ -96,12 +96,27 @@ class LabDatabaseRobolectricTest {
         assertEquals(2, e2.entry.serialNo)
         assertEquals(3, e3.entry.serialNo)
 
-        // Delete serial 2 -> next on same day gets 2, then 4
-        repo.deletePatientEntry(e2.entry.id)
-        val eGap = repo.savePatientEntry(req("2026-11-24", "Patient Gap"))
-        val eNext = repo.savePatientEntry(req("2026-11-24", "Patient Next"))
-        assertEquals(2, eGap.entry.serialNo)
-        assertEquals(4, eNext.entry.serialNo)
+        val delRes = repo.deletePatientEntry(e2.entry.id)!!
+        assertEquals(1, delRes.renumberedCount)
+        assertEquals(2, db.patientEntryDao().getWithDetailsById(e3.entry.id)!!.entry.serialNo)
+        val eAfterRenumber = repo.savePatientEntry(req("2026-11-24", "Patient Next"))
+        assertEquals(3, eAfterRenumber.entry.serialNo)
+
+        // Disable renumbering -> deleting serial 2 keeps serial 3 at 3 and fills gap 2, then 4
+        repo.updateRenumberSerialsAfterDelete(false)
+        val f1 = repo.savePatientEntry(req("2026-11-26", "Gap P1"))
+        val f2 = repo.savePatientEntry(req("2026-11-26", "Gap P2"))
+        val f3 = repo.savePatientEntry(req("2026-11-26", "Gap P3"))
+        assertEquals(1, f1.entry.serialNo)
+        assertEquals(2, f2.entry.serialNo)
+        assertEquals(3, f3.entry.serialNo)
+        val delGap = repo.deletePatientEntry(f2.entry.id)!!
+        assertEquals(0, delGap.renumberedCount)
+        assertEquals(3, db.patientEntryDao().getWithDetailsById(f3.entry.id)!!.entry.serialNo)
+        val fGap = repo.savePatientEntry(req("2026-11-26", "Patient Gap"))
+        val fNext = repo.savePatientEntry(req("2026-11-26", "Patient Next"))
+        assertEquals(2, fGap.entry.serialNo)
+        assertEquals(4, fNext.entry.serialNo)
 
         // Different day restarts at 1
         val nextDay = repo.savePatientEntry(req("2026-11-25", "Patient Day 2"))
@@ -151,7 +166,7 @@ class LabDatabaseRobolectricTest {
     }
 
     @Test
-    fun `payment blocks overpayment and supports add-only reversal`() = runTest {
+    fun `payment allows overpayment creating advance supports add-only reversal undo and hard delete`() = runTest {
         val doc = DoctorEntity(id = "d1", name = "Dr. Mehta", openingBalancePaise = 100_00L)
         repo.saveDoctor(doc)
         repo.savePatientEntry(
@@ -172,19 +187,23 @@ class LabDatabaseRobolectricTest {
         // Pending = 100 opening + 400 (50% of 800) = 500.00
         assertEquals(500_00L, repo.getDoctorPendingPaise(doc.id))
 
-        var overBlocked = false
-        try {
-            repo.recordPayment(doc.id, "2026-11-21", 600_00L, PaymentMethod.UPI, "UTR1", "")
-        } catch (_: OverpaymentException) {
-            overBlocked = true
-        }
-        assertTrue(overBlocked)
+        // PART 3: Overpayment is allowed and becomes Advance (-100.00)
+        val overPay = repo.recordPayment(doc.id, "2026-11-21", 600_00L, PaymentMethod.UPI, "UTR1", "")
+        assertEquals(-100_00L, repo.getDoctorPendingPaise(doc.id))
 
-        val pay = repo.recordPayment(doc.id, "2026-11-21", 300_00L, PaymentMethod.UPI, "UTR1", "")
-        assertEquals(200_00L, repo.getDoctorPendingPaise(doc.id))
-
-        repo.reversePayment(pay.id, "2026-11-22", "Wrong doctor")
+        val rev = repo.reversePayment(overPay.id, "2026-11-22", "Wrong doctor")
         assertEquals(500_00L, repo.getDoctorPendingPaise(doc.id))
+
+        val undo = repo.undoReversal(rev.id, "2026-11-23")
+        assertEquals(-100_00L, repo.getDoctorPendingPaise(doc.id))
+        assertEquals(PaymentSource.REVERSAL_UNDO, undo.source)
+
+        // Hard delete primary manual payment deletes linked reversal + undo atomically
+        val delRes = repo.deleteManualPayment(overPay.id)
+        assertEquals(2, delRes.deletedLinkedCount)
+        assertEquals(500_00L, delRes.updatedPendingPaise)
+        assertEquals(0, db.paymentDao().getAll().size)
+        assertTrue(db.auditLogDao().getAll().any { it.action == AuditAction.PAYMENT_DELETE })
     }
 
     @Test
@@ -515,7 +534,7 @@ class LabDatabaseRobolectricTest {
     }
 
     @Test
-    fun `edit commission change and delete entry create add-only auto reversals and audit snapshot`() = runTest {
+    fun `edit commission syncs single AUTO row in place and delete hard-removes AUTO payments with audit snapshot`() = runTest {
         val doc = DoctorEntity(id = "d_rev", name = "Dr. Patel", openingBalancePaise = 100_00L)
         repo.saveDoctor(doc)
         repo.updateAutoPaySettings(enabled = true, method = PaymentMethod.CASH)
@@ -544,10 +563,11 @@ class LabDatabaseRobolectricTest {
             )
         )
         val entryId = created.details.entry.id
+        val firstAutoId = created.autoPayment!!.id
         assertEquals(500_00L, db.paymentDao().getNetPaidForDoctor(doc.id))
         assertEquals(100_00L, repo.getDoctorPendingPaise(doc.id))
 
-        // Edit commission from 500 to 700 -> reverses 500 and adds new AUTO 700
+        // Edit commission from 500 to 700 -> updates SINGLE AUTO row in place to 700, no reversals
         repo.savePatientEntryWithResult(
             EntrySaveRequest(
                 existingEntryId = entryId,
@@ -573,29 +593,27 @@ class LabDatabaseRobolectricTest {
             )
         )
         val afterEditPayments = db.paymentDao().getByEntryId(entryId)
-        assertEquals(3, afterEditPayments.size) // +500, -500, +700
+        assertEquals(1, afterEditPayments.size)
+        assertEquals(firstAutoId, afterEditPayments[0].id)
+        assertEquals(700_00L, afterEditPayments[0].amountPaise)
+        assertFalse(afterEditPayments[0].isReversal)
         assertEquals(700_00L, db.paymentDao().getNetPaidForDoctor(doc.id))
         assertEquals(100_00L, repo.getDoctorPendingPaise(doc.id))
+        assertTrue(db.auditLogDao().getAll().any { it.entityId == entryId && it.action == AuditAction.ENTRY_EDIT })
 
-        // Delete entry -> payments stay add-only and reversal for 700 is inserted, net paid returns to 0
+        // Delete entry -> hard-deletes AUTO payment completely, net paid returns to 0
         repo.deletePatientEntry(entryId)
         val afterDeletePayments = db.paymentDao().getByEntryId(entryId)
-        assertEquals(4, afterDeletePayments.size)
-        val deleteReversal = afterDeletePayments.last()
-        assertTrue(deleteReversal.isReversal)
-        assertEquals(-700_00L, deleteReversal.amountPaise)
-        assertEquals(PaymentSource.AUTO, deleteReversal.source)
-        assertEquals("AUTO REVERSAL #1", deleteReversal.reference)
-        assertEquals(entryId, deleteReversal.entryId)
+        assertEquals(0, afterDeletePayments.size)
         assertEquals(0L, db.paymentDao().getNetPaidForDoctor(doc.id))
         assertEquals(100_00L, repo.getDoctorPendingPaise(doc.id))
 
-        // Audit log contains entry snapshot and autoPaymentReversals info
-        val deleteLog = db.auditLogDao().getAll().first { it.entityId == entryId && it.action.name == "ENTRY_DELETE" }
+        // Audit log contains entry snapshot and deletedAutoPayments info
+        val deleteLog = db.auditLogDao().getAll().first { it.entityId == entryId && it.action == AuditAction.ENTRY_DELETE }
         val json = JSONObject(deleteLog.snapshotJson)
         assertEquals("Mohan", json.getString("patientName"))
-        assertTrue(json.has("autoPaymentReversals"))
-        assertEquals(-700_00L, json.getJSONArray("autoPaymentReversals").getJSONObject(0).getLong("amountPaise"))
+        assertTrue(json.has("deletedAutoPayments"))
+        assertEquals(700_00L, json.getJSONArray("deletedAutoPayments").getJSONObject(0).getLong("amountPaise"))
     }
 
     @Test
@@ -826,6 +844,11 @@ class LabDatabaseRobolectricTest {
         assertEquals("t_keep", db.doctorTestRateDao().getAll().first().testId)
 
         // Seeding must NOT run after restore even if tables are empty
+        db.patientEntryDao().deleteAllEntryCommissions()
+        db.patientEntryDao().deleteAllEntryTests()
+        db.patientEntryDao().deleteAllEntries()
+        db.paymentDao().deleteAll()
+        db.doctorTestRateDao().deleteAll()
         db.doctorDao().deleteAll()
         db.testCatalogDao().deleteAll()
         assertFalse(repo.seedStandardDoctorsOnFreshInstallIfEmpty(alreadySeeded = false) {})
@@ -949,6 +972,11 @@ class LabDatabaseRobolectricTest {
     }
 
     @Test
+    @Config(
+        sdk = [36],
+        application = android.app.Application::class,
+        shadows = [ShadowPdfDocumentCompat::class]
+    )
     fun `all doctors summary and detailed pdf generate cleanly for 0 1 128 and 500 doctors`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         fun buildReport(docCount: Int): com.example.domain.AllDoctorsCommissionReport {
@@ -1040,8 +1068,6 @@ class LabDatabaseRobolectricTest {
                 manualOverrideValue = 0L
             )
         )
-        repo.lockMonth("2026-10")
-
         // Self entry (must be excluded by INNER JOIN)
         repo.savePatientEntry(
             EntrySaveRequest(
@@ -1072,6 +1098,7 @@ class LabDatabaseRobolectricTest {
                 manualOverrideValue = 0L
             )
         )
+        repo.lockMonth("2026-10")
 
         val joined = repo.getEntriesForAllDoctorsInRange("2026-10-01", "2026-10-31")
         assertEquals(2, joined.size)
@@ -1080,6 +1107,11 @@ class LabDatabaseRobolectricTest {
     }
 
     @Test
+    @Config(
+        sdk = [36],
+        application = android.app.Application::class,
+        shadows = [ShadowPdfDocumentCompat::class]
+    )
     fun `doctor commission all doctors pdf generates cleanly for 0 1 200 and 1000 rows flat and grouped`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val docs = (1..20).map { i ->
@@ -1273,6 +1305,7 @@ class LabDatabaseRobolectricTest {
                 payCommissionNow = false
             )
         )
+        repo.updateRenumberSerialsAfterDelete(false)
         repo.deletePatientEntry(existing1.entry.id)
 
         // Atomic batch save of 2 entries: should fill serial #1 then #3 in exact list order + auto-pay 400 each
@@ -1461,7 +1494,7 @@ class LabDatabaseRobolectricTest {
     }
 
     @Test
-    fun `mergeTestsIntoExistingEntry with auto-pay inserts ONE incremental AUTO payment leaving earlier payment intact`() = runTest {
+    fun `mergeTestsIntoExistingEntry with auto-pay updates single AUTO payment in place`() = runTest {
         val doc = DoctorEntity(
             id = "doc_merge_pay",
             name = "Dr. AutoMerge",
@@ -1535,22 +1568,19 @@ class LabDatabaseRobolectricTest {
             )
         )
         assertEquals(250_00L, mergeRes.addedCommissionPaise)
-        assertEquals(250_00L, mergeRes.autoPaidPaise)
+        assertEquals(550_00L, mergeRes.autoPaidPaise)
 
         val entryPayments = db.paymentDao().getByEntryId(initialRes.details.entry.id)
-        assertEquals(2, entryPayments.size)
-        val earlier = entryPayments.first { it.id == firstAutoPayment.id }
-        val added = entryPayments.first { it.id != firstAutoPayment.id }
-        assertEquals(300_00L, earlier.amountPaise)
-        assertEquals("AUTO #1 Sita", earlier.reference)
-        assertEquals(250_00L, added.amountPaise)
-        assertEquals(PaymentSource.AUTO, added.source)
-        assertEquals("AUTO #1 Sita (added)", added.reference)
-        assertEquals(550_00L, entryPayments.sumOf { it.amountPaise })
+        assertEquals(1, entryPayments.size)
+        val updatedAuto = entryPayments.single()
+        assertEquals(firstAutoPayment.id, updatedAuto.id)
+        assertEquals(550_00L, updatedAuto.amountPaise)
+        assertEquals(PaymentSource.AUTO, updatedAuto.source)
+        assertEquals("AUTO #1 Sita", updatedAuto.reference)
     }
 
     @Test
-    fun `deletePatientEntry after merge reverses ALL AUTO payments and saves entryPayments in AuditLog snapshot`() = runTest {
+    fun `deletePatientEntry after merge hard-removes AUTO payments and saves deletedAutoPayments in AuditLog snapshot`() = runTest {
         val doc = DoctorEntity(
             id = "doc_merge_del",
             name = "Dr. DelMerge",
@@ -1590,16 +1620,16 @@ class LabDatabaseRobolectricTest {
         // Delete merged entry
         repo.deletePatientEntry(initial.details.entry.id)
 
-        val allEntryAuto = db.paymentDao().getByEntryId(initial.details.entry.id).filter { it.source == PaymentSource.AUTO }
-        assertEquals(4, allEntryAuto.size) // 2 original + 2 reversals
-        assertEquals(0L, allEntryAuto.sumOf { it.amountPaise })
+        val allEntryPayments = db.paymentDao().getByEntryId(initial.details.entry.id)
+        assertTrue(allEntryPayments.isEmpty())
 
         val deleteAudit = db.auditLogDao().observeAll().first().first { it.action == AuditAction.ENTRY_DELETE }
         val snap = JSONObject(deleteAudit.snapshotJson)
         assertTrue(snap.has("entryPayments"))
-        assertTrue(snap.has("autoPaymentReversals"))
-        assertEquals(2, snap.getJSONArray("entryPayments").length())
-        assertEquals(2, snap.getJSONArray("autoPaymentReversals").length())
+        assertTrue(snap.has("deletedAutoPayments"))
+        assertEquals(1, snap.getJSONArray("entryPayments").length())
+        assertEquals(1, snap.getJSONArray("deletedAutoPayments").length())
+        assertEquals(500_00L, snap.getLong("deletedAutoAmountPaise"))
     }
 
     @Test

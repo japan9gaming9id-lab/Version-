@@ -80,7 +80,7 @@
     <string name="no_entries_found">No matching entries found</string>
     <string name="entry_receipt">Entry Receipt</string>
     <string name="delete_entry">Delete Entry</string>
-    <string name="delete_entry_confirm">Delete this patient entry? A full JSON snapshot will be saved to the Audit Log and the serial number will become available.</string>
+    <string name="delete_entry_confirm">Delete this patient entry? Any AUTO payment on this entry is removed, a full JSON snapshot is saved to the Audit Log, and higher serials on the same date renumber down when enabled.</string>
     <string name="delete_action">Delete</string>
     <string name="cancel">Cancel</string>
     <string name="edit_action">Edit</string>
@@ -467,7 +467,7 @@
     <string name="deleted_entry_payments_title">Payments for deleted entries</string>
     <string name="reconciliation_summary_title">Account Reconciliation</string>
     <string name="check_ledger_title">Check Ledger</string>
-    <string name="check_ledger_sub">Find and fix entry payment mismatches, deleted-entry payments, overpayments, and duplicates</string>
+    <string name="check_ledger_sub">Find and fix deleted-entry manual payments, overpayments, and duplicates</string>
     <string name="check_ledger_mismatches_title">Entry Payment Mismatches</string>
     <string name="check_ledger_orphans_title">Payments for Deleted Entries (Not Reversed)</string>
     <string name="check_ledger_overpaid_title">Overpaid Doctors</string>
@@ -479,6 +479,54 @@
     <string name="check_ledger_confirm_msg_fmt">Saves an automatic Safety Backup CSV first, then adds %1$d correction payment/reversal row(s). No payment is ever deleted, entries stay untouched, and locked months are skipped.</string>
     <string name="open_merge_duplicates">Open Merge Duplicate Entries</string>
     <string name="locked_month_cannot_fix">Month locked</string>
+
+    <!-- Undo Reversal, Entry Payment Info & Serial Renumber -->
+    <string name="undo_reversal_action">Undo reversal</string>
+    <string name="undo_reversal_confirm_title">Undo This Reversal?</string>
+    <string name="undo_reversal_pending_effect_fmt">Pending will change from %1$s to %2$s</string>
+    <string name="badge_undone">Undone</string>
+    <string name="badge_reversal_undo">Undo Reversal</string>
+    <string name="payment_info_title">Payment</string>
+    <string name="payment_info_will_record_fmt">Auto-pay %1$s (final, follows the entry)</string>
+    <string name="payment_info_no_auto_pay_fmt">No auto-pay (%1$s)</string>
+    <string name="payment_info_auto_sync_diff_fmt">AUTO payment %1$s -&gt; %2$s (updates automatically)</string>
+    <string name="payment_info_auto_sync_unchanged_fmt">AUTO payment %1$s (no change)</string>
+    <string name="payment_info_auto_remove_fmt">AUTO payment %1$s will be removed</string>
+    <string name="payment_info_reversals_title">Reversals on this entry</string>
+    <string name="payment_info_status_active">Active</string>
+    <string name="reason_auto_pay_off">Auto-pay switch off in Settings</string>
+    <string name="reason_self_doctor">Self / No Doctor</string>
+    <string name="reason_zero_commission">Commission ₹0</string>
+    <string name="reason_pay_now_unchecked">Pay commission now unchecked</string>
+    <string name="reason_row_skipped">Row skipped</string>
+    <string name="reason_select_doctor">Select doctor first</string>
+    <string name="renumber_serials_after_delete_title">Renumber serials after delete</string>
+    <string name="renumber_serials_after_delete_sub">Shift higher serial numbers down on the same date when an entry is deleted</string>
+
+    <!-- Manual Overpay Advance, Hard Delete & Normalize Auto Payments -->
+    <string name="this_becomes_advance_fmt">This becomes Advance %1$s</string>
+    <string name="record_advance_title">Record Advance Payment?</string>
+    <string name="record_advance_msg_fmt">Paying %1$s for %2$s results in Advance / Overpaid %3$s. Save this payment?</string>
+    <string name="save_anyway">Save Anyway</string>
+    <string name="delete_payment_action">Delete</string>
+    <string name="delete_payment_confirm_title">Delete Manual Payment?</string>
+    <string name="delete_payment_confirm_summary_fmt">Doctor: %1$s\nDate: %2$s\nAmount: %3$s</string>
+    <string name="delete_payment_linked_rows_fmt">Linked rows also deleted (%1$d):</string>
+    <string name="normalize_auto_title">Normalize Auto Payments</string>
+    <string name="normalize_auto_sub">Fix mismatched AUTO payments, remove old AUTO reversals, and sync ledger</string>
+    <string name="normalize_auto_clean">All AUTO payments are already in sync.</string>
+    <string name="normalize_auto_confirm_title">Normalize Auto Payments?</string>
+    <string name="normalize_auto_confirm_msg_fmt">Saves a Safety Backup CSV first, fixes %1$d AUTO payment(s), removes %2$d orphan AUTO row(s) and %3$d old AUTO reversal(s), and updates total pending from %4$s to %5$s.</string>
+    <string name="normalize_auto_now">Normalize Now</string>
+    <string name="normalize_auto_dismiss">Dismiss</string>
+    <string name="normalize_auto_fix_count_fmt">AUTO payments to update: %1$d</string>
+    <string name="normalize_auto_orphan_count_fmt">Orphan AUTO rows to remove: %1$d</string>
+    <string name="normalize_auto_rev_count_fmt">Old AUTO reversals / undos to remove: %1$d</string>
+    <string name="normalize_auto_pending_before_after_fmt">Total Pending: %1$s -&gt; %2$s</string>
+    <string name="normalize_auto_doctor_deltas_title">Doctors Affected</string>
+    <string name="normalize_auto_locked_title">Skipped (Locked Months)</string>
+    <string name="normalize_auto_done_fmt">%1$d fixed, %2$d removed, pending now %3$s</string>
+    <string name="month_locked_skipped">Month locked, skipped</string>
 
     <!-- General -->
     <string name="ok">OK</string>

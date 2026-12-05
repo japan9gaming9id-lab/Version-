@@ -58,7 +58,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.repository.DoctorBalanceSummary
 import com.example.domain.DateUtils
-import com.example.domain.EntryPaymentMismatchIssue
 import com.example.domain.LedgerFixRequest
 import com.example.domain.MoneyUtils
 import com.example.domain.OrphanPaymentIssue
@@ -89,7 +88,6 @@ fun CheckLedgerScreen(
         if (doctorIdFilter != null) doctors.find { it.id == doctorIdFilter } else null
     }
 
-    var selectedMismatchIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedOrphanIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pendingConfirmRequests by remember { mutableStateOf<List<LedgerFixRequest>?>(null) }
     var lastResultMessage by remember { mutableStateOf<String?>(null) }
@@ -102,35 +100,20 @@ fun CheckLedgerScreen(
     LaunchedEffect(report) {
         val current = report
         if (current != null) {
-            selectedMismatchIds = current.mismatchedEntries
-                .filter { it.autoFixSelectedByDefault }
-                .map { it.entryId }
-                .toSet()
             selectedOrphanIds = current.orphanPayments
                 .filter { it.isFixable }
                 .map { it.payment.id }
                 .toSet()
         } else {
-            selectedMismatchIds = emptySet()
             selectedOrphanIds = emptySet()
         }
     }
 
-    val selectedBatchRequests = remember(report, selectedMismatchIds, selectedOrphanIds) {
+    val selectedBatchRequests = remember(report, selectedOrphanIds) {
         val current = report ?: return@remember emptyList()
-        val mismatchReqs = current.mismatchedEntries
-            .filter { it.isFixable && it.entryId in selectedMismatchIds }
-            .map {
-                LedgerFixRequest.FixEntryMismatch(
-                    entryId = it.entryId,
-                    expectedCommissionPaise = it.commissionPaise,
-                    expectedCurrentPaidPaise = it.paidAutoPaise
-                )
-            }
-        val orphanReqs = current.orphanPayments
+        current.orphanPayments
             .filter { it.isFixable && it.payment.id in selectedOrphanIds }
             .map { LedgerFixRequest.ReverseOrphanPayment(paymentId = it.payment.id) }
-        mismatchReqs + orphanReqs
     }
 
     Scaffold(
@@ -198,7 +181,7 @@ fun CheckLedgerScreen(
                                     isScanning && current == null -> str(R.string.loading)
                                     current == null -> str(R.string.check_ledger_title)
                                     current.totalIssuesCount == 0 -> str(R.string.check_ledger_all_clean)
-                                    else -> "${current.mismatchedEntries.size} mismatches • ${current.orphanPayments.size} orphan • ${current.overpaidDoctors.size} overpaid • ${current.duplicateEntryGroups.size} duplicates"
+                                    else -> "${current.orphanPayments.size} orphan • ${current.overpaidDoctors.size} overpaid • ${current.duplicateEntryGroups.size} duplicates"
                                 },
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
@@ -316,40 +299,7 @@ fun CheckLedgerScreen(
                     )
                 }
             } else if (current != null) {
-                // Section 1: Entry Payment Mismatches
-                if (current.mismatchedEntries.isNotEmpty()) {
-                    item {
-                        LedgerSectionHeader("${str(R.string.check_ledger_mismatches_title)} (${current.mismatchedEntries.size})")
-                    }
-                    items(current.mismatchedEntries, key = { "mismatch_${it.entryId}" }) { issue ->
-                        MismatchIssueCard(
-                            issue = issue,
-                            showDoctorName = doctorIdFilter == null,
-                            checked = issue.entryId in selectedMismatchIds,
-                            enabled = !isFixing && issue.isFixable,
-                            onToggle = { nextChecked ->
-                                if (issue.isFixable) {
-                                    selectedMismatchIds = if (nextChecked) {
-                                        selectedMismatchIds + issue.entryId
-                                    } else {
-                                        selectedMismatchIds - issue.entryId
-                                    }
-                                }
-                            },
-                            onFixSingle = {
-                                pendingConfirmRequests = listOf(
-                                    LedgerFixRequest.FixEntryMismatch(
-                                        entryId = issue.entryId,
-                                        expectedCommissionPaise = issue.commissionPaise,
-                                        expectedCurrentPaidPaise = issue.paidAutoPaise
-                                    )
-                                )
-                            }
-                        )
-                    }
-                }
-
-                // Section 2: Payments for Deleted Entries
+                // Section 1: Manual Payments for Deleted Entries
                 if (current.orphanPayments.isNotEmpty()) {
                     item {
                         LedgerSectionHeader("${str(R.string.check_ledger_orphans_title)} (${current.orphanPayments.size})")
@@ -473,110 +423,6 @@ fun CheckLedgerScreen(
                 }
             }
         )
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun MismatchIssueCard(
-    issue: EntryPaymentMismatchIssue,
-    showDoctorName: Boolean,
-    checked: Boolean,
-    enabled: Boolean,
-    onToggle: (Boolean) -> Unit,
-    onFixSingle: () -> Unit
-) {
-    val borderColor = if (issue.isMonthLocked) {
-        MaterialTheme.colorScheme.outlineVariant
-    } else {
-        MaterialTheme.colorScheme.error.copy(alpha = 0.7f)
-    }
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = if (issue.isMonthLocked) {
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-        } else {
-            MaterialTheme.colorScheme.surface
-        },
-        tonalElevation = 1.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, borderColor, RoundedCornerShape(16.dp))
-            .clickable(enabled = enabled) { onToggle(!checked) }
-            .testTag("check_ledger_mismatch_${issue.entryId}")
-    ) {
-        Row(
-            modifier = Modifier.padding(14.dp),
-            verticalAlignment = Alignment.Top
-        ) {
-            Checkbox(
-                checked = checked,
-                enabled = enabled,
-                onCheckedChange = { onToggle(it) },
-                modifier = Modifier.testTag("check_ledger_mismatch_cb_${issue.entryId}")
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text(
-                        text = "#${issue.serialNo} • ${DateUtils.formatDisplayDate(issue.entryDate)} • ${issue.patientName}",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    if (issue.isMonthLocked) {
-                        LockedMonthPill()
-                    }
-                }
-                if (showDoctorName) {
-                    Text(
-                        text = issue.doctorName,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-                Text(
-                    text = "Commission ${MoneyUtils.formatPaise(issue.commissionPaise)} • Paid (AUTO) ${MoneyUtils.formatPaise(issue.paidAutoPaise)}",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontFamily = JetBrainsMono
-                )
-                val deltaText = if (issue.deltaPaise > 0L) {
-                    "Fix adds AUTO payment ${MoneyUtils.formatPaise(issue.deltaPaise)}"
-                } else {
-                    "Fix adds AUTO reversal ${MoneyUtils.formatPaise(-issue.deltaPaise)}"
-                }
-                Text(
-                    text = deltaText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.error,
-                    fontWeight = FontWeight.SemiBold
-                )
-                if (issue.coveredByManualPayments) {
-                    Text(
-                        text = "Doctor balance is already settled/overpaid by manual payments",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MedicoAmberTertiary
-                    )
-                }
-            }
-            if (issue.isFixable) {
-                OutlinedButton(
-                    onClick = onFixSingle,
-                    enabled = enabled,
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("check_ledger_fix_mismatch_${issue.entryId}")
-                ) {
-                    Text(str(R.string.check_ledger_fix_action))
-                }
-            }
-        }
     }
 }
 

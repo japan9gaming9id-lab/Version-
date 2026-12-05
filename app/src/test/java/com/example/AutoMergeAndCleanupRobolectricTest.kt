@@ -162,15 +162,17 @@ class AutoMergeAndCleanupRobolectricTest {
         assertEquals(2, merged.details.tests.size)
         assertEquals(1300_00L, merged.details.entry.finalCollectedPaise)
         assertEquals(550_00L, merged.details.entry.totalCommissionPaise)
-        assertEquals(150_00L, merged.autoPaidPaise)
+        assertEquals(550_00L, merged.autoPaidPaise)
 
         // Still only ONE entry for this date
         val allEntries = repo.entriesFlow.first()
         assertEquals(1, allEntries.size)
 
         val doctorPayments = db.paymentDao().getAll().filter { it.doctorId == docA.id }
-        assertEquals(550_00L, doctorPayments.sumOf { it.amountPaise })
-        assertTrue(doctorPayments.any { it.reference.contains("(added)") })
+        assertEquals(1, doctorPayments.size)
+        assertEquals(550_00L, doctorPayments.single().amountPaise)
+        assertEquals(PaymentSource.AUTO, doctorPayments.single().source)
+        assertEquals("AUTO #1 Ram Kumar", doctorPayments.single().reference)
 
         val mergeAudits = db.auditLogDao().observeAll().first().filter { it.action == AuditAction.ENTRY_MERGE }
         assertEquals(1, mergeAudits.size)
@@ -341,10 +343,12 @@ class AutoMergeAndCleanupRobolectricTest {
         val payments = db.paymentDao().getAll().filter { it.doctorId == docA.id }
         // Manual payment still intact
         assertTrue(payments.any { it.source == PaymentSource.MANUAL && it.reference == "MANUAL-REF-1" && it.amountPaise == 100_00L })
-        // Duplicate entry AUTO payment reversed (-300), and moved LFT gets +100 AUTO payment on kept serial
-        val netAuto = payments.filter { it.source == PaymentSource.AUTO }.sumOf { it.amountPaise }
-        assertEquals(100_00L, netAuto)
-        assertTrue(payments.any { it.source == PaymentSource.AUTO && it.reference.contains("(merged)") && it.amountPaise == 100_00L })
+        // Duplicate entry AUTO payment hard-deleted and survivor entry gets single updated AUTO row (350)
+        val autoPayments = payments.filter { it.source == PaymentSource.AUTO }
+        assertEquals(1, autoPayments.size)
+        assertEquals(survivor.entry.id, autoPayments.single().entryId)
+        assertEquals(350_00L, autoPayments.single().amountPaise)
+        assertEquals(-100_00L, repo.getDoctorPendingPaise(docA.id)) // 100 manual advance
 
         val auditLogs = db.auditLogDao().observeAll().first()
         assertTrue(auditLogs.any { it.action == AuditAction.DUPLICATE_ENTRY_MERGE })

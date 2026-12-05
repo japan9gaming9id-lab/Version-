@@ -1,3 +1,5 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
@@ -26,7 +28,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.FactCheck
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
+import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DownloadForOffline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Groups
@@ -66,12 +70,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.catalog.StandardDoctors
 import com.example.data.local.entity.DoctorEntity
+import com.example.data.local.entity.PaymentEntity
 import com.example.data.model.CommissionRateType
 import com.example.data.model.PaymentSource
 import com.example.domain.DateUtils
@@ -432,7 +438,12 @@ fun DoctorDetailScreen(
     }
     val doctorPayments = remember(payments, doctorId) { payments.filter { it.doctorId == doctorId } }
     val entriesById = remember(allDoctorEntries) { allDoctorEntries.associateBy { it.entry.id } }
+    val autoCls = remember(doctorPayments) { PatientLedgerPlanner.classifyAutoPayments(doctorPayments) }
     val reversedPaymentIds = remember(doctorPayments) { doctorPayments.mapNotNullTo(HashSet()) { it.reversedPaymentId } }
+    val undoneReversalIds = remember(doctorPayments) {
+        doctorPayments.filter { it.source == PaymentSource.REVERSAL_UNDO && !it.linkedPaymentId.isNullOrBlank() }
+            .mapNotNullTo(HashSet()) { it.linkedPaymentId }
+    }
     val netByMissingEntryId = remember(doctorPayments, entriesById) {
         PatientLedgerPlanner.computeNetByMissingEntryId(doctorPayments, entriesById.keys)
     }
@@ -440,11 +451,11 @@ fun DoctorDetailScreen(
 
     // 0 = All, 1 = Manual, 2 = Auto, 3 = Reversal
     var paymentFilterIdx by remember { mutableIntStateOf(0) }
-    val filteredDoctorPayments = remember(doctorPayments, paymentFilterIdx) {
+    val filteredDoctorPayments = remember(doctorPayments, autoCls, paymentFilterIdx) {
         when (paymentFilterIdx) {
-            1 -> doctorPayments.filter { it.source == PaymentSource.MANUAL }
-            2 -> doctorPayments.filter { it.source == PaymentSource.AUTO }
-            3 -> doctorPayments.filter { it.isReversal }
+            1 -> doctorPayments.filter { !autoCls.isAutoRelated(it) }
+            2 -> doctorPayments.filter { autoCls.isAutoRelated(it) }
+            3 -> doctorPayments.filter { it.isReversal || it.source == PaymentSource.REVERSAL_UNDO }
             else -> doctorPayments
         }
     }
@@ -481,6 +492,9 @@ fun DoctorDetailScreen(
     var showEditDialog by remember { mutableStateOf(false) }
     var showPdfPeriodDialog by remember { mutableStateOf(false) }
     var generatedPdfFile by remember { mutableStateOf<File?>(null) }
+    var confirmReversalPayment by remember { mutableStateOf<PaymentEntity?>(null) }
+    var confirmUndoReversalPayment by remember { mutableStateOf<PaymentEntity?>(null) }
+    var confirmDeleteManualPayment by remember { mutableStateOf<PaymentEntity?>(null) }
 
     Scaffold(
         topBar = {
@@ -887,30 +901,78 @@ fun DoctorDetailScreen(
                                     )
                                 } else {
                                     ledger.generalManualPayments.forEach { p ->
-                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text("${p.paymentDate} • ${p.method.name}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
-                                                if (p.reference.isNotBlank() || p.notes.isNotBlank()) {
-                                                    Text(
-                                                        text = listOf(p.reference, p.notes).filter { it.isNotBlank() }.joinToString(" • "),
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
-                                                }
-                                            }
-                                            Text(
-                                                text = MoneyUtils.formatPaise(p.amountPaise),
-                                                fontFamily = JetBrainsMono,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = if (p.isReversal) MaterialTheme.colorScheme.error else MedicoEmerald
-                                            )
-                                        }
-                                    }
+                                         val isMonthLocked = lockedMonthSet.contains(DateUtils.monthKeyOf(p.paymentDate))
+                                         val isAlreadyReversed = reversedPaymentIds.contains(p.id)
+                                         val isUndone = p.isReversal && undoneReversalIds.contains(p.id)
+                                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                                         Row(
+                                             modifier = Modifier.fillMaxWidth(),
+                                             horizontalArrangement = Arrangement.SpaceBetween,
+                                             verticalAlignment = Alignment.CenterVertically
+                                         ) {
+                                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                 FlowRow(
+                                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                     verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                 ) {
+                                                     Text("${p.paymentDate} • ${p.method.name}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                                                     if (p.source == PaymentSource.REVERSAL_UNDO) {
+                                                         Surface(shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
+                                                             Text(
+                                                                 text = str(R.string.badge_reversal_undo),
+                                                                 style = MaterialTheme.typography.labelSmall,
+                                                                 fontWeight = FontWeight.Bold,
+                                                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                             )
+                                                         }
+                                                     }
+                                                     if (isUndone) {
+                                                         Surface(shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+                                                             Text(
+                                                                 text = str(R.string.badge_undone),
+                                                                 style = MaterialTheme.typography.labelSmall,
+                                                                 fontWeight = FontWeight.Bold,
+                                                                 textDecoration = TextDecoration.LineThrough,
+                                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                             )
+                                                         }
+                                                     }
+                                                 }
+                                                 if (p.reference.isNotBlank() || p.notes.isNotBlank()) {
+                                                     Text(
+                                                         text = listOf(p.reference, p.notes).filter { it.isNotBlank() }.joinToString(" • "),
+                                                         style = MaterialTheme.typography.labelSmall,
+                                                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                     )
+                                                 }
+                                                 if (!isMonthLocked) {
+                                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                         if (!p.isReversal && p.source == PaymentSource.MANUAL && !isAlreadyReversed) {
+                                                             TextButton(onClick = { confirmReversalPayment = p }) {
+                                                                 Text(str(R.string.reversal_action))
+                                                             }
+                                                         }
+                                                         if (p.isReversal && !isUndone) {
+                                                             TextButton(onClick = { confirmUndoReversalPayment = p }) {
+                                                                 Text(str(R.string.undo_reversal_action))
+                                                             }
+                                                         }
+                                                         TextButton(onClick = { confirmDeleteManualPayment = p }) {
+                                                             Text(str(R.string.delete_payment_action), color = MaterialTheme.colorScheme.error)
+                                                         }
+                                                     }
+                                                 }
+                                             }
+                                             Text(
+                                                 text = MoneyUtils.formatPaise(p.amountPaise),
+                                                 fontFamily = JetBrainsMono,
+                                                 fontWeight = FontWeight.SemiBold,
+                                                 color = if (p.isReversal) MaterialTheme.colorScheme.error else MedicoEmerald
+                                             )
+                                         }
+                                     }
                                 }
                             }
                         }
@@ -952,6 +1014,9 @@ fun DoctorDetailScreen(
                                     )
                                 } else {
                                     ledger.deletedEntryPayments.forEach { p ->
+                                        val isMonthLocked = lockedMonthSet.contains(DateUtils.monthKeyOf(p.paymentDate))
+                                        val isAlreadyReversed = reversedPaymentIds.contains(p.id)
+                                        val isUndone = p.isReversal && undoneReversalIds.contains(p.id)
                                         val target = PatientLedgerPlanner.resolvePaymentTargetInfo(p, entriesById)
                                         val isOrphan = PatientLedgerPlanner.isOrphanUnreversed(p, entriesById, reversedPaymentIds, netByMissingEntryId)
                                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
@@ -978,6 +1043,35 @@ fun DoctorDetailScreen(
                                                             fontWeight = FontWeight.Bold,
                                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                                         )
+                                                    }
+                                                }
+                                                if (isUndone) {
+                                                    Surface(shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+                                                        Text(
+                                                            text = str(R.string.badge_undone),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.Bold,
+                                                            textDecoration = TextDecoration.LineThrough,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                                if (!isMonthLocked) {
+                                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                        if (!p.isReversal && p.source == PaymentSource.MANUAL && !isAlreadyReversed) {
+                                                            TextButton(onClick = { confirmReversalPayment = p }) {
+                                                                Text(str(R.string.reversal_action))
+                                                            }
+                                                        }
+                                                        if (p.isReversal && !isUndone) {
+                                                            TextButton(onClick = { confirmUndoReversalPayment = p }) {
+                                                                Text(str(R.string.undo_reversal_action))
+                                                            }
+                                                        }
+                                                        TextButton(onClick = { confirmDeleteManualPayment = p }) {
+                                                            Text(str(R.string.delete_payment_action), color = MaterialTheme.colorScheme.error)
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1091,8 +1185,12 @@ fun DoctorDetailScreen(
                     }
                 } else {
                     items(filteredDoctorPayments, key = { it.id }) { pay ->
+                        val isAutoRow = autoCls.isAutoRelated(pay)
+                        val isMonthLocked = lockedMonthSet.contains(DateUtils.monthKeyOf(pay.paymentDate))
+                        val isAlreadyReversed = reversedPaymentIds.contains(pay.id)
+                        val isUndone = pay.isReversal && undoneReversalIds.contains(pay.id)
                         val targetInfo = PatientLedgerPlanner.resolvePaymentTargetInfo(pay, entriesById)
-                        val isOrphan = PatientLedgerPlanner.isOrphanUnreversed(pay, entriesById, reversedPaymentIds, netByMissingEntryId)
+                        val isOrphan = !isAutoRow && PatientLedgerPlanner.isOrphanUnreversed(pay, entriesById, reversedPaymentIds, netByMissingEntryId)
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.surface,
@@ -1105,20 +1203,24 @@ fun DoctorDetailScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         Text("${pay.paymentDate} • ${pay.method.name}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                                         Surface(
                                             shape = RoundedCornerShape(6.dp),
-                                            color = if (pay.source == PaymentSource.AUTO) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer
+                                            color = if (isAutoRow) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer
                                         ) {
                                             Text(
-                                                text = if (pay.source == PaymentSource.AUTO) str(R.string.badge_auto) else str(R.string.payment_source_manual).uppercase(),
+                                                text = when {
+                                                    pay.source == PaymentSource.REVERSAL_UNDO -> str(R.string.badge_reversal_undo)
+                                                    isAutoRow -> str(R.string.badge_auto)
+                                                    else -> str(R.string.payment_source_manual).uppercase()
+                                                },
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontWeight = FontWeight.Bold,
-                                                color = if (pay.source == PaymentSource.AUTO) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer,
+                                                color = if (isAutoRow) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer,
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                             )
                                         }
@@ -1132,6 +1234,21 @@ fun DoctorDetailScreen(
                                                     style = MaterialTheme.typography.labelSmall,
                                                     fontWeight = FontWeight.Bold,
                                                     color = MaterialTheme.colorScheme.onErrorContainer,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                        if (isUndone) {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = MaterialTheme.colorScheme.surfaceVariant
+                                            ) {
+                                                Text(
+                                                    text = str(R.string.badge_undone),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    textDecoration = TextDecoration.LineThrough,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                                 )
                                             }
@@ -1161,6 +1278,46 @@ fun DoctorDetailScreen(
                                     }
                                     if (pay.reference.isNotBlank()) {
                                         Text(pay.reference, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    if (!isAutoRow && !isMonthLocked) {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            if (!pay.isReversal && pay.source == PaymentSource.MANUAL && !isAlreadyReversed) {
+                                                TextButton(
+                                                    onClick = { confirmReversalPayment = pay },
+                                                    modifier = Modifier.testTag("doc_payment_reverse_${pay.id}")
+                                                ) {
+                                                    Icon(Icons.AutoMirrored.Outlined.Undo, contentDescription = str(R.string.reversal_action), modifier = Modifier.size(16.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text(str(R.string.reversal_action))
+                                                }
+                                            }
+                                            if (pay.isReversal && !isUndone) {
+                                                TextButton(
+                                                    onClick = { confirmUndoReversalPayment = pay },
+                                                    modifier = Modifier.testTag("doc_payment_undo_reversal_${pay.id}")
+                                                ) {
+                                                    Icon(Icons.AutoMirrored.Outlined.Undo, contentDescription = str(R.string.undo_reversal_action), modifier = Modifier.size(16.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text(str(R.string.undo_reversal_action))
+                                                }
+                                            }
+                                            TextButton(
+                                                onClick = { confirmDeleteManualPayment = pay },
+                                                modifier = Modifier.testTag("doc_payment_delete_${pay.id}")
+                                            ) {
+                                                Icon(
+                                                    Icons.Outlined.DeleteOutline,
+                                                    contentDescription = str(R.string.delete_payment_action),
+                                                    tint = MaterialTheme.colorScheme.error,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(str(R.string.delete_payment_action), color = MaterialTheme.colorScheme.error)
+                                            }
+                                        }
                                     }
                                 }
                                 Text(
@@ -1330,6 +1487,139 @@ fun DoctorDetailScreen(
             pdfFile = file,
             onBeforeShare = { viewModel.markIgnoreNextLock() },
             onDismiss = { generatedPdfFile = null }
+        )
+    }
+
+    confirmReversalPayment?.let { pay ->
+        var reason by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { confirmReversalPayment = null },
+            title = { Text(str(R.string.reversal_action)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(str(R.string.reversal_confirm))
+                    OutlinedTextField(
+                        value = reason,
+                        onValueChange = { reason = it },
+                        label = { Text("Reason (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.reversePayment(pay.id, reason)
+                    confirmReversalPayment = null
+                }) { Text(str(R.string.confirm)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmReversalPayment = null }) { Text(str(R.string.cancel)) }
+            }
+        )
+    }
+
+    confirmUndoReversalPayment?.let { rev ->
+        val docEntries = allDoctorEntries.map { it.entry }
+        val opening = summary?.doctor?.openingBalancePaise ?: 0L
+        val pendingBefore = PatientLedgerPlanner.computeDoctorPendingPaise(opening, docEntries, doctorPayments)
+        val simulatedUndo = rev.copy(
+            id = "preview_undo",
+            source = PaymentSource.REVERSAL_UNDO,
+            amountPaise = -rev.amountPaise,
+            isReversal = false,
+            linkedPaymentId = rev.id
+        )
+        val pendingAfter = PatientLedgerPlanner.computeDoctorPendingPaise(opening, docEntries, doctorPayments + simulatedUndo)
+        AlertDialog(
+            onDismissRequest = { confirmUndoReversalPayment = null },
+            title = { Text(str(R.string.undo_reversal_confirm_title)) },
+            text = {
+                Text(
+                    str(
+                        R.string.undo_reversal_pending_effect_fmt,
+                        MoneyUtils.formatPendingOrOverpaid(pendingBefore, compact = false),
+                        MoneyUtils.formatPendingOrOverpaid(pendingAfter, compact = false)
+                    )
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.undoReversal(rev.id)
+                    confirmUndoReversalPayment = null
+                }) { Text(str(R.string.confirm)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmUndoReversalPayment = null }) { Text(str(R.string.cancel)) }
+            }
+        )
+    }
+
+    confirmDeleteManualPayment?.let { pay ->
+        val docEntries = allDoctorEntries.map { it.entry }
+        val opening = summary?.doctor?.openingBalancePaise ?: 0L
+        val linkedAll = PatientLedgerPlanner.findLinkedPaymentsForManualDelete(pay, doctorPayments)
+        val alsoDeleted = linkedAll.filter { it.id != pay.id }
+        val (pendingBefore, pendingAfter) = PatientLedgerPlanner.previewPendingAfterManualDelete(
+            target = pay,
+            openingBalancePaise = opening,
+            docEntries = docEntries,
+            docPayments = doctorPayments
+        )
+        AlertDialog(
+            onDismissRequest = { confirmDeleteManualPayment = null },
+            title = { Text(str(R.string.delete_payment_confirm_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        str(
+                            R.string.delete_payment_confirm_summary_fmt,
+                            summary?.doctor?.name ?: "Doctor",
+                            DateUtils.formatDisplayDate(pay.paymentDate),
+                            MoneyUtils.formatPaise(pay.amountPaise)
+                        )
+                    )
+                    Text(
+                        text = str(
+                            R.string.undo_reversal_pending_effect_fmt,
+                            MoneyUtils.formatPendingOrOverpaid(pendingBefore, compact = false),
+                            MoneyUtils.formatPendingOrOverpaid(pendingAfter, compact = false)
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    if (alsoDeleted.isNotEmpty()) {
+                        Text(
+                            text = str(R.string.delete_payment_linked_rows_fmt, alsoDeleted.size),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        alsoDeleted.forEach { child ->
+                            val tag = when {
+                                child.source == PaymentSource.REVERSAL_UNDO -> str(R.string.badge_reversal_undo)
+                                child.isReversal -> str(R.string.badge_reversal)
+                                else -> str(R.string.payment_source_manual)
+                            }
+                            Text(
+                                text = "• ${DateUtils.formatDisplayDate(child.paymentDate)} • $tag • ${MoneyUtils.formatPaise(child.amountPaise)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = JetBrainsMono
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.deleteManualPayment(pay.id)
+                    confirmDeleteManualPayment = null
+                }) { Text(str(R.string.delete_action)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteManualPayment = null }) { Text(str(R.string.cancel)) }
+            }
         )
     }
 }
