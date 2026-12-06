@@ -19,6 +19,7 @@ import com.example.data.local.entity.SerialCounterEntity
 import com.example.data.local.entity.TestCatalogEntity
 import com.example.data.model.AuditAction
 import com.example.data.model.CommissionRateType
+import com.example.data.model.CommissionRuleSource
 import com.example.data.model.CommissionSource
 import com.example.data.model.Gender
 import com.example.data.model.PaymentMethod
@@ -184,7 +185,21 @@ data class ScanBatchSaveResult(
 data class DeleteEntryResult(
     val entryDate: String,
     val deletedSerialNo: Int,
-    val renumberedCount: Int
+    val renumberedCount: Int,
+    val auditLogId: String = "",
+    val removedAutoPayment: Boolean = false
+)
+
+data class BatchDeleteEntriesResult(
+    val deletedCount: Int,
+    val totalRenumberedCount: Int,
+    val auditLogIds: List<String>,
+    val removedAutoPaymentsCount: Int
+)
+
+data class UndoDeleteEntriesResult(
+    val restoredCount: Int,
+    val restoredSerials: List<Int>
 )
 
 data class DeletePaymentResult(
@@ -1262,57 +1277,465 @@ class LabRepository(private val db: AppDatabase) {
         }
     }
 
+    private data class DeletedEntrySnapshotRecord(
+        val details: PatientEntryWithDetails,
+        val deletedAutoPayments: List<PaymentEntity>,
+        val entryPayments: List<PaymentEntity>
+    )
+
     suspend fun deletePatientEntry(entryId: String): DeleteEntryResult? {
         return db.withTransaction {
-            val existing = entryDao.getWithDetailsById(entryId) ?: return@withTransaction null
+            val now = System.currentTimeMillis()
+            val outcome = deleteEntriesCoreInsideTx(listOf(entryId), now)
+            val first = outcome.records.firstOrNull() ?: return@withTransaction null
+            DeleteEntryResult(
+                entryDate = first.details.entry.entryDate,
+                deletedSerialNo = first.details.entry.serialNo,
+                renumberedCount = outcome.totalRenumberedCount,
+                auditLogId = outcome.auditLogIds.firstOrNull().orEmpty(),
+                removedAutoPayment = first.deletedAutoPayments.isNotEmpty()
+            )
+        }
+    }
+
+    suspend fun deletePatientEntries(entryIds: List<String>): BatchDeleteEntriesResult {
+        val distinctIds = entryIds.distinct()
+        if (distinctIds.isEmpty()) {
+            return BatchDeleteEntriesResult(0, 0, emptyList(), 0)
+        }
+        return db.withTransaction {
+            val now = System.currentTimeMillis()
+            val outcome = deleteEntriesCoreInsideTx(distinctIds, now)
+            BatchDeleteEntriesResult(
+                deletedCount = outcome.records.size,
+                totalRenumberedCount = outcome.totalRenumberedCount,
+                auditLogIds = outcome.auditLogIds,
+                removedAutoPaymentsCount = outcome.records.count { it.deletedAutoPayments.isNotEmpty() }
+            )
+        }
+    }
+
+    private data class DeleteBatchCoreOutcome(
+        val records: List<DeletedEntrySnapshotRecord>,
+        val totalRenumberedCount: Int,
+        val auditLogIds: List<String>
+    )
+
+    private suspend fun deleteEntriesCoreInsideTx(
+        entryIds: List<String>,
+        now: Long
+    ): DeleteBatchCoreOutcome {
+        val records = mutableListOf<DeletedEntrySnapshotRecord>()
+        for (entryId in entryIds) {
+            val existing = entryDao.getWithDetailsById(entryId) ?: continue
             val monthKey = DateUtils.monthKeyOf(existing.entry.entryDate)
             if (lockedMonthDao.getByMonthKey(monthKey) != null) {
                 throw MonthLockedException(monthKey)
             }
-            val now = System.currentTimeMillis()
-            val settings = getSettings()
             val entryPayments = paymentDao.getByEntryId(entryId)
             val cls = PatientLedgerPlanner.classifyAutoPayments(entryPayments)
             val deletedAutoPayments = entryPayments.filter { cls.isAutoRelated(it) }
-            if (deletedAutoPayments.isNotEmpty()) {
-                deletedAutoPayments.map { it.id }.chunked(500).forEach { paymentDao.deleteByIds(it) }
-            }
-            val deletedAutoSum = deletedAutoPayments.sumOf { it.amountPaise }
-            val snapshotJson = buildEntrySnapshotJson(
+            records += DeletedEntrySnapshotRecord(
                 details = existing,
                 deletedAutoPayments = deletedAutoPayments,
                 entryPayments = entryPayments
             )
+        }
+        if (records.isEmpty()) {
+            return DeleteBatchCoreOutcome(emptyList(), 0, emptyList())
+        }
+
+        val settings = getSettings()
+        val allAutoIdsToDelete = records.flatMap { rec -> rec.deletedAutoPayments.map { it.id } }
+        if (allAutoIdsToDelete.isNotEmpty()) {
+            allAutoIdsToDelete.chunked(500).forEach { paymentDao.deleteByIds(it) }
+        }
+
+        records.forEach { rec ->
+            entryDao.deleteEntryById(rec.details.entry.id)
+        }
+
+        val movedByDate = HashMap<String, Int>()
+        var totalRenumbered = 0
+        if (settings.renumberSerialsAfterDelete) {
+            records.groupBy { it.details.entry.entryDate }.forEach { (entryDate, dateRecords) ->
+                val deletedSerials = dateRecords.map { it.details.entry.serialNo }
+                val moved = renumberAfterDeleteInsideTx(
+                    entryDate = entryDate,
+                    deletedSerials = deletedSerials,
+                    now = now
+                )
+                movedByDate[entryDate] = moved
+                totalRenumbered += moved
+            }
+        }
+
+        val auditLogIds = ArrayList<String>(records.size)
+        records.forEach { rec ->
+            val existing = rec.details
+            val deletedAutoPayments = rec.deletedAutoPayments
+            val movedForDate = movedByDate[existing.entry.entryDate] ?: 0
+            val snapshotJson = buildEntrySnapshotJson(
+                details = existing,
+                deletedAutoPayments = deletedAutoPayments,
+                entryPayments = rec.entryPayments,
+                wasRenumberedOnDelete = movedForDate > 0,
+                renumberedMovedCount = movedForDate
+            )
+            val deletedAutoSum = deletedAutoPayments.sumOf { it.amountPaise }
             val autoSuffix = if (deletedAutoPayments.isNotEmpty()) {
                 " + Auto-Pay Removed (${MoneyUtils.formatPaise(deletedAutoSum)})"
             } else {
                 ""
             }
+            val auditId = UUID.randomUUID().toString()
             auditDao.insert(
                 AuditLogEntity(
+                    id = auditId,
                     action = AuditAction.ENTRY_DELETE,
                     entityType = "PATIENT_ENTRY",
                     entityId = existing.entry.id,
                     summary = "Deleted Serial #${existing.entry.serialNo} (${existing.entry.entryDate}) - ${existing.entry.patientName} (${MoneyUtils.formatPaise(existing.entry.finalCollectedPaise)})$autoSuffix",
-                    snapshotJson = snapshotJson
+                    snapshotJson = snapshotJson,
+                    createdAt = now,
+                    updatedAt = now
                 )
             )
-            entryDao.deleteEntryById(entryId)
-            val renumberedCount = if (settings.renumberSerialsAfterDelete) {
-                renumberAfterDeleteInsideTx(
-                    entryDate = existing.entry.entryDate,
-                    deletedSerials = listOf(existing.entry.serialNo),
-                    now = now
-                )
-            } else {
-                0
+            auditLogIds += auditId
+        }
+
+        return DeleteBatchCoreOutcome(
+            records = records,
+            totalRenumberedCount = totalRenumbered,
+            auditLogIds = auditLogIds
+        )
+    }
+
+    private data class ParsedDeletedEntrySnapshot(
+        val entry: PatientEntryEntity,
+        val tests: List<EntryTestEntity>,
+        val commissions: List<EntryCommissionEntity>,
+        val deletedAutoPayments: List<PaymentEntity>,
+        val wasRenumberedOnDelete: Boolean
+    )
+
+    suspend fun restoreEntriesFromAuditSnapshots(auditLogIds: List<String>): UndoDeleteEntriesResult {
+        val distinctIds = auditLogIds.distinct()
+        if (distinctIds.isEmpty()) return UndoDeleteEntriesResult(0, emptyList())
+        return db.withTransaction {
+            val now = System.currentTimeMillis()
+            val logs = distinctIds.chunked(500).flatMap { auditDao.getByIds(it) }
+                .filter { it.action == AuditAction.ENTRY_DELETE }
+            if (logs.isEmpty()) return@withTransaction UndoDeleteEntriesResult(0, emptyList())
+
+            val parsed = logs.mapNotNull { parseDeletedEntrySnapshot(it.snapshotJson, now) }
+            if (parsed.isEmpty()) return@withTransaction UndoDeleteEntriesResult(0, emptyList())
+
+            for (snap in parsed) {
+                val monthKey = DateUtils.monthKeyOf(snap.entry.entryDate)
+                if (lockedMonthDao.getByMonthKey(monthKey) != null) {
+                    throw MonthLockedException(monthKey)
+                }
             }
-            DeleteEntryResult(
-                entryDate = existing.entry.entryDate,
-                deletedSerialNo = existing.entry.serialNo,
-                renumberedCount = renumberedCount
+
+            val restoredSerials = mutableListOf<Int>()
+            var restoredCount = 0
+
+            val grouped = parsed.groupBy { it.entry.entryDate }
+            for ((entryDate, dateSnapshots) in grouped) {
+                val sortedSnapshots = dateSnapshots.sortedBy { it.entry.serialNo }
+                var shiftedUpAny = false
+                for (snap in sortedSnapshots) {
+                    if (entryDao.getWithDetailsById(snap.entry.id) != null) {
+                        continue
+                    }
+                    val existingSerials = entryDao.getSerialsForDate(entryDate)
+                    val desiredSerial = snap.entry.serialNo.coerceAtLeast(1)
+                    val targetSerial = if (snap.wasRenumberedOnDelete && existingSerials.contains(desiredSerial)) {
+                        shiftSerialsUpFromInsideTx(entryDate, desiredSerial, now)
+                        shiftedUpAny = true
+                        desiredSerial
+                    } else if (!existingSerials.contains(desiredSerial)) {
+                        desiredSerial
+                    } else {
+                        SerialManager.nextAvailableSerial(existingSerials)
+                    }
+
+                    val restoredEntry = snap.entry.copy(
+                        serialNo = targetSerial,
+                        updatedAt = now
+                    )
+                    entryDao.insertEntry(restoredEntry)
+                    if (snap.tests.isNotEmpty()) {
+                        entryDao.insertEntryTests(snap.tests.map { it.copy(updatedAt = now) })
+                    }
+                    if (snap.commissions.isNotEmpty()) {
+                        entryDao.insertEntryCommissions(snap.commissions.map { it.copy(updatedAt = now) })
+                    }
+
+                    val serialRegex = Regex("#${snap.entry.serialNo}\\b")
+                    snap.deletedAutoPayments.forEach { pay ->
+                        val doctorExists = doctorDao.getById(pay.doctorId) != null
+                        if (doctorExists && paymentDao.getById(pay.id) == null) {
+                            val updatedRef = if (targetSerial != snap.entry.serialNo) {
+                                pay.reference.replace(serialRegex, "#$targetSerial")
+                            } else {
+                                pay.reference
+                            }
+                            val updatedNotes = if (targetSerial != snap.entry.serialNo) {
+                                pay.notes.replace(serialRegex, "#$targetSerial")
+                            } else {
+                                pay.notes
+                            }
+                            paymentDao.insert(
+                                pay.copy(
+                                    reference = updatedRef,
+                                    notes = updatedNotes,
+                                    updatedAt = now
+                                )
+                            )
+                        }
+                    }
+
+                    auditDao.insert(
+                        AuditLogEntity(
+                            action = AuditAction.ENTRY_RESTORE,
+                            entityType = "PATIENT_ENTRY",
+                            entityId = restoredEntry.id,
+                            summary = "Restored Serial #${restoredEntry.serialNo} (${restoredEntry.entryDate}) - ${restoredEntry.patientName}",
+                            snapshotJson = JSONObject().apply {
+                                put("restoredEntryId", restoredEntry.id)
+                                put("entryDate", restoredEntry.entryDate)
+                                put("originalSerialNo", snap.entry.serialNo)
+                                put("restoredSerialNo", targetSerial)
+                                put("shiftedSerialsUp", shiftedUpAny)
+                            }.toString(),
+                            createdAt = now,
+                            updatedAt = now
+                        )
+                    )
+                    restoredSerials += targetSerial
+                    restoredCount++
+                }
+
+                val maxSerial = entryDao.getSerialsForDate(entryDate).maxOrNull() ?: 0
+                val existingCounter = serialCounterDao.getForDate(entryDate)
+                if (existingCounter != null || maxSerial > 0) {
+                    serialCounterDao.upsert(
+                        SerialCounterEntity(
+                            id = existingCounter?.id ?: UUID.randomUUID().toString(),
+                            entryDate = entryDate,
+                            highestSerial = maxSerial,
+                            updatedAt = now
+                        )
+                    )
+                }
+            }
+
+            UndoDeleteEntriesResult(
+                restoredCount = restoredCount,
+                restoredSerials = restoredSerials
             )
         }
+    }
+
+    private suspend fun shiftSerialsUpFromInsideTx(
+        entryDate: String,
+        fromSerial: Int,
+        now: Long
+    ) {
+        val toShift = entryDao.getEntriesByDateAscending(entryDate)
+            .filter { it.serialNo >= fromSerial }
+            .sortedByDescending { it.serialNo }
+        toShift.forEach { entry ->
+            val oldSerial = entry.serialNo
+            val newSerial = oldSerial + 1
+            entryDao.updateEntry(
+                entry.copy(
+                    serialNo = newSerial,
+                    updatedAt = now
+                )
+            )
+            val entryPayments = paymentDao.getByEntryId(entry.id)
+            val autoIds = PatientLedgerPlanner.collectEntryAutoPaymentIds(entryPayments)
+            val oldSerialRegex = Regex("#$oldSerial\\b")
+            entryPayments.forEach { pay ->
+                if (pay.source == PaymentSource.AUTO ||
+                    pay.source == PaymentSource.REVERSAL_UNDO ||
+                    autoIds.contains(pay.id)
+                ) {
+                    val updatedRef = pay.reference.replace(oldSerialRegex, "#$newSerial")
+                    if (updatedRef != pay.reference) {
+                        paymentDao.updatePaymentReference(pay.id, updatedRef, now)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun parseDeletedEntrySnapshot(
+        snapshotJson: String,
+        now: Long
+    ): ParsedDeletedEntrySnapshot? {
+        return runCatching {
+            val root = JSONObject(snapshotJson)
+            val entryId = root.optString("id").takeIf { it.isNotBlank() } ?: return null
+            val entryDate = root.optString("entryDate").takeIf { it.isNotBlank() } ?: return null
+            val serialNo = root.optInt("serialNo", 1)
+            val patientName = root.optString("patientName").takeIf { it.isNotBlank() } ?: return null
+            val patientAge = if (root.isNull("patientAge")) null else root.optInt("patientAge")
+            val patientGender = runCatching {
+                Gender.valueOf(root.optString("patientGender", Gender.OTHER.name))
+            }.getOrDefault(Gender.OTHER)
+            val patientMobile = root.optString("patientMobile", "")
+            val doctorId = if (root.isNull("doctorId")) null else root.optString("doctorId").takeIf { it.isNotBlank() }
+            val doctorNameSnapshot = root.optString("doctorNameSnapshot", "Self / No Doctor")
+            val totalOriginalPricePaise = root.optLong("totalOriginalPricePaise", 0L)
+            val discountPaise = root.optLong("discountPaise", 0L)
+            val finalCollectedPaise = root.optLong("finalCollectedPaise", 0L)
+            val totalCommissionPaise = root.optLong("totalCommissionPaise", 0L)
+            val manualOverrideType = runCatching {
+                CommissionRateType.valueOf(root.optString("manualOverrideType", CommissionRateType.NONE.name))
+            }.getOrDefault(CommissionRateType.NONE)
+            val manualOverrideValue = root.optLong("manualOverrideValue", 0L)
+            val notes = root.optString("notes", "")
+            val createdAt = root.optLong("createdAt", now)
+
+            val entry = PatientEntryEntity(
+                id = entryId,
+                entryDate = entryDate,
+                serialNo = serialNo,
+                patientName = patientName,
+                patientAge = patientAge,
+                patientGender = patientGender,
+                patientMobile = patientMobile,
+                doctorId = doctorId,
+                doctorNameSnapshot = doctorNameSnapshot,
+                totalOriginalPricePaise = totalOriginalPricePaise,
+                discountPaise = discountPaise,
+                finalCollectedPaise = finalCollectedPaise,
+                totalCommissionPaise = totalCommissionPaise,
+                manualOverrideType = manualOverrideType,
+                manualOverrideValue = manualOverrideValue,
+                notes = notes,
+                createdAt = createdAt,
+                updatedAt = now
+            )
+
+            val testsArr = root.optJSONArray("tests") ?: JSONArray()
+            val tests = buildList {
+                for (i in 0 until testsArr.length()) {
+                    val t = testsArr.getJSONObject(i)
+                    val tid = t.optString("id").takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+                    val catTestId = if (t.isNull("testId")) null else t.optString("testId").takeIf { it.isNotBlank() }
+                    val dept = runCatching {
+                        TestDepartment.valueOf(t.optString("departmentSnapshot", TestDepartment.USG.name))
+                    }.getOrDefault(TestDepartment.USG)
+                    val lvl = runCatching {
+                        TestLevel.valueOf(t.optString("levelSnapshot", TestLevel.NORMAL.name))
+                    }.getOrDefault(TestLevel.NORMAL)
+                    add(
+                        EntryTestEntity(
+                            id = tid,
+                            entryId = entryId,
+                            testId = catTestId,
+                            testNameSnapshot = t.optString("testNameSnapshot", "Test"),
+                            categorySnapshot = t.optString("categorySnapshot", ""),
+                            levelSnapshot = lvl,
+                            departmentSnapshot = dept,
+                            catalogPricePaise = t.optLong("catalogPricePaise", 0L),
+                            entryPricePaise = t.optLong("entryPricePaise", 0L),
+                            updatedAt = now
+                        )
+                    )
+                }
+            }
+
+            val commArr = root.optJSONArray("commissions") ?: JSONArray()
+            val commissions = buildList {
+                for (i in 0 until commArr.length()) {
+                    val c = commArr.getJSONObject(i)
+                    val cid = c.optString("id").takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+                    val cDocId = if (c.has("doctorId") && !c.isNull("doctorId")) {
+                        c.optString("doctorId").takeIf { it.isNotBlank() }
+                    } else {
+                        doctorId
+                    }
+                    val sourceRule = runCatching {
+                        CommissionRuleSource.valueOf(c.optString("sourceRule", CommissionRuleSource.GLOBAL_DEFAULT.name))
+                    }.getOrDefault(CommissionRuleSource.GLOBAL_DEFAULT)
+                    val rateType = runCatching {
+                        CommissionRateType.valueOf(c.optString("rateType", CommissionRateType.NONE.name))
+                    }.getOrDefault(CommissionRateType.NONE)
+                    val commSource = runCatching {
+                        CommissionSource.valueOf(c.optString("commissionSource", CommissionSource.AUTO.name))
+                    }.getOrDefault(CommissionSource.AUTO)
+                    add(
+                        EntryCommissionEntity(
+                            id = cid,
+                            entryId = entryId,
+                            entryTestId = c.optString("entryTestId", ""),
+                            doctorId = cDocId,
+                            sourceRule = sourceRule,
+                            rateType = rateType,
+                            rateValue = c.optLong("rateValue", 0L),
+                            basePricePaise = c.optLong("basePricePaise", 0L),
+                            commissionPaise = c.optLong("commissionPaise", 0L),
+                            updatedAt = now,
+                            commissionSource = commSource
+                        )
+                    )
+                }
+            }
+
+            val delPayArr = root.optJSONArray("deletedAutoPayments") ?: JSONArray()
+            val deletedAutoPayments = buildList {
+                for (i in 0 until delPayArr.length()) {
+                    val p = delPayArr.getJSONObject(i)
+                    val pid = p.optString("paymentId").takeIf { it.isNotBlank() } ?: continue
+                    val pDocId = p.optString("doctorId").takeIf { it.isNotBlank() } ?: doctorId ?: continue
+                    val method = runCatching {
+                        PaymentMethod.valueOf(p.optString("method", PaymentMethod.CASH.name))
+                    }.getOrDefault(PaymentMethod.CASH)
+                    val source = runCatching {
+                        PaymentSource.valueOf(p.optString("source", PaymentSource.AUTO.name))
+                    }.getOrDefault(PaymentSource.AUTO)
+                    val revId = if (p.has("reversedPaymentId") && !p.isNull("reversedPaymentId")) {
+                        p.optString("reversedPaymentId").takeIf { it.isNotBlank() }
+                    } else null
+                    val linkedId = if (p.has("linkedPaymentId") && !p.isNull("linkedPaymentId")) {
+                        p.optString("linkedPaymentId").takeIf { it.isNotBlank() }
+                    } else null
+                    add(
+                        PaymentEntity(
+                            id = pid,
+                            doctorId = pDocId,
+                            paymentDate = p.optString("paymentDate", entryDate),
+                            amountPaise = p.optLong("amountPaise", 0L),
+                            method = method,
+                            reference = p.optString("reference", ""),
+                            notes = p.optString("notes", ""),
+                            isReversal = p.optBoolean("isReversal", false),
+                            reversedPaymentId = revId,
+                            linkedPaymentId = linkedId,
+                            entryId = if (p.isNull("entryId")) entryId else p.optString("entryId", entryId),
+                            source = source,
+                            createdAt = p.optLong("createdAt", now),
+                            updatedAt = now
+                        )
+                    )
+                }
+            }
+
+            val wasRenumbered = root.optBoolean("wasRenumberedOnDelete", false)
+            ParsedDeletedEntrySnapshot(
+                entry = entry,
+                tests = tests,
+                commissions = commissions,
+                deletedAutoPayments = deletedAutoPayments,
+                wasRenumberedOnDelete = wasRenumbered
+            )
+        }.getOrNull()
     }
 
     private suspend fun renumberAfterDeleteInsideTx(
@@ -2459,7 +2882,9 @@ class LabRepository(private val db: AppDatabase) {
     private fun buildEntrySnapshotJson(
         details: PatientEntryWithDetails,
         deletedAutoPayments: List<PaymentEntity> = emptyList(),
-        entryPayments: List<PaymentEntity> = emptyList()
+        entryPayments: List<PaymentEntity> = emptyList(),
+        wasRenumberedOnDelete: Boolean = false,
+        renumberedMovedCount: Int = 0
     ): String {
         val root = JSONObject()
         val e = details.entry
@@ -2478,12 +2903,17 @@ class LabRepository(private val db: AppDatabase) {
         root.put("totalCommissionPaise", e.totalCommissionPaise)
         root.put("manualOverrideType", e.manualOverrideType.name)
         root.put("manualOverrideValue", e.manualOverrideValue)
+        root.put("notes", e.notes)
+        root.put("createdAt", e.createdAt)
+        root.put("wasRenumberedOnDelete", wasRenumberedOnDelete)
+        root.put("renumberedMovedCount", renumberedMovedCount)
         val testsArr = JSONArray()
         details.tests.forEach { t ->
             testsArr.put(JSONObject().apply {
                 put("id", t.id)
                 put("testId", t.testId ?: JSONObject.NULL)
                 put("testNameSnapshot", t.testNameSnapshot)
+                put("categorySnapshot", t.categorySnapshot)
                 put("departmentSnapshot", t.departmentSnapshot.name)
                 put("levelSnapshot", t.levelSnapshot.name)
                 put("catalogPricePaise", t.catalogPricePaise)
@@ -2496,6 +2926,7 @@ class LabRepository(private val db: AppDatabase) {
             commArr.put(JSONObject().apply {
                 put("id", c.id)
                 put("entryTestId", c.entryTestId)
+                put("doctorId", c.doctorId ?: JSONObject.NULL)
                 put("sourceRule", c.sourceRule.name)
                 put("rateType", c.rateType.name)
                 put("rateValue", c.rateValue)
@@ -2532,8 +2963,12 @@ class LabRepository(private val db: AppDatabase) {
                     put("amountPaise", p.amountPaise)
                     put("method", p.method.name)
                     put("reference", p.reference)
+                    put("notes", p.notes)
                     put("source", p.source.name)
                     put("isReversal", p.isReversal)
+                    put("reversedPaymentId", p.reversedPaymentId ?: JSONObject.NULL)
+                    put("linkedPaymentId", p.linkedPaymentId ?: JSONObject.NULL)
+                    put("createdAt", p.createdAt)
                 })
             }
             root.put("deletedAutoPayments", delArr)

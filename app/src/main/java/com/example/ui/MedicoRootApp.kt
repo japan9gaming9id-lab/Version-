@@ -49,6 +49,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -127,23 +129,41 @@ fun MedicoRootApp(viewModel: LabViewModel) {
                 snackbarHostState.showSnackbar(message)
             }
         }
+        var activeActionSnackJob: Job? = null
+        var activeActionTimerJob: Job? = null
         launch {
             viewModel.actionEvents.collect { evt ->
-                val result = snackbarHostState.showSnackbar(
-                    message = evt.message,
-                    actionLabel = evt.actionLabel,
-                    duration = SnackbarDuration.Long
-                )
-                if (result == SnackbarResult.ActionPerformed && evt.openUri != null) {
-                    viewModel.markIgnoreNextLock()
-                    val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(evt.openUri, evt.mimeType)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                activeActionTimerJob?.cancel()
+                activeActionSnackJob?.cancel()
+                snackbarHostState.currentSnackbarData?.dismiss()
+                activeActionSnackJob = launch {
+                    val result = snackbarHostState.showSnackbar(
+                        message = evt.message,
+                        actionLabel = evt.actionLabel,
+                        duration = if (evt.autoDismissMillis != null) SnackbarDuration.Indefinite else SnackbarDuration.Long
+                    )
+                    activeActionTimerJob?.cancel()
+                    if (result == SnackbarResult.ActionPerformed) {
+                        if (evt.undoDeleteAuditLogIds.isNotEmpty()) {
+                            viewModel.undoDeletedEntries(evt.undoDeleteAuditLogIds)
+                        } else if (evt.openUri != null) {
+                            viewModel.markIgnoreNextLock()
+                            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(evt.openUri, evt.mimeType)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            runCatching {
+                                context.startActivity(Intent.createChooser(viewIntent, evt.actionLabel ?: "Open"))
+                            }.onFailure { err ->
+                                viewModel.emitMessage("Unable to open file: ${err.message ?: "No viewer app found"}")
+                            }
+                        }
                     }
-                    runCatching {
-                        context.startActivity(Intent.createChooser(viewIntent, evt.actionLabel ?: "Open"))
-                    }.onFailure { err ->
-                        viewModel.emitMessage("Unable to open file: ${err.message ?: "No viewer app found"}")
+                }
+                if (evt.autoDismissMillis != null) {
+                    activeActionTimerJob = launch {
+                        delay(evt.autoDismissMillis)
+                        snackbarHostState.currentSnackbarData?.dismiss()
                     }
                 }
             }
@@ -334,6 +354,7 @@ fun MedicoRootApp(viewModel: LabViewModel) {
                                             onOpenCheckLedger = { docId ->
                                                 navController.navigate("${MoreRoutes.CHECK_LEDGER}?doctorId=${Uri.encode(docId)}")
                                             },
+                                            onEditEntry = { entryId -> navController.navigate("patient_entry_edit/$entryId") },
                                             onBack = { navController.popBackStack() }
                                         )
                                     }

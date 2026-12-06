@@ -320,6 +320,9 @@ interface AuditLogDao {
     @Query("SELECT * FROM audit_logs ORDER BY createdAt DESC")
     suspend fun getAll(): List<AuditLogEntity>
 
+    @Query("SELECT * FROM audit_logs WHERE id IN (:ids)")
+    suspend fun getByIds(ids: List<String>): List<AuditLogEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(log: AuditLogEntity)
 

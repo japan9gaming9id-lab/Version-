@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -46,7 +47,9 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -77,6 +80,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.catalog.StandardDoctors
 import com.example.data.local.entity.DoctorEntity
+import com.example.data.local.entity.PatientEntryWithDetails
 import com.example.data.local.entity.PaymentEntity
 import com.example.data.model.CommissionRateType
 import com.example.data.model.PaymentSource
@@ -86,11 +90,17 @@ import com.example.domain.DoctorPatientLedgerResult
 import com.example.domain.MoneyUtils
 import com.example.domain.PatientLedgerPlanner
 import com.example.ui.LabViewModel
+import com.example.ui.components.AddTestsToEntryDialog
 import com.example.ui.components.CommissionUnitToggle
 import com.example.ui.components.DateInputField
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.EntryActionRowCard
+import com.example.ui.components.EntrySelectionBar
 import com.example.ui.components.LoadingStateBox
+import com.example.ui.components.MultiDeleteEntriesDialog
 import com.example.ui.components.PdfPreviewDialog
+import com.example.ui.components.ReceiptDetailSheet
+import com.example.ui.components.SingleDeleteEntryDialog
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.MedicoAmberTertiary
 import com.example.ui.theme.MedicoEmerald
@@ -412,17 +422,19 @@ fun DoctorDetailScreen(
     viewModel: LabViewModel,
     initialTab: Int = 0,
     onOpenCheckLedger: (String) -> Unit = {},
+    onEditEntry: (String) -> Unit = {},
     onBack: () -> Unit
 ) {
-    BackHandler(onBack = onBack)
-
     val balances by viewModel.doctorBalances.collectAsStateWithLifecycle()
     val entries by viewModel.entries.collectAsStateWithLifecycle()
     val payments by viewModel.payments.collectAsStateWithLifecycle()
     val rates by viewModel.doctorTestRates.collectAsStateWithLifecycle()
     val tests by viewModel.tests.collectAsStateWithLifecycle()
+    val activeTests by viewModel.activeTests.collectAsStateWithLifecycle()
+    val commSettings by viewModel.commissionSettings.collectAsStateWithLifecycle()
     val lockedMonths by viewModel.lockedMonths.collectAsStateWithLifecycle()
     val isGeneratingPdf by viewModel.isGeneratingPdf.collectAsStateWithLifecycle()
+    val isDeletingEntries by viewModel.isDeletingEntries.collectAsStateWithLifecycle()
 
     var selectedTab by remember(doctorId, initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
     val today = remember { LocalDate.now() }
@@ -496,23 +508,68 @@ fun DoctorDetailScreen(
     var confirmUndoReversalPayment by remember { mutableStateOf<PaymentEntity?>(null) }
     var confirmDeleteManualPayment by remember { mutableStateOf<PaymentEntity?>(null) }
 
+    var selectedEntry by remember { mutableStateOf<PatientEntryWithDetails?>(null) }
+    var confirmDeleteEntry by remember { mutableStateOf<PatientEntryWithDetails?>(null) }
+    var addTestsTargetEntryId by remember { mutableStateOf<String?>(null) }
+    var isSelectionMode by remember { mutableStateOf(false) }
+    var selectedEntryIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showMultiDeleteConfirm by remember { mutableStateOf(false) }
+
+    val listState = rememberLazyListState()
+    val selectableEntryIds = remember(doctorEntries, lockedMonthSet) {
+        doctorEntries
+            .filter { !lockedMonthSet.contains(DateUtils.monthKeyOf(it.entry.entryDate)) }
+            .mapTo(HashSet()) { it.entry.id }
+    }
+    val effectiveSelectedIds = remember(selectedEntryIds, selectableEntryIds) {
+        selectedEntryIds.intersect(selectableEntryIds)
+    }
+
+    BackHandler {
+        if (isSelectionMode) {
+            isSelectionMode = false
+            selectedEntryIds = emptySet()
+        } else {
+            onBack()
+        }
+    }
+
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text(summary?.doctor?.name ?: str(R.string.doctor_detail_title), fontWeight = FontWeight.Bold) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                actions = {
-                    if (summary != null) {
-                        IconButton(onClick = { showEditDialog = true }) {
-                            Icon(Icons.Outlined.Edit, contentDescription = str(R.string.edit_doctor))
+            if (isSelectionMode) {
+                EntrySelectionBar(
+                    selectedCount = effectiveSelectedIds.size,
+                    isDeleting = isDeletingEntries,
+                    onClose = {
+                        isSelectionMode = false
+                        selectedEntryIds = emptySet()
+                    },
+                    onSelectAll = {
+                        selectedEntryIds = selectableEntryIds
+                    },
+                    onDeleteSelected = {
+                        if (effectiveSelectedIds.isNotEmpty()) {
+                            showMultiDeleteConfirm = true
                         }
                     }
-                }
-            )
+                )
+            } else {
+                TopAppBar(
+                    title = { Text(summary?.doctor?.name ?: str(R.string.doctor_detail_title), fontWeight = FontWeight.Bold) },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+                        }
+                    },
+                    actions = {
+                        if (summary != null) {
+                            IconButton(onClick = { showEditDialog = true }) {
+                                Icon(Icons.Outlined.Edit, contentDescription = str(R.string.edit_doctor))
+                            }
+                        }
+                    }
+                )
+            }
         }
     ) { innerPadding ->
         if (summary == null) {
@@ -529,13 +586,27 @@ fun DoctorDetailScreen(
         }
 
         val doc = summary.doctor
-        LazyColumn(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(innerPadding)
         ) {
+            if (isDeletingEntries) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("doctor_entries_deleting_indicator")
+                )
+            }
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .testTag("doctor_detail_list"),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
             item(key = "doctor_header_card") {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
@@ -641,7 +712,11 @@ fun DoctorDetailScreen(
                     )
                     Tab(
                         selected = selectedTab == 1,
-                        onClick = { selectedTab = 1 },
+                        onClick = {
+                            selectedTab = 1
+                            isSelectionMode = false
+                            selectedEntryIds = emptySet()
+                        },
                         text = { Text(str(R.string.patient_wise_ledger_tab), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         modifier = Modifier.testTag("doctor_tab_patient_ledger")
                     )
@@ -1391,38 +1466,46 @@ fun DoctorDetailScreen(
                     }
                 } else {
                     items(doctorEntries, key = { it.entry.id }) { item ->
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            tonalElevation = 1.dp,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("#${item.entry.serialNo} • ${item.entry.patientName}", fontWeight = FontWeight.SemiBold)
-                                    Text(
-                                        "${item.entry.entryDate} • ${item.tests.joinToString(", ") { it.testNameSnapshot }}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                        val isLocked = lockedMonthSet.contains(DateUtils.monthKeyOf(item.entry.entryDate))
+                        val isRowSelected = effectiveSelectedIds.contains(item.entry.id)
+                        EntryActionRowCard(
+                            item = item,
+                            subtitleLine1 = item.entry.entryDate,
+                            subtitleLine2 = item.tests.joinToString(", ") { it.testNameSnapshot },
+                            isLocked = isLocked,
+                            isSelectionMode = isSelectionMode,
+                            isSelected = isRowSelected,
+                            onClick = {
+                                if (isSelectionMode) {
+                                    if (!isLocked) {
+                                        selectedEntryIds = if (isRowSelected) {
+                                            effectiveSelectedIds - item.entry.id
+                                        } else {
+                                            effectiveSelectedIds + item.entry.id
+                                        }
+                                    }
+                                } else {
+                                    selectedEntry = item
                                 }
-                                Column(horizontalAlignment = Alignment.End) {
-                                    Text(MoneyUtils.formatPaise(item.entry.finalCollectedPaise), fontFamily = JetBrainsMono)
-                                    Text(
-                                        "Comm ${MoneyUtils.formatPaise(item.entry.totalCommissionPaise)}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = JetBrainsMono,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
+                            },
+                            onLongClick = {
+                                if (!isLocked) {
+                                    isSelectionMode = true
+                                    selectedEntryIds = setOf(item.entry.id)
                                 }
-                            }
-                        }
+                            },
+                            onDeleteClick = {
+                                confirmDeleteEntry = item
+                            },
+                            cardTestTag = "doctor_entry_card_${item.entry.serialNo}",
+                            trashTestTag = "doctor_entry_delete_btn_${item.entry.serialNo}",
+                            lockTestTag = "doctor_entry_locked_icon_${item.entry.serialNo}",
+                            checkboxTestTag = "doctor_entry_select_checkbox_${item.entry.serialNo}"
+                        )
                     }
                 }
             }
+        }
         }
     }
 
@@ -1621,6 +1704,88 @@ fun DoctorDetailScreen(
                 TextButton(onClick = { confirmDeleteManualPayment = null }) { Text(str(R.string.cancel)) }
             }
         )
+    }
+
+    val activeSheetEntry = remember(selectedEntry, allDoctorEntries) {
+        selectedEntry?.let { sel -> allDoctorEntries.firstOrNull { it.entry.id == sel.entry.id } ?: sel }
+    }
+    activeSheetEntry?.let { item ->
+        val isMonthLocked = lockedMonthSet.contains(DateUtils.monthKeyOf(item.entry.entryDate))
+        ModalBottomSheet(onDismissRequest = { selectedEntry = null }) {
+            ReceiptDetailSheet(
+                item = item,
+                resolvedDoctorName = summary?.doctor?.name ?: item.entry.doctorNameSnapshot,
+                isMonthLocked = isMonthLocked,
+                onAddTests = {
+                    addTestsTargetEntryId = item.entry.id
+                },
+                onEdit = {
+                    selectedEntry = null
+                    onEditEntry(item.entry.id)
+                },
+                onDelete = {
+                    confirmDeleteEntry = item
+                }
+            )
+        }
+    }
+
+    val addTestsTarget = remember(addTestsTargetEntryId, allDoctorEntries) {
+        addTestsTargetEntryId?.let { id -> allDoctorEntries.firstOrNull { it.entry.id == id } }
+    }
+    if (addTestsTarget != null) {
+        val targetDoc = summary?.doctor
+        val targetDocRates = remember(doctorRates) { doctorRates.associateBy { it.testId } }
+        AddTestsToEntryDialog(
+            targetEntry = addTestsTarget,
+            doctor = targetDoc,
+            activeTests = activeTests,
+            doctorRates = targetDocRates,
+            settings = commSettings,
+            onReplaceStandardTests = { viewModel.replaceCatalogWithStandardTests() },
+            onConfirmMerge = { req ->
+                viewModel.mergeTestsIntoExistingEntry(
+                    request = req,
+                    onSuccess = {
+                        addTestsTargetEntryId = null
+                    }
+                )
+            },
+            onDismiss = { addTestsTargetEntryId = null }
+        )
+    }
+
+    confirmDeleteEntry?.let { item ->
+        SingleDeleteEntryDialog(
+            item = item,
+            hasActiveAutoPayment = autoCls.activeAutoEntryIds.contains(item.entry.id),
+            onConfirm = {
+                viewModel.deletePatientEntry(item.entry.id)
+                confirmDeleteEntry = null
+                selectedEntry = null
+            },
+            onDismiss = { confirmDeleteEntry = null }
+        )
+    }
+
+    if (showMultiDeleteConfirm) {
+        val targetItems = doctorEntries.filter { effectiveSelectedIds.contains(it.entry.id) }
+        if (targetItems.isEmpty()) {
+            showMultiDeleteConfirm = false
+        } else {
+            MultiDeleteEntriesDialog(
+                items = targetItems,
+                hasAnyAutoPayment = targetItems.any { autoCls.activeAutoEntryIds.contains(it.entry.id) },
+                onConfirm = {
+                    showMultiDeleteConfirm = false
+                    viewModel.deletePatientEntries(targetItems.map { it.entry.id }) {
+                        isSelectionMode = false
+                        selectedEntryIds = emptySet()
+                    }
+                },
+                onDismiss = { showMultiDeleteConfirm = false }
+            )
+        }
     }
 }
 

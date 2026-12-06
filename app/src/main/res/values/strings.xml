@@ -528,6 +528,25 @@
     <string name="normalize_auto_done_fmt">%1$d fixed, %2$d removed, pending now %3$s</string>
     <string name="month_locked_skipped">Month locked, skipped</string>
 
+    <!-- Direct Entry Deletion & Undo -->
+    <string name="delete_entry_confirm_fmt">Delete Serial #%1$d, %2$s, %3$s, total %4$s, commission %5$s?</string>
+    <string name="delete_entry_auto_pay_note">Its auto payment will also be removed</string>
+    <string name="delete_entries_multi_confirm_fmt">Delete %1$d entries? Total %2$s, commission %3$s</string>
+    <string name="delete_entries_and_more_fmt">and %1$d more</string>
+    <string name="delete_entries_auto_pay_note">Active auto payments on these entries will also be removed</string>
+    <string name="n_selected_fmt">%1$d selected</string>
+    <string name="select_all">Select all</string>
+    <string name="delete_selected">Delete selected</string>
+    <string name="exit_selection">Exit selection</string>
+    <string name="deleting_entries">Deleting entries…</string>
+    <string name="entry_deleted_snackbar">Entry deleted</string>
+    <string name="entries_deleted_snackbar_fmt">%1$d entries deleted</string>
+    <string name="undo_action">Undo</string>
+    <string name="entry_restored_msg">Entry restored</string>
+    <string name="entries_restored_msg_fmt">%1$d entries restored</string>
+    <string name="undo_blocked_month_locked_fmt">Cannot undo: month %1$s is locked</string>
+    <string name="month_locked_badge">Locked</string>
+
     <!-- General -->
     <string name="ok">OK</string>
     <string name="confirm">Confirm</string>

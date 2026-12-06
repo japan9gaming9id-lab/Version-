@@ -16,6 +16,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
 import com.example.MedicoApp
+import com.example.R
 import com.example.backup.CsvBackupManager
 import com.example.backup.ParsedBackupPayload
 import com.example.backup.RestoreMergePreview
@@ -162,7 +163,9 @@ data class SnackbarActionEvent(
     val message: String,
     val actionLabel: String? = null,
     val openUri: Uri? = null,
-    val mimeType: String = "application/pdf"
+    val mimeType: String = "application/pdf",
+    val undoDeleteAuditLogIds: List<String> = emptyList(),
+    val autoDismissMillis: Long? = null
 )
 
 class LabViewModel(
@@ -235,6 +238,9 @@ class LabViewModel(
 
     private val _showAutoNormalizePrompt = MutableStateFlow(false)
     val showAutoNormalizePrompt: StateFlow<Boolean> = _showAutoNormalizePrompt.asStateFlow()
+
+    private val _isDeletingEntries = MutableStateFlow(false)
+    val isDeletingEntries: StateFlow<Boolean> = _isDeletingEntries.asStateFlow()
 
     private val _scanState = MutableStateFlow(ScanRegisterUiState())
     val scanState: StateFlow<ScanRegisterUiState> = _scanState.asStateFlow()
@@ -693,18 +699,84 @@ class LabViewModel(
     fun deletePatientEntry(entryId: String) {
         viewModelScope.launch {
             try {
-                val res = repository.deletePatientEntry(entryId)
-                val renumbered = res?.renumberedCount ?: 0
-                if (renumbered > 0) {
-                    val word = if (renumbered == 1) "entry" else "entries"
-                    emitMessage("Entry deleted. $renumbered $word renumbered.")
-                } else {
-                    emitMessage("Entry deleted (snapshot saved in Audit Log)")
+                val res = withContext(Dispatchers.IO) {
+                    repository.deletePatientEntry(entryId)
+                }
+                if (res != null && res.auditLogId.isNotBlank()) {
+                    _actionEvents.emit(
+                        SnackbarActionEvent(
+                            message = app.getString(R.string.entry_deleted_snackbar),
+                            actionLabel = app.getString(R.string.undo_action),
+                            undoDeleteAuditLogIds = listOf(res.auditLogId),
+                            autoDismissMillis = 8_000L
+                        )
+                    )
                 }
             } catch (e: MonthLockedException) {
                 emitMessage("Cannot delete: month ${e.monthKey} is locked")
             } catch (e: Exception) {
                 emitMessage(e.message ?: "Failed to delete entry")
+            }
+        }
+    }
+
+    fun deletePatientEntries(
+        entryIds: List<String>,
+        onSuccess: () -> Unit = {}
+    ) {
+        val distinctIds = entryIds.distinct()
+        if (_isDeletingEntries.value || distinctIds.isEmpty()) return
+        viewModelScope.launch {
+            _isDeletingEntries.value = true
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    repository.deletePatientEntries(distinctIds)
+                }
+                onSuccess()
+                if (res.deletedCount > 0 && res.auditLogIds.isNotEmpty()) {
+                    val msg = if (res.deletedCount == 1) {
+                        app.getString(R.string.entry_deleted_snackbar)
+                    } else {
+                        app.getString(R.string.entries_deleted_snackbar_fmt, res.deletedCount)
+                    }
+                    _actionEvents.emit(
+                        SnackbarActionEvent(
+                            message = msg,
+                            actionLabel = app.getString(R.string.undo_action),
+                            undoDeleteAuditLogIds = res.auditLogIds,
+                            autoDismissMillis = 8_000L
+                        )
+                    )
+                }
+            } catch (e: MonthLockedException) {
+                emitMessage("Cannot delete: month ${e.monthKey} is locked")
+            } catch (e: Exception) {
+                emitMessage(e.message ?: "Failed to delete entries")
+            } finally {
+                _isDeletingEntries.value = false
+            }
+        }
+    }
+
+    fun undoDeletedEntries(auditLogIds: List<String>) {
+        if (auditLogIds.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    repository.restoreEntriesFromAuditSnapshots(auditLogIds)
+                }
+                if (res.restoredCount > 0) {
+                    val msg = if (res.restoredCount == 1) {
+                        app.getString(R.string.entry_restored_msg)
+                    } else {
+                        app.getString(R.string.entries_restored_msg_fmt, res.restoredCount)
+                    }
+                    emitMessage(msg)
+                }
+            } catch (e: MonthLockedException) {
+                emitMessage(app.getString(R.string.undo_blocked_month_locked_fmt, e.monthKey))
+            } catch (e: Exception) {
+                emitMessage(e.message ?: "Failed to restore entry")
             }
         }
     }
