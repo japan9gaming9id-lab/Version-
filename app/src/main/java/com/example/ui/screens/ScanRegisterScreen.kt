@@ -20,14 +20,20 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Merge
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.AlertDialog
@@ -75,6 +81,8 @@ import com.example.domain.RegisterPageType
 import com.example.scan.GeminiRawReplyInfo
 import com.example.scan.RegisterPagePhoto
 import com.example.scan.ScanAttemptStatus
+import com.example.scan.ScanMergeStepState
+import com.example.scan.ScanReviewFilter
 import com.example.ui.LabViewModel
 import com.example.ui.components.DateInputField
 import com.example.ui.components.EmptyStateCard
@@ -344,7 +352,8 @@ fun ScanRegisterScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .testTag("scan_register_list"),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -811,6 +820,143 @@ fun ScanRegisterScreen(
                     )
                 }
             } else if (scanState.reviewEntries.isNotEmpty()) {
+                // Pre-Merge / Merge Step Card on top of review, BEFORE the patient list
+                item {
+                    when (scanState.mergeStepState) {
+                        ScanMergeStepState.AWAITING_CHOICE -> {
+                            val counts = scanState.mergePreviewCounts
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("scan_merge_step_card")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = str(
+                                            R.string.scan_pre_merge_summary_fmt,
+                                            counts.totalReadRows,
+                                            counts.usgRowsCount,
+                                            counts.pathologyRowsCount,
+                                            counts.crossPageMergeCount,
+                                            counts.existingMergeCount,
+                                            counts.checkNeededCount
+                                        ),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.testTag("scan_pre_merge_summary_text")
+                                    )
+                                    Button(
+                                        onClick = { viewModel.applyMergeAllMatches() },
+                                        enabled = !scanState.isReading && !scanState.isSaving,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("scan_merge_all_matches_btn")
+                                    ) {
+                                        Icon(Icons.Outlined.Merge, contentDescription = null)
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = str(R.string.scan_bulk_merge_all),
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = { viewModel.skipMergeReviewAsIs() },
+                                        enabled = !scanState.isReading && !scanState.isSaving,
+                                        modifier = Modifier
+                                            .align(Alignment.End)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("scan_skip_merge_btn")
+                                    ) {
+                                        Text(str(R.string.scan_skip_merge_review_as_is))
+                                    }
+                                }
+                            }
+                        }
+                        ScanMergeStepState.MERGED -> {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MedicoEmerald.copy(alpha = 0.12f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("scan_merged_banner")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = str(R.string.scan_merge_step_merged_fmt, scanState.reviewEntries.size),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MedicoEmerald,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    OutlinedButton(
+                                        onClick = { viewModel.undoMergeAll() },
+                                        enabled = !scanState.isReading && !scanState.isSaving,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("scan_undo_merge_all_btn")
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Outlined.Undo,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(str(R.string.scan_undo_merge_all))
+                                    }
+                                }
+                            }
+                        }
+                        ScanMergeStepState.SKIPPED_MERGE -> {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("scan_skipped_merge_banner")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = str(R.string.scan_merge_step_skipped_fmt, scanState.reviewEntries.size),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(
+                                        onClick = { viewModel.applyMergeAllMatches() },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("scan_reopen_merge_all_btn")
+                                    ) {
+                                        Text(str(R.string.scan_bulk_merge_all))
+                                    }
+                                }
+                            }
+                        }
+                        ScanMergeStepState.NONE -> Unit
+                    }
+                }
+
+                // Review Summary & Payment Card
                 item {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
@@ -849,29 +995,17 @@ fun ScanRegisterScreen(
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 modifier = Modifier.testTag("scan_merge_summary_text")
                             )
-                            if (scanState.reviewEntries.any { it.existingMatch.isMatched }) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            if (scanState.mergeStepState == ScanMergeStepState.MERGED &&
+                                scanState.hasPendingDuplicates
+                            ) {
+                                OutlinedButton(
+                                    onClick = { viewModel.skipAllDuplicateScanRows() },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("scan_bulk_skip_dups_btn")
                                 ) {
-                                    OutlinedButton(
-                                        onClick = { viewModel.mergeAllMatchedScanRows() },
-                                        enabled = scanState.hasPendingMergeCandidates,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("scan_bulk_merge_all_btn")
-                                    ) {
-                                        Text(str(R.string.scan_bulk_merge_all), maxLines = 1)
-                                    }
-                                    OutlinedButton(
-                                        onClick = { viewModel.skipAllDuplicateScanRows() },
-                                        enabled = scanState.hasPendingDuplicates,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("scan_bulk_skip_dups_btn")
-                                    ) {
-                                        Text(str(R.string.scan_bulk_skip_duplicates), maxLines = 1)
-                                    }
+                                    Text(str(R.string.scan_bulk_skip_duplicates), maxLines = 1)
                                 }
                             }
                             Row(
@@ -949,9 +1083,66 @@ fun ScanRegisterScreen(
                     }
                 }
 
-                itemsIndexed(scanState.reviewEntries, key = { _, row -> row.id }) { idx, row ->
+                // Filter Chips Row above the patient list
+                item {
+                    val filterOptions = listOf(
+                        ScanReviewFilter.ALL to str(R.string.scan_filter_all),
+                        ScanReviewFilter.MERGED to str(R.string.scan_filter_merged),
+                        ScanReviewFilter.CHECK to str(R.string.scan_filter_check),
+                        ScanReviewFilter.SINGLE_PAGE to str(R.string.scan_filter_single_page),
+                        ScanReviewFilter.ALREADY_ENTERED to str(R.string.scan_filter_already_entered)
+                    )
+                    LazyRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("scan_filter_chips_row"),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(filterOptions, key = { it.first.name }) { (filter, label) ->
+                            val count = scanState.countForFilter(filter)
+                            FilterChip(
+                                selected = scanState.activeFilter == filter,
+                                onClick = { viewModel.setScanReviewFilter(filter) },
+                                label = { Text("$label ($count)", maxLines = 1) },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("scan_filter_${filter.name}")
+                            )
+                        }
+                    }
+                }
+
+                val filteredEntries = scanState.filteredReviewEntries
+                if (filteredEntries.isEmpty()) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = str(R.string.scan_filter_empty_msg),
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                TextButton(onClick = { viewModel.setScanReviewFilter(ScanReviewFilter.ALL) }) {
+                                    Text(str(R.string.scan_filter_show_all))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                itemsIndexed(filteredEntries, key = { _, row -> row.id }) { _, row ->
+                    val originalIdx = scanState.reviewEntries.indexOfFirst { it.id == row.id }.coerceAtLeast(0)
                     ScanPatientReviewCard(
-                        index = idx,
+                        index = originalIdx,
                         entry = row,
                         totalRowCount = scanState.reviewEntries.size,
                         previewResult = rowPreviews[row.id] ?: CommissionEngine.EntryCommissionResult(

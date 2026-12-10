@@ -1113,7 +1113,7 @@ fun ScanPatientReviewCard(
     onOpenDoctorPicker: () -> Unit,
     onSetBulkCommissionForDoctor: (DoctorEntity) -> Unit,
     onSelectTargetEntry: (String) -> Unit,
-    onSelectMergeAction: (ScanMergeAction) -> Unit,
+    onSelectMergeAction: (ScanMergeAction?) -> Unit,
     onSelectCandidateTest: (String, TestCatalogEntity) -> Unit,
     onPickTestForLine: (String) -> Unit,
     onTestPriceChange: (String, Long) -> Unit,
@@ -1130,7 +1130,7 @@ fun ScanPatientReviewCard(
     val selectedCandidate = entry.existingMatch.selectedCandidate
     val cardBorderColor = when {
         hasIssue -> MaterialTheme.colorScheme.error
-        classification == ExistingMatchClassification.MERGE_CANDIDATE -> MedicoEmerald
+        entry.isCrossPageMerged || entry.isMergeAction -> MedicoEmerald
         entry.needsCheck || classification == ExistingMatchClassification.TRUE_DUPLICATE -> MedicoAmberTertiary
         else -> MaterialTheme.colorScheme.outlineVariant
     }
@@ -1151,12 +1151,13 @@ fun ScanPatientReviewCard(
         modifier = Modifier
             .fillMaxWidth()
             .border(1.dp, cardBorderColor, RoundedCornerShape(16.dp))
+            .testTag("scan_review_card_${entry.id}")
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Card Header: Row #, status badges (Check / Add to Serial #N / Already entered), Split, Merge, Delete
+            // Card Header: Row #, status badges, Split, Merge, Delete
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1199,8 +1200,27 @@ fun ScanPatientReviewCard(
                             }
                         }
                     }
+                    if (entry.isCrossPageMerged || entry.canSplit) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MedicoEmerald.copy(alpha = 0.16f),
+                            modifier = Modifier.testTag("scan_cross_merged_badge_${entry.id}")
+                        ) {
+                            Text(
+                                text = if (entry.isCrossPageMerged) {
+                                    str(R.string.scan_badge_merged_usg_path)
+                                } else {
+                                    str(R.string.scan_badge_merged)
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MedicoEmerald,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                     when {
-                        classification == ExistingMatchClassification.MERGE_CANDIDATE && selectedCandidate != null -> {
+                        entry.isMergeAction && selectedCandidate != null -> {
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
                                 color = MedicoEmerald.copy(alpha = 0.16f),
@@ -1215,7 +1235,8 @@ fun ScanPatientReviewCard(
                                 )
                             }
                         }
-                        classification == ExistingMatchClassification.TRUE_DUPLICATE -> {
+                        classification == ExistingMatchClassification.TRUE_DUPLICATE &&
+                            entry.mergeAction != ScanMergeAction.SAVE_AS_NEW -> {
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
                                 color = MedicoAmberTertiary.copy(alpha = 0.2f),
@@ -1241,6 +1262,36 @@ fun ScanPatientReviewCard(
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onError,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        entry.mergeAction == ScanMergeAction.SAVE_AS_NEW -> {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier.testTag("scan_match_badge_${entry.id}")
+                            ) {
+                                Text(
+                                    text = str(R.string.scan_action_save_new),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        entry.isSkippedAction -> {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier.testTag("scan_match_badge_${entry.id}")
+                            ) {
+                                Text(
+                                    text = str(R.string.scan_badge_skipped),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
                             }
@@ -1277,7 +1328,10 @@ fun ScanPatientReviewCard(
                     if (entry.canSplit) {
                         TextButton(
                             onClick = onSplitClick,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("scan_split_btn_${entry.id}")
                         ) {
                             Icon(
                                 Icons.AutoMirrored.Outlined.CallSplit,
@@ -1291,7 +1345,10 @@ fun ScanPatientReviewCard(
                     if (totalRowCount > 1) {
                         TextButton(
                             onClick = onMergeClick,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("scan_merge_btn_${entry.id}")
                         ) {
                             Icon(
                                 Icons.Outlined.Merge,
@@ -1302,7 +1359,12 @@ fun ScanPatientReviewCard(
                             Text(str(R.string.scan_merge_row), style = MaterialTheme.typography.labelSmall)
                         }
                     }
-                    IconButton(onClick = onRemoveRowClick, modifier = Modifier.size(38.dp)) {
+                    IconButton(
+                        onClick = onRemoveRowClick,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("scan_delete_row_btn_${entry.id}")
+                    ) {
                         Icon(
                             Icons.Outlined.DeleteOutline,
                             contentDescription = str(R.string.delete_action),
@@ -1470,13 +1532,49 @@ fun ScanPatientReviewCard(
                         }
                     }
                 }
+            } else {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    FilterChip(
+                        selected = entry.mergeAction == ScanMergeAction.SAVE_AS_NEW,
+                        onClick = {
+                            val next = if (entry.mergeAction == ScanMergeAction.SAVE_AS_NEW && !entry.needsCheck) {
+                                null
+                            } else {
+                                ScanMergeAction.SAVE_AS_NEW
+                            }
+                            onSelectMergeAction(next)
+                        },
+                        label = { Text(str(R.string.scan_action_save_new)) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("scan_action_save_new_${entry.id}")
+                    )
+                    FilterChip(
+                        selected = entry.mergeAction == ScanMergeAction.SKIP,
+                        onClick = {
+                            val next = if (entry.mergeAction == ScanMergeAction.SKIP) {
+                                null
+                            } else {
+                                ScanMergeAction.SKIP
+                            }
+                            onSelectMergeAction(next)
+                        },
+                        label = { Text(str(R.string.scan_action_skip)) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("scan_action_skip_${entry.id}")
+                    )
+                }
             }
 
             if (!entry.checkReason.isNullOrBlank()) {
                 Text(
                     text = entry.checkReason,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MedicoAmberTertiary
+                    color = if (entry.unresolvedCrossPageCheck) MaterialTheme.colorScheme.error else MedicoAmberTertiary
                 )
             }
             if (entry.patientName.isBlank()) {
@@ -1602,11 +1700,15 @@ fun ScanPatientReviewCard(
                 )
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val showSourcePageBadge = entry.canSplit || entry.isCrossPageMerged
+                    val duplicateLineIds = entry.existingMatch.duplicateLineIds
                     entry.tests.forEach { line ->
                         ScannedTestLineEditor(
                             line = line,
                             linePreview = lineResultById[line.lineId],
                             isSelfDoctor = isSelfDoctor,
+                            showSourcePageBadge = showSourcePageBadge,
+                            isAlreadyEntered = line.lineId in duplicateLineIds,
                             onSelectCandidateTest = { picked -> onSelectCandidateTest(line.lineId, picked) },
                             onPickTest = { onPickTestForLine(line.lineId) },
                             onPriceChange = { newPaise -> onTestPriceChange(line.lineId, newPaise) },
@@ -1769,6 +1871,8 @@ private fun ScannedTestLineEditor(
     line: MatchedTestLine,
     linePreview: CommissionEngine.TestLineCommissionResult?,
     isSelfDoctor: Boolean,
+    showSourcePageBadge: Boolean = false,
+    isAlreadyEntered: Boolean = false,
     onSelectCandidateTest: (TestCatalogEntity) -> Unit,
     onPickTest: () -> Unit,
     onPriceChange: (Long) -> Unit,
@@ -1841,21 +1945,39 @@ private fun ScannedTestLineEditor(
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 if (matchedTest != null) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
+                    FlowRow(
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         DepartmentBadge(department = matchedTest.department)
+                        if (showSourcePageBadge) {
+                            SourcePageOriginBadge(pageType = line.pageType, lineId = line.lineId)
+                        }
                         Text(
                             text = matchedTest.name,
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
+                            modifier = Modifier.align(Alignment.CenterVertically)
                         )
                         if (isManualActive) {
                             ManualCommissionBadge()
+                        }
+                        if (isAlreadyEntered) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MedicoAmberTertiary.copy(alpha = 0.2f),
+                                modifier = Modifier.testTag("scan_test_already_entered_${line.lineId}")
+                            ) {
+                                Text(
+                                    text = str(R.string.scan_badge_already_entered),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MedicoAmberTertiary,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
                         }
                     }
                     if (!line.rawTestName.equals(matchedTest.name, ignoreCase = true)) {
@@ -1868,24 +1990,40 @@ private fun ScannedTestLineEditor(
                         )
                     }
                 } else if (chooseTestCandidates.isNotEmpty()) {
-                    Text(
-                        text = "${str(R.string.scan_choose_test)}: ${line.rawTestName}",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MedicoAmberTertiary
-                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (showSourcePageBadge) {
+                            SourcePageOriginBadge(pageType = line.pageType, lineId = line.lineId)
+                        }
+                        Text(
+                            text = "${str(R.string.scan_choose_test)}: ${line.rawTestName}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MedicoAmberTertiary
+                        )
+                    }
                     Text(
                         text = str(R.string.pick_test),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary
                     )
                 } else {
-                    Text(
-                        text = "${str(R.string.scan_not_matched)}: ${line.rawTestName}",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.error
-                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (showSourcePageBadge) {
+                            SourcePageOriginBadge(pageType = line.pageType, lineId = line.lineId)
+                        }
+                        Text(
+                            text = "${str(R.string.scan_not_matched)}: ${line.rawTestName}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
                     Text(
                         text = str(R.string.pick_test),
                         style = MaterialTheme.typography.labelSmall,
@@ -2215,3 +2353,36 @@ fun MergeTargetPickerDialog(
         }
     )
 }
+
+@Composable
+private fun SourcePageOriginBadge(
+    pageType: RegisterPageType,
+    lineId: String
+) {
+    val label = if (pageType == RegisterPageType.USG) {
+        str(R.string.scan_source_page_usg)
+    } else {
+        str(R.string.scan_source_page_path)
+    }
+    val tint = if (pageType == RegisterPageType.USG) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.tertiary
+    }
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = tint.copy(alpha = 0.12f),
+        modifier = Modifier
+            .border(0.8.dp, tint.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+            .testTag("scan_test_source_page_$lineId")
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = tint,
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+        )
+    }
+}
+

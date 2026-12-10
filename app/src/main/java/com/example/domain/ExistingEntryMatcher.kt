@@ -120,7 +120,8 @@ object ExistingEntryMatcher {
         existingEntries: List<PatientEntryWithDetails>,
         entryDate: String,
         lockedMonths: Set<String> = emptySet(),
-        autoMergeEnabled: Boolean = true
+        autoMergeEnabled: Boolean = true,
+        applyDefaultAction: Boolean = true
     ): List<MergedPatientEntry> {
         val entriesOnDate = existingEntries.filter { it.entry.entryDate == entryDate }
         val isDateMonthLocked = lockedMonths.contains(DateUtils.monthKeyOf(entryDate))
@@ -131,7 +132,8 @@ object ExistingEntryMatcher {
                 isDateMonthLocked = isDateMonthLocked,
                 explicitTargetId = row.existingMatch.selectedTargetEntryId,
                 explicitAction = if (row.mergeActionIsUserSelected) row.mergeAction else null,
-                autoMergeEnabled = autoMergeEnabled
+                autoMergeEnabled = autoMergeEnabled,
+                applyDefaultAction = applyDefaultAction
             )
         }
     }
@@ -144,7 +146,8 @@ object ExistingEntryMatcher {
         targetEntryId: String? = row.existingMatch.selectedTargetEntryId,
         action: ScanMergeAction? = null,
         isUserActionSelection: Boolean = false,
-        autoMergeEnabled: Boolean = true
+        autoMergeEnabled: Boolean = true,
+        applyDefaultAction: Boolean = true
     ): MergedPatientEntry {
         val entriesOnDate = existingEntries.filter { it.entry.entryDate == entryDate }
         val isDateMonthLocked = lockedMonths.contains(DateUtils.monthKeyOf(entryDate))
@@ -162,7 +165,8 @@ object ExistingEntryMatcher {
             explicitTargetId = targetEntryId,
             explicitAction = explicitAction,
             forceUserSelectedFlag = isUserActionSelection,
-            autoMergeEnabled = autoMergeEnabled
+            autoMergeEnabled = autoMergeEnabled,
+            applyDefaultAction = applyDefaultAction
         )
     }
 
@@ -293,17 +297,28 @@ object ExistingEntryMatcher {
         explicitTargetId: String?,
         explicitAction: ScanMergeAction?,
         forceUserSelectedFlag: Boolean = false,
-        autoMergeEnabled: Boolean = true
+        autoMergeEnabled: Boolean = true,
+        applyDefaultAction: Boolean = true
     ): MergedPatientEntry {
         val compactRowName = compactNameKey(row.patientName)
         val rowDoctorMatch = row.doctorMatch
         val rowDoctorReady = rowDoctorMatch is DoctorMatchResult.Matched || rowDoctorMatch is DoctorMatchResult.Self
 
+        val preservedStandaloneAction = if (
+            explicitAction == ScanMergeAction.SAVE_AS_NEW || explicitAction == ScanMergeAction.SKIP
+        ) {
+            explicitAction
+        } else {
+            null
+        }
+        val preservedStandaloneUserFlag = preservedStandaloneAction != null &&
+            (forceUserSelectedFlag || row.mergeActionIsUserSelected)
+
         if (compactRowName.isEmpty() || !rowDoctorReady || entriesOnDate.isEmpty()) {
             return row.copy(
                 existingMatch = ExistingMatchInfo(classification = ExistingMatchClassification.NEW),
-                mergeAction = if (explicitAction == ScanMergeAction.SKIP && forceUserSelectedFlag) ScanMergeAction.SKIP else null,
-                mergeActionIsUserSelected = explicitAction == ScanMergeAction.SKIP && forceUserSelectedFlag,
+                mergeAction = preservedStandaloneAction,
+                mergeActionIsUserSelected = preservedStandaloneUserFlag,
                 isPossibleDuplicate = false
             )
         }
@@ -387,8 +402,8 @@ object ExistingEntryMatcher {
         if (candidates.isEmpty()) {
             return row.copy(
                 existingMatch = ExistingMatchInfo(classification = ExistingMatchClassification.NEW),
-                mergeAction = null,
-                mergeActionIsUserSelected = false,
+                mergeAction = preservedStandaloneAction,
+                mergeActionIsUserSelected = preservedStandaloneUserFlag,
                 isPossibleDuplicate = false
             )
         }
@@ -434,6 +449,7 @@ object ExistingEntryMatcher {
         }
 
         val defaultAction: ScanMergeAction? = when {
+            !applyDefaultAction -> null
             classification == ExistingMatchClassification.UNSURE -> null
             !autoMergeEnabled -> null
             allTestsDuplicate -> ScanMergeAction.SKIP
@@ -455,7 +471,7 @@ object ExistingEntryMatcher {
             classification = classification,
             candidates = candidates,
             selectedTargetEntryId = selected.entryId,
-            needsMergeChoice = !autoMergeEnabled && classification != ExistingMatchClassification.UNSURE
+            needsMergeChoice = applyDefaultAction && !autoMergeEnabled && classification != ExistingMatchClassification.UNSURE
         )
 
         return row.copy(

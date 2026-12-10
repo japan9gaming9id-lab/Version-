@@ -547,6 +547,25 @@
     <string name="undo_blocked_month_locked_fmt">Cannot undo: month %1$s is locked</string>
     <string name="month_locked_badge">Locked</string>
 
+    <!-- Scan Merge All Step & Filters -->
+    <string name="scan_pre_merge_summary_fmt">Read %1$d rows (USG %2$d, Pathology %3$d). Matches found: %4$d to merge across pages, %5$d to merge into existing entries, %6$d need checking.</string>
+    <string name="scan_skip_merge_review_as_is">Skip merge, review as is</string>
+    <string name="scan_undo_merge_all">Undo merge all</string>
+    <string name="scan_merge_step_merged_fmt">Merged into %1$d rows</string>
+    <string name="scan_merge_step_skipped_fmt">Merge skipped — reviewing %1$d rows as read</string>
+    <string name="scan_badge_merged_usg_path">Merged (USG + Pathology)</string>
+    <string name="scan_badge_merged">Merged</string>
+    <string name="scan_badge_skipped">Skipped</string>
+    <string name="scan_filter_all">All</string>
+    <string name="scan_filter_merged">Merged</string>
+    <string name="scan_filter_check">Check</string>
+    <string name="scan_filter_single_page">Single page only</string>
+    <string name="scan_filter_already_entered">Already entered</string>
+    <string name="scan_filter_empty_msg">No rows match this filter.</string>
+    <string name="scan_filter_show_all">Show All</string>
+    <string name="scan_source_page_usg">USG</string>
+    <string name="scan_source_page_path">PATH</string>
+
     <!-- General -->
     <string name="ok">OK</string>
     <string name="confirm">Confirm</string>

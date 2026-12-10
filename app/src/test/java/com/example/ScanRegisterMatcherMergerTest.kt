@@ -162,7 +162,7 @@ class ScanRegisterMatcherMergerTest {
                     )
                 )
             ),
-            // Uncertain merge case: age 40 vs 41, same doctor, same name -> merges with needsCheck = true
+            // Uncertain merge case: age 40 vs 41, same doctor, same name -> stays separate with needsCheck = true
             SourcePatientRow(
                 pageType = RegisterPageType.USG,
                 pageIndex = 0,
@@ -255,24 +255,25 @@ class ScanRegisterMatcherMergerTest {
         )
 
         val merged = RegisterMerger.mergeRegisterRows(usgRows, pathRows)
-        // Expected: Ram Kumar (merged 3 tests), Sunita Devi (USG), Mohan Lal (merged Check 2 tests), Sunita Devi (Path), Kamla Devi (Path) => 5 rows
-        assertEquals(5, merged.size)
+        // Expected: Ram Kumar (merged 3 tests), Sunita Devi (USG), Mohan Lal (USG Check), Sunita Devi (Path), Mohan Lal (Path Check), Kamla Devi (Path) => 6 rows
+        assertEquals(6, merged.size)
 
         val ram = merged.first { it.patientName == "Ram Kumar" }
         assertFalse(ram.needsCheck)
         assertTrue(ram.canSplit)
+        assertTrue(ram.isCrossPageMerged)
         assertEquals(3, ram.tests.size)
 
-        val mohan = merged.first { it.patientName == "Mohan Lal" }
-        assertTrue(mohan.needsCheck)
-        assertTrue(mohan.canSplit)
-        assertEquals(2, mohan.tests.size)
+        // Splitting Ram Kumar restores 2 separate single-source rows
+        val splitRam = RegisterMerger.splitMergedEntry(ram)
+        assertEquals(2, splitRam.size)
+        assertFalse(splitRam[0].canSplit)
+        assertFalse(splitRam[1].canSplit)
 
-        // Splitting Mohan Lal restores 2 separate single-source rows
-        val splitMohan = RegisterMerger.splitMergedEntry(mohan)
-        assertEquals(2, splitMohan.size)
-        assertFalse(splitMohan[0].canSplit)
-        assertFalse(splitMohan[1].canSplit)
+        // Mohan Lal rows remain separate and both are flagged needsCheck = true (red Check badge)
+        val mohans = merged.filter { it.patientName == "Mohan Lal" }
+        assertEquals(2, mohans.size)
+        assertTrue(mohans.all { it.needsCheck && !it.canSplit && it.hasProblem })
 
         // Sunita rows remained separate due to different doctors
         val sunitas = merged.filter { it.patientName == "Sunita Devi" }

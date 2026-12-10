@@ -12,6 +12,7 @@ import com.example.domain.MatchedTestLine
 import com.example.domain.MergedPatientEntry
 import com.example.domain.RegisterPageType
 import com.example.domain.ScanMergeAction
+import com.example.domain.SourcePatientRow
 import com.example.domain.TestMatchResult
 
 data class ScanDraftTestRow(
@@ -22,6 +23,20 @@ data class ScanDraftTestRow(
     val manualCommissionType: CommissionRateType = CommissionRateType.NONE,
     val manualCommissionValue: Long = 0L,
     val manualCommissionInputText: String = ""
+)
+
+data class ScanDraftSourceRow(
+    val sourceId: String,
+    val pageType: RegisterPageType,
+    val pageIndex: Int,
+    val rawPatientName: String,
+    val rawAge: String,
+    val parsedAge: Int?,
+    val rawDoctorName: String,
+    val matchedDoctorId: String?,
+    val isSelfDoctor: Boolean,
+    val candidateDoctorIds: List<String> = emptyList(),
+    val tests: List<ScanDraftTestRow> = emptyList()
 )
 
 data class ScanDraftEntryRow(
@@ -40,13 +55,16 @@ data class ScanDraftEntryRow(
     val mergeAction: ScanMergeAction? = null,
     val selectedTargetEntryId: String? = null,
     val mergeActionIsUserSelected: Boolean = false,
-    val tests: List<ScanDraftTestRow> = emptyList()
+    val tests: List<ScanDraftTestRow> = emptyList(),
+    val sourceRows: List<ScanDraftSourceRow> = emptyList()
 )
 
 data class ScanDraftPayload(
     val entryDate: String,
     val payCommissionNow: Boolean,
-    val rows: List<ScanDraftEntryRow>
+    val rows: List<ScanDraftEntryRow>,
+    val preMergeRows: List<ScanDraftEntryRow> = emptyList(),
+    val mergeStepState: ScanMergeStepState = ScanMergeStepState.NONE
 )
 
 /**
@@ -62,45 +80,72 @@ object ScanDraftCodec {
     fun fromReviewEntries(
         entryDate: String,
         payCommissionNow: Boolean,
-        entries: List<MergedPatientEntry>
+        entries: List<MergedPatientEntry>,
+        preMergeEntries: List<MergedPatientEntry> = emptyList(),
+        mergeStepState: ScanMergeStepState = ScanMergeStepState.NONE
     ): ScanDraftPayload {
-        val rows = entries.map { entry ->
-            val matchedDocId = (entry.doctorMatch as? DoctorMatchResult.Matched)?.doctor?.id
-            val isSelf = entry.doctorMatch is DoctorMatchResult.Self
-            val candidates = (entry.doctorMatch as? DoctorMatchResult.ChooseDoctor)?.candidates?.map { it.id }.orEmpty()
-            ScanDraftEntryRow(
-                id = entry.id,
-                patientName = entry.patientName,
-                age = entry.age,
-                gender = entry.gender,
-                patientMobile = entry.patientMobile,
-                rawDoctorName = entry.rawDoctorName,
-                matchedDoctorId = matchedDocId,
-                isSelfDoctor = isSelf,
-                candidateDoctorIds = candidates,
-                needsCheck = entry.needsCheck,
-                checkReason = entry.checkReason,
-                duplicateDismissed = entry.duplicateDismissed,
-                mergeAction = entry.mergeAction,
-                selectedTargetEntryId = entry.existingMatch.selectedTargetEntryId,
-                mergeActionIsUserSelected = entry.mergeActionIsUserSelected,
-                tests = entry.tests.map { line ->
-                    ScanDraftTestRow(
-                        pageType = line.pageType,
-                        rawTestName = line.rawTestName,
-                        matchedTestId = line.matchedTest?.id,
-                        entryPricePaise = line.entryPricePaise,
-                        manualCommissionType = line.manualCommissionType,
-                        manualCommissionValue = line.manualCommissionValue,
-                        manualCommissionInputText = line.manualCommissionInputText
-                    )
-                }
-            )
-        }
         return ScanDraftPayload(
             entryDate = entryDate,
             payCommissionNow = payCommissionNow,
-            rows = rows
+            rows = entries.map(::toDraftEntryRow),
+            preMergeRows = preMergeEntries.map(::toDraftEntryRow),
+            mergeStepState = mergeStepState
+        )
+    }
+
+    private fun toDraftEntryRow(entry: MergedPatientEntry): ScanDraftEntryRow {
+        val matchedDocId = (entry.doctorMatch as? DoctorMatchResult.Matched)?.doctor?.id
+        val isSelf = entry.doctorMatch is DoctorMatchResult.Self
+        val candidates = (entry.doctorMatch as? DoctorMatchResult.ChooseDoctor)?.candidates?.map { it.id }.orEmpty()
+        return ScanDraftEntryRow(
+            id = entry.id,
+            patientName = entry.patientName,
+            age = entry.age,
+            gender = entry.gender,
+            patientMobile = entry.patientMobile,
+            rawDoctorName = entry.rawDoctorName,
+            matchedDoctorId = matchedDocId,
+            isSelfDoctor = isSelf,
+            candidateDoctorIds = candidates,
+            needsCheck = entry.needsCheck,
+            checkReason = entry.checkReason,
+            duplicateDismissed = entry.duplicateDismissed,
+            mergeAction = entry.mergeAction,
+            selectedTargetEntryId = entry.existingMatch.selectedTargetEntryId,
+            mergeActionIsUserSelected = entry.mergeActionIsUserSelected,
+            tests = entry.tests.map(::toDraftTestRow),
+            sourceRows = entry.sourceRows.map(::toDraftSourceRow)
+        )
+    }
+
+    private fun toDraftSourceRow(src: SourcePatientRow): ScanDraftSourceRow {
+        val matchedDocId = (src.doctorMatch as? DoctorMatchResult.Matched)?.doctor?.id
+        val isSelf = src.doctorMatch is DoctorMatchResult.Self
+        val candidates = (src.doctorMatch as? DoctorMatchResult.ChooseDoctor)?.candidates?.map { it.id }.orEmpty()
+        return ScanDraftSourceRow(
+            sourceId = src.sourceId,
+            pageType = src.pageType,
+            pageIndex = src.pageIndex,
+            rawPatientName = src.rawPatientName,
+            rawAge = src.rawAge,
+            parsedAge = src.parsedAge,
+            rawDoctorName = src.rawDoctorName,
+            matchedDoctorId = matchedDocId,
+            isSelfDoctor = isSelf,
+            candidateDoctorIds = candidates,
+            tests = src.tests.map(::toDraftTestRow)
+        )
+    }
+
+    private fun toDraftTestRow(line: MatchedTestLine): ScanDraftTestRow {
+        return ScanDraftTestRow(
+            pageType = line.pageType,
+            rawTestName = line.rawTestName,
+            matchedTestId = line.matchedTest?.id,
+            entryPricePaise = line.entryPricePaise,
+            manualCommissionType = line.manualCommissionType,
+            manualCommissionValue = line.manualCommissionValue,
+            manualCommissionInputText = line.manualCommissionInputText
         )
     }
 
@@ -109,40 +154,50 @@ object ScanDraftCodec {
         doctors: List<DoctorEntity>,
         testsCatalog: List<TestCatalogEntity>
     ): List<MergedPatientEntry> {
+        return toMergedEntries(draft.rows, doctors, testsCatalog)
+    }
+
+    fun toPreMergeEntries(
+        draft: ScanDraftPayload,
+        doctors: List<DoctorEntity>,
+        testsCatalog: List<TestCatalogEntity>
+    ): List<MergedPatientEntry> {
+        return toMergedEntries(draft.preMergeRows, doctors, testsCatalog)
+    }
+
+    private fun toMergedEntries(
+        draftRows: List<ScanDraftEntryRow>,
+        doctors: List<DoctorEntity>,
+        testsCatalog: List<TestCatalogEntity>
+    ): List<MergedPatientEntry> {
         val docById = doctors.associateBy { it.id }
         val testById = testsCatalog.associateBy { it.id }
-        return draft.rows.map { row ->
-            val doctorMatch: DoctorMatchResult = when {
-                row.isSelfDoctor -> DoctorMatchResult.Self
-                row.matchedDoctorId != null && docById[row.matchedDoctorId] != null ->
-                    DoctorMatchResult.Matched(docById.getValue(row.matchedDoctorId))
-                row.candidateDoctorIds.isNotEmpty() -> {
-                    val candidates = row.candidateDoctorIds.mapNotNull { docById[it] }
-                    if (candidates.isNotEmpty()) {
-                        DoctorMatchResult.ChooseDoctor(candidates, row.rawDoctorName)
-                    } else {
-                        DoctorMatchResult.NotMatched(row.rawDoctorName)
-                    }
-                }
-                else -> DoctorMatchResult.NotMatched(row.rawDoctorName)
-            }
-            val matchedLines = row.tests.map { t ->
-                val catalogTest = t.matchedTestId?.let { testById[it] }
-                val matchRes = if (catalogTest != null) {
-                    TestMatchResult.Matched(catalogTest)
-                } else {
-                    TestMatchResult.NotMatched(t.rawTestName)
-                }
-                MatchedTestLine(
-                    pageType = t.pageType,
-                    rawTestName = t.rawTestName,
-                    matchResult = matchRes,
-                    matchedTest = catalogTest,
-                    catalogPricePaise = catalogTest?.defaultPricePaise ?: t.entryPricePaise,
-                    entryPricePaise = t.entryPricePaise.coerceAtLeast(0L),
-                    manualCommissionType = t.manualCommissionType,
-                    manualCommissionValue = t.manualCommissionValue,
-                    manualCommissionInputText = t.manualCommissionInputText
+        return draftRows.map { row ->
+            val doctorMatch = resolveDoctorMatch(
+                isSelfDoctor = row.isSelfDoctor,
+                matchedDoctorId = row.matchedDoctorId,
+                candidateDoctorIds = row.candidateDoctorIds,
+                rawDoctorName = row.rawDoctorName,
+                docById = docById
+            )
+            val matchedLines = resolveTestLines(row.tests, testById)
+            val restoredSources = row.sourceRows.map { src ->
+                SourcePatientRow(
+                    sourceId = src.sourceId,
+                    pageType = src.pageType,
+                    pageIndex = src.pageIndex,
+                    rawPatientName = src.rawPatientName,
+                    rawAge = src.rawAge,
+                    parsedAge = src.parsedAge,
+                    rawDoctorName = src.rawDoctorName,
+                    doctorMatch = resolveDoctorMatch(
+                        isSelfDoctor = src.isSelfDoctor,
+                        matchedDoctorId = src.matchedDoctorId,
+                        candidateDoctorIds = src.candidateDoctorIds,
+                        rawDoctorName = src.rawDoctorName,
+                        docById = docById
+                    ),
+                    tests = resolveTestLines(src.tests, testById)
                 )
             }
             MergedPatientEntry(
@@ -160,7 +215,55 @@ object ScanDraftCodec {
                 existingMatch = ExistingMatchInfo(selectedTargetEntryId = row.selectedTargetEntryId),
                 mergeAction = row.mergeAction,
                 mergeActionIsUserSelected = row.mergeActionIsUserSelected,
-                sourceRows = emptyList()
+                sourceRows = restoredSources
+            )
+        }
+    }
+
+    private fun resolveDoctorMatch(
+        isSelfDoctor: Boolean,
+        matchedDoctorId: String?,
+        candidateDoctorIds: List<String>,
+        rawDoctorName: String,
+        docById: Map<String, DoctorEntity>
+    ): DoctorMatchResult {
+        return when {
+            isSelfDoctor -> DoctorMatchResult.Self
+            matchedDoctorId != null && docById[matchedDoctorId] != null ->
+                DoctorMatchResult.Matched(docById.getValue(matchedDoctorId))
+            candidateDoctorIds.isNotEmpty() -> {
+                val candidates = candidateDoctorIds.mapNotNull { docById[it] }
+                if (candidates.isNotEmpty()) {
+                    DoctorMatchResult.ChooseDoctor(candidates, rawDoctorName)
+                } else {
+                    DoctorMatchResult.NotMatched(rawDoctorName)
+                }
+            }
+            else -> DoctorMatchResult.NotMatched(rawDoctorName)
+        }
+    }
+
+    private fun resolveTestLines(
+        draftTests: List<ScanDraftTestRow>,
+        testById: Map<String, TestCatalogEntity>
+    ): List<MatchedTestLine> {
+        return draftTests.map { t ->
+            val catalogTest = t.matchedTestId?.let { testById[it] }
+            val matchRes = if (catalogTest != null) {
+                TestMatchResult.Matched(catalogTest)
+            } else {
+                TestMatchResult.NotMatched(t.rawTestName)
+            }
+            MatchedTestLine(
+                pageType = t.pageType,
+                rawTestName = t.rawTestName,
+                matchResult = matchRes,
+                matchedTest = catalogTest,
+                catalogPricePaise = catalogTest?.defaultPricePaise ?: t.entryPricePaise,
+                entryPricePaise = t.entryPricePaise.coerceAtLeast(0L),
+                manualCommissionType = t.manualCommissionType,
+                manualCommissionValue = t.manualCommissionValue,
+                manualCommissionInputText = t.manualCommissionInputText
             )
         }
     }
@@ -184,8 +287,18 @@ object ScanDraftCodec {
         sb.append("{")
         sb.append("\"entryDate\":").append(quote(draft.entryDate)).append(",")
         sb.append("\"payCommissionNow\":").append(draft.payCommissionNow).append(",")
-        sb.append("\"rows\":[")
-        draft.rows.forEachIndexed { idx, row ->
+        sb.append("\"mergeStepState\":").append(quote(draft.mergeStepState.name)).append(",")
+        sb.append("\"rows\":")
+        appendEntryRowList(sb, draft.rows)
+        sb.append(",\"preMergeRows\":")
+        appendEntryRowList(sb, draft.preMergeRows)
+        sb.append("}")
+        return sb.toString()
+    }
+
+    private fun appendEntryRowList(sb: StringBuilder, rows: List<ScanDraftEntryRow>) {
+        sb.append("[")
+        rows.forEachIndexed { idx, row ->
             if (idx > 0) sb.append(",")
             sb.append("{")
             sb.append("\"id\":").append(quote(row.id)).append(",")
@@ -208,25 +321,52 @@ object ScanDraftCodec {
             sb.append("\"mergeAction\":").append(row.mergeAction?.name?.let(::quote) ?: "null").append(",")
             sb.append("\"selectedTargetEntryId\":").append(row.selectedTargetEntryId?.let(::quote) ?: "null").append(",")
             sb.append("\"mergeActionIsUserSelected\":").append(row.mergeActionIsUserSelected).append(",")
-            sb.append("\"tests\":[")
-            row.tests.forEachIndexed { tIdx, test ->
-                if (tIdx > 0) sb.append(",")
+            sb.append("\"tests\":")
+            appendTestRowList(sb, row.tests)
+            sb.append(",\"sourceRows\":[")
+            row.sourceRows.forEachIndexed { sIdx, src ->
+                if (sIdx > 0) sb.append(",")
                 sb.append("{")
-                sb.append("\"pageType\":").append(quote(test.pageType.name)).append(",")
-                sb.append("\"rawTestName\":").append(quote(test.rawTestName)).append(",")
-                sb.append("\"matchedTestId\":").append(test.matchedTestId?.let(::quote) ?: "null").append(",")
-                sb.append("\"entryPricePaise\":").append(test.entryPricePaise).append(",")
-                sb.append("\"manualCommissionType\":").append(quote(test.manualCommissionType.name)).append(",")
-                sb.append("\"manualCommissionValue\":").append(test.manualCommissionValue).append(",")
-                sb.append("\"manualCommissionInputText\":").append(quote(test.manualCommissionInputText))
+                sb.append("\"sourceId\":").append(quote(src.sourceId)).append(",")
+                sb.append("\"pageType\":").append(quote(src.pageType.name)).append(",")
+                sb.append("\"pageIndex\":").append(src.pageIndex).append(",")
+                sb.append("\"rawPatientName\":").append(quote(src.rawPatientName)).append(",")
+                sb.append("\"rawAge\":").append(quote(src.rawAge)).append(",")
+                sb.append("\"parsedAge\":").append(src.parsedAge?.toString() ?: "null").append(",")
+                sb.append("\"rawDoctorName\":").append(quote(src.rawDoctorName)).append(",")
+                sb.append("\"matchedDoctorId\":").append(src.matchedDoctorId?.let(::quote) ?: "null").append(",")
+                sb.append("\"isSelfDoctor\":").append(src.isSelfDoctor).append(",")
+                sb.append("\"candidateDoctorIds\":[")
+                src.candidateDoctorIds.forEachIndexed { cIdx, cid ->
+                    if (cIdx > 0) sb.append(",")
+                    sb.append(quote(cid))
+                }
+                sb.append("],")
+                sb.append("\"tests\":")
+                appendTestRowList(sb, src.tests)
                 sb.append("}")
             }
             sb.append("]")
             sb.append("}")
         }
         sb.append("]")
-        sb.append("}")
-        return sb.toString()
+    }
+
+    private fun appendTestRowList(sb: StringBuilder, tests: List<ScanDraftTestRow>) {
+        sb.append("[")
+        tests.forEachIndexed { tIdx, test ->
+            if (tIdx > 0) sb.append(",")
+            sb.append("{")
+            sb.append("\"pageType\":").append(quote(test.pageType.name)).append(",")
+            sb.append("\"rawTestName\":").append(quote(test.rawTestName)).append(",")
+            sb.append("\"matchedTestId\":").append(test.matchedTestId?.let(::quote) ?: "null").append(",")
+            sb.append("\"entryPricePaise\":").append(test.entryPricePaise).append(",")
+            sb.append("\"manualCommissionType\":").append(quote(test.manualCommissionType.name)).append(",")
+            sb.append("\"manualCommissionValue\":").append(test.manualCommissionValue).append(",")
+            sb.append("\"manualCommissionInputText\":").append(quote(test.manualCommissionInputText))
+            sb.append("}")
+        }
+        sb.append("]")
     }
 
     fun decodeDraft(raw: String?): ScanDraftPayload? {
@@ -235,59 +375,94 @@ object ScanDraftCodec {
             val root = SimpleJsonReader(raw).parseValue() as? Map<*, *> ?: return null
             val entryDate = root["entryDate"] as? String ?: return null
             val payNow = root["payCommissionNow"] as? Boolean ?: true
+            val stepState = (root["mergeStepState"] as? String)?.let {
+                runCatching { ScanMergeStepState.valueOf(it) }.getOrNull()
+            } ?: ScanMergeStepState.NONE
             val rowsList = root["rows"] as? List<*> ?: return null
-            val rows = rowsList.mapNotNull { item ->
-                val obj = item as? Map<*, *> ?: return@mapNotNull null
-                val testsList = (obj["tests"] as? List<*>).orEmpty().mapNotNull { tItem ->
-                    val tObj = tItem as? Map<*, *> ?: return@mapNotNull null
-                    val pageType = (tObj["pageType"] as? String)?.let {
-                        runCatching { RegisterPageType.valueOf(it) }.getOrNull()
-                    } ?: RegisterPageType.USG
-                    val commType = (tObj["manualCommissionType"] as? String)?.let {
-                        runCatching { CommissionRateType.valueOf(it) }.getOrNull()
-                    } ?: CommissionRateType.NONE
-                    ScanDraftTestRow(
-                        pageType = pageType,
-                        rawTestName = tObj["rawTestName"] as? String ?: "",
-                        matchedTestId = tObj["matchedTestId"] as? String,
-                        entryPricePaise = (tObj["entryPricePaise"] as? Number)?.toLong() ?: 0L,
-                        manualCommissionType = commType,
-                        manualCommissionValue = (tObj["manualCommissionValue"] as? Number)?.toLong() ?: 0L,
-                        manualCommissionInputText = tObj["manualCommissionInputText"] as? String ?: ""
-                    )
-                }
-                val gender = (obj["gender"] as? String)?.let {
-                    runCatching { Gender.valueOf(it) }.getOrNull()
-                }
-                val candidates = (obj["candidateDoctorIds"] as? List<*>).orEmpty().mapNotNull { it as? String }
-                val mergeAction = (obj["mergeAction"] as? String)?.let {
-                    runCatching { ScanMergeAction.valueOf(it) }.getOrNull()
-                }
-                ScanDraftEntryRow(
-                    id = (obj["id"] as? String).orEmpty().ifBlank { java.util.UUID.randomUUID().toString() },
-                    patientName = obj["patientName"] as? String ?: "",
-                    age = obj["age"] as? String ?: "",
-                    gender = gender,
-                    patientMobile = obj["patientMobile"] as? String ?: "",
-                    rawDoctorName = obj["rawDoctorName"] as? String ?: "",
-                    matchedDoctorId = obj["matchedDoctorId"] as? String,
-                    isSelfDoctor = obj["isSelfDoctor"] as? Boolean ?: false,
-                    candidateDoctorIds = candidates,
-                    needsCheck = obj["needsCheck"] as? Boolean ?: false,
-                    checkReason = obj["checkReason"] as? String,
-                    duplicateDismissed = obj["duplicateDismissed"] as? Boolean ?: false,
-                    mergeAction = mergeAction,
-                    selectedTargetEntryId = obj["selectedTargetEntryId"] as? String,
-                    mergeActionIsUserSelected = obj["mergeActionIsUserSelected"] as? Boolean ?: false,
-                    tests = testsList
-                )
-            }
+            val rows = parseEntryRowList(rowsList)
+            val preMergeRows = (root["preMergeRows"] as? List<*>)?.let(::parseEntryRowList).orEmpty()
             ScanDraftPayload(
                 entryDate = entryDate,
                 payCommissionNow = payNow,
-                rows = rows
+                rows = rows,
+                preMergeRows = preMergeRows,
+                mergeStepState = stepState
             )
         }.getOrNull()
+    }
+
+    private fun parseEntryRowList(rawList: List<*>): List<ScanDraftEntryRow> {
+        return rawList.mapNotNull { item ->
+            val obj = item as? Map<*, *> ?: return@mapNotNull null
+            val testsList = parseTestRowList(obj["tests"] as? List<*>)
+            val sourcesList = (obj["sourceRows"] as? List<*>).orEmpty().mapNotNull { sItem ->
+                val sObj = sItem as? Map<*, *> ?: return@mapNotNull null
+                val sPageType = (sObj["pageType"] as? String)?.let {
+                    runCatching { RegisterPageType.valueOf(it) }.getOrNull()
+                } ?: RegisterPageType.USG
+                val sCandidates = (sObj["candidateDoctorIds"] as? List<*>).orEmpty().mapNotNull { it as? String }
+                ScanDraftSourceRow(
+                    sourceId = (sObj["sourceId"] as? String).orEmpty().ifBlank { java.util.UUID.randomUUID().toString() },
+                    pageType = sPageType,
+                    pageIndex = (sObj["pageIndex"] as? Number)?.toInt() ?: 0,
+                    rawPatientName = sObj["rawPatientName"] as? String ?: "",
+                    rawAge = sObj["rawAge"] as? String ?: "",
+                    parsedAge = (sObj["parsedAge"] as? Number)?.toInt(),
+                    rawDoctorName = sObj["rawDoctorName"] as? String ?: "",
+                    matchedDoctorId = sObj["matchedDoctorId"] as? String,
+                    isSelfDoctor = sObj["isSelfDoctor"] as? Boolean ?: false,
+                    candidateDoctorIds = sCandidates,
+                    tests = parseTestRowList(sObj["tests"] as? List<*>)
+                )
+            }
+            val gender = (obj["gender"] as? String)?.let {
+                runCatching { Gender.valueOf(it) }.getOrNull()
+            }
+            val candidates = (obj["candidateDoctorIds"] as? List<*>).orEmpty().mapNotNull { it as? String }
+            val mergeAction = (obj["mergeAction"] as? String)?.let {
+                runCatching { ScanMergeAction.valueOf(it) }.getOrNull()
+            }
+            ScanDraftEntryRow(
+                id = (obj["id"] as? String).orEmpty().ifBlank { java.util.UUID.randomUUID().toString() },
+                patientName = obj["patientName"] as? String ?: "",
+                age = obj["age"] as? String ?: "",
+                gender = gender,
+                patientMobile = obj["patientMobile"] as? String ?: "",
+                rawDoctorName = obj["rawDoctorName"] as? String ?: "",
+                matchedDoctorId = obj["matchedDoctorId"] as? String,
+                isSelfDoctor = obj["isSelfDoctor"] as? Boolean ?: false,
+                candidateDoctorIds = candidates,
+                needsCheck = obj["needsCheck"] as? Boolean ?: false,
+                checkReason = obj["checkReason"] as? String,
+                duplicateDismissed = obj["duplicateDismissed"] as? Boolean ?: false,
+                mergeAction = mergeAction,
+                selectedTargetEntryId = obj["selectedTargetEntryId"] as? String,
+                mergeActionIsUserSelected = obj["mergeActionIsUserSelected"] as? Boolean ?: false,
+                tests = testsList,
+                sourceRows = sourcesList
+            )
+        }
+    }
+
+    private fun parseTestRowList(rawList: List<*>?): List<ScanDraftTestRow> {
+        return rawList.orEmpty().mapNotNull { tItem ->
+            val tObj = tItem as? Map<*, *> ?: return@mapNotNull null
+            val pageType = (tObj["pageType"] as? String)?.let {
+                runCatching { RegisterPageType.valueOf(it) }.getOrNull()
+            } ?: RegisterPageType.USG
+            val commType = (tObj["manualCommissionType"] as? String)?.let {
+                runCatching { CommissionRateType.valueOf(it) }.getOrNull()
+            } ?: CommissionRateType.NONE
+            ScanDraftTestRow(
+                pageType = pageType,
+                rawTestName = tObj["rawTestName"] as? String ?: "",
+                matchedTestId = tObj["matchedTestId"] as? String,
+                entryPricePaise = (tObj["entryPricePaise"] as? Number)?.toLong() ?: 0L,
+                manualCommissionType = commType,
+                manualCommissionValue = (tObj["manualCommissionValue"] as? Number)?.toLong() ?: 0L,
+                manualCommissionInputText = tObj["manualCommissionInputText"] as? String ?: ""
+            )
+        }
     }
 
     fun encodeAliases(aliases: Map<String, String>): String {

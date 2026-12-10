@@ -63,6 +63,10 @@ data class MergedPatientEntry(
 ) {
     val canSplit: Boolean get() = sourceRows.size > 1
 
+    val isCrossPageMerged: Boolean
+        get() = sourceRows.any { it.pageType == RegisterPageType.USG } &&
+            sourceRows.any { it.pageType == RegisterPageType.PATHOLOGY }
+
     val isMergeAction: Boolean
         get() = mergeAction == ScanMergeAction.MERGE || mergeAction == ScanMergeAction.MERGE_NEW_ONLY
 
@@ -80,6 +84,11 @@ data class MergedPatientEntry(
 
     val unresolvedUnsureMatch: Boolean
         get() = existingMatch.classification == ExistingMatchClassification.UNSURE && mergeAction == null
+
+    val unresolvedCrossPageCheck: Boolean
+        get() = needsCheck &&
+            mergeAction != ScanMergeAction.SAVE_AS_NEW &&
+            mergeAction != ScanMergeAction.SKIP
 
     val needsTargetSelection: Boolean
         get() = existingMatch.candidates.size > 1 &&
@@ -102,7 +111,12 @@ data class MergedPatientEntry(
     val hasProblem: Boolean
         get() {
             if (isSkippedAction) return false
-            if (unresolvedUnsureMatch || blockedLockedMerge || needsTargetSelection || needsExplicitMergeChoice) return true
+            if (unresolvedUnsureMatch ||
+                unresolvedCrossPageCheck ||
+                blockedLockedMerge ||
+                needsTargetSelection ||
+                needsExplicitMergeChoice
+            ) return true
             val effectiveTests = linesEffectiveForSave
             if (patientName.isBlank() || effectiveTests.isEmpty()) return true
             if (effectiveTests.any { !it.isMatched }) return true
@@ -221,35 +235,56 @@ object RegisterMerger {
         val matchedUsg = HashSet<Int>()
         val matchedPath = HashSet<Int>()
         val pairByUsg = HashMap<Int, CandidatePair>()
+        val uncertainByPath = HashMap<Int, CandidatePair>()
 
         sortedPairs.forEach { pair ->
             if (!matchedUsg.contains(pair.usgIdx) && !matchedPath.contains(pair.pathIdx)) {
                 matchedUsg.add(pair.usgIdx)
                 matchedPath.add(pair.pathIdx)
                 pairByUsg[pair.usgIdx] = pair
+                if (pair.kind == PairFitKind.UNCERTAIN) {
+                    uncertainByPath[pair.pathIdx] = pair
+                }
             }
         }
 
         val result = mutableListOf<MergedPatientEntry>()
         usgRows.forEachIndexed { uIdx, u ->
             val pair = pairByUsg[uIdx]
-            if (pair == null) {
-                result.add(singleSourceToMerged(u))
-            } else {
-                val p = pathRows[pair.pathIdx]
-                result.add(
-                    combineSources(
-                        first = u,
-                        second = p,
-                        needsCheck = pair.kind == PairFitKind.UNCERTAIN,
-                        checkReason = pair.reason
+            when {
+                pair == null -> result.add(singleSourceToMerged(u))
+                pair.kind == PairFitKind.CONFIDENT -> {
+                    val p = pathRows[pair.pathIdx]
+                    result.add(
+                        combineSources(
+                            first = u,
+                            second = p,
+                            needsCheck = false,
+                            checkReason = null
+                        )
                     )
-                )
+                }
+                else -> {
+                    result.add(
+                        singleSourceToMerged(u).copy(
+                            needsCheck = true,
+                            checkReason = pair.reason
+                        )
+                    )
+                }
             }
         }
         pathRows.forEachIndexed { pIdx, p ->
+            val uncertainPair = uncertainByPath[pIdx]
             if (!matchedPath.contains(pIdx)) {
                 result.add(singleSourceToMerged(p))
+            } else if (uncertainPair != null) {
+                result.add(
+                    singleSourceToMerged(p).copy(
+                        needsCheck = true,
+                        checkReason = uncertainPair.reason
+                    )
+                )
             }
         }
         return result
@@ -266,6 +301,73 @@ object RegisterMerger {
             needsCheck = false,
             checkReason = null,
             sourceRows = listOf(source)
+        )
+    }
+
+    fun toSourceRow(entry: MergedPatientEntry): SourcePatientRow {
+        val base = entry.sourceRows.firstOrNull()
+        val inferredType = base?.pageType
+            ?: entry.tests.firstOrNull()?.pageType
+            ?: RegisterPageType.PATHOLOGY
+        return SourcePatientRow(
+            sourceId = base?.sourceId ?: entry.id,
+            pageType = inferredType,
+            pageIndex = base?.pageIndex ?: 0,
+            rawPatientName = entry.patientName.trim(),
+            rawAge = entry.age.trim(),
+            parsedAge = parseAgeInt(entry.age),
+            rawDoctorName = entry.rawDoctorName.ifBlank {
+                (entry.doctorMatch as? DoctorMatchResult.Matched)?.doctor?.name ?: ""
+            },
+            doctorMatch = entry.doctorMatch,
+            tests = entry.tests.map { it.copy() }
+        )
+    }
+
+    data class MergeAllPlanResult(
+        val mergedRows: List<MergedPatientEntry>,
+        val counts: com.example.scan.ScanMergePreviewCounts
+    )
+
+    fun computeMergeAllPlan(
+        preMergeEntries: List<MergedPatientEntry>,
+        existingEntries: List<com.example.data.local.entity.PatientEntryWithDetails>,
+        entryDate: String,
+        lockedMonths: Set<String> = emptySet(),
+        autoMergeEnabled: Boolean = true
+    ): MergeAllPlanResult {
+        val sources = preMergeEntries.map { toSourceRow(it) }
+        val usgSources = sources.filter { it.pageType == RegisterPageType.USG }
+        val pathSources = sources.filter { it.pageType == RegisterPageType.PATHOLOGY }
+        val crossMerged = mergeRegisterRows(usgSources, pathSources)
+        val matched = ExistingEntryMatcher.matchReviewRows(
+            reviewEntries = crossMerged,
+            existingEntries = existingEntries,
+            entryDate = entryDate,
+            lockedMonths = lockedMonths,
+            autoMergeEnabled = autoMergeEnabled,
+            applyDefaultAction = true
+        )
+        val crossCount = matched.count { it.canSplit }
+        val existingMergeCount = matched.count {
+            it.existingMatch.classification == ExistingMatchClassification.MERGE_CANDIDATE
+        }
+        val checkCount = matched.count {
+            it.needsCheck ||
+                it.existingMatch.classification == ExistingMatchClassification.UNSURE ||
+                it.needsTargetSelection ||
+                it.blockedLockedMerge
+        }
+        return MergeAllPlanResult(
+            mergedRows = matched,
+            counts = com.example.scan.ScanMergePreviewCounts(
+                totalReadRows = preMergeEntries.size,
+                usgRowsCount = usgSources.size,
+                pathologyRowsCount = pathSources.size,
+                crossPageMergeCount = crossCount,
+                existingMergeCount = existingMergeCount,
+                checkNeededCount = checkCount
+            )
         )
     }
 

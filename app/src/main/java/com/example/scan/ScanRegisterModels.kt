@@ -55,6 +55,30 @@ sealed class GeminiAvailableModelsState {
     data class Error(val errorDetail: GeminiScanErrorDetail) : GeminiAvailableModelsState()
 }
 
+enum class ScanMergeStepState {
+    NONE,
+    AWAITING_CHOICE,
+    MERGED,
+    SKIPPED_MERGE
+}
+
+enum class ScanReviewFilter {
+    ALL,
+    MERGED,
+    CHECK,
+    SINGLE_PAGE,
+    ALREADY_ENTERED
+}
+
+data class ScanMergePreviewCounts(
+    val totalReadRows: Int = 0,
+    val usgRowsCount: Int = 0,
+    val pathologyRowsCount: Int = 0,
+    val crossPageMergeCount: Int = 0,
+    val existingMergeCount: Int = 0,
+    val checkNeededCount: Int = 0
+)
+
 data class ScanSaveSummary(
     val newCount: Int,
     val mergedCount: Int,
@@ -73,6 +97,10 @@ data class ScanRegisterUiState(
     val readingIsOffline: Boolean = true,
     val readingAttemptStatus: ScanAttemptStatus? = null,
     val reviewEntries: List<MergedPatientEntry> = emptyList(),
+    val preMergeEntries: List<MergedPatientEntry> = emptyList(),
+    val mergeStepState: ScanMergeStepState = ScanMergeStepState.NONE,
+    val activeFilter: ScanReviewFilter = ScanReviewFilter.ALL,
+    val mergePreviewCounts: ScanMergePreviewCounts = ScanMergePreviewCounts(),
     val hasReadAtLeastOnce: Boolean = false,
     val isSaving: Boolean = false,
     val savedSummary: ScanSaveSummary? = null,
@@ -88,14 +116,17 @@ data class ScanRegisterUiState(
     val allPages: List<RegisterPagePhoto> get() = usgPages + pathologyPages
     val failedPages: List<RegisterPagePhoto> get() = allPages.filter { it.status == PageReadStatus.ERROR }
     val readDonePageCount: Int get() = allPages.count { it.status == PageReadStatus.DONE }
-    val totalReadRows: Int get() = allPages.filter { it.status == PageReadStatus.DONE }.sumOf { it.extractedRows.size }
+    val totalReadRows: Int
+        get() = mergePreviewCounts.totalReadRows.takeIf { it > 0 }
+            ?: allPages.filter { it.status == PageReadStatus.DONE }.sumOf { it.extractedRows.size }
     val hasPages: Boolean get() = usgPages.isNotEmpty() || pathologyPages.isNotEmpty()
     val problemRowCount: Int get() = reviewEntries.count { it.hasProblem }
     val newEntryCount: Int get() = reviewEntries.count { !it.isSkippedAction && !it.isMergeAction }
     val mergeEntryCount: Int get() = reviewEntries.count { it.isMergeAction }
     val skipEntryCount: Int get() = reviewEntries.count { it.isSkippedAction }
     val actionableCount: Int get() = newEntryCount + mergeEntryCount
-    val unresolvedUnsureCount: Int get() = reviewEntries.count { it.unresolvedUnsureMatch }
+    val unresolvedUnsureCount: Int
+        get() = reviewEntries.count { it.unresolvedUnsureMatch || it.unresolvedCrossPageCheck }
     val hasPendingMergeCandidates: Boolean
         get() = reviewEntries.any {
             val cand = it.existingMatch.selectedCandidate
@@ -113,6 +144,12 @@ data class ScanRegisterUiState(
     val duplicateWarningCount: Int get() = reviewEntries.count { it.showDuplicateWarning }
     val hasUnsavedReviewData: Boolean get() = reviewEntries.isNotEmpty() && savedSummary == null
     val activeColumnSetupType: RegisterPageType? get() = pendingColumnSetupQueue.firstOrNull()
+    val filteredReviewEntries: List<MergedPatientEntry>
+        get() = reviewEntries.filter { it.matchesFilter(activeFilter) }
+
+    fun countForFilter(filter: ScanReviewFilter): Int =
+        reviewEntries.count { it.matchesFilter(filter) }
+
     val canSaveAll: Boolean
         get() = reviewEntries.isNotEmpty() &&
             actionableCount > 0 &&
@@ -122,3 +159,15 @@ data class ScanRegisterUiState(
             !isReading &&
             !isSaving
 }
+
+fun MergedPatientEntry.matchesFilter(filter: ScanReviewFilter): Boolean {
+    return when (filter) {
+        ScanReviewFilter.ALL -> true
+        ScanReviewFilter.MERGED -> isCrossPageMerged || isMergeAction || canSplit
+        ScanReviewFilter.CHECK -> hasProblem || needsCheck || existingMatch.classification == com.example.domain.ExistingMatchClassification.UNSURE
+        ScanReviewFilter.SINGLE_PAGE -> !canSplit && !isCrossPageMerged
+        ScanReviewFilter.ALREADY_ENTERED -> existingMatch.classification == com.example.domain.ExistingMatchClassification.TRUE_DUPLICATE ||
+            existingMatch.duplicateLineIds.isNotEmpty()
+    }
+}
+
