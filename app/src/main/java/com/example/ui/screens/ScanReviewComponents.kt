@@ -2,10 +2,12 @@ package com.example.ui.screens
 
 import android.graphics.Bitmap
 import android.net.Uri
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -67,6 +69,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -646,16 +651,22 @@ private fun RegisterPhotoThumbnailCard(
                         modifier = Modifier.padding(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        val resultLine = when (rowCount) {
-                            0 -> str(R.string.scan_read_ok_zero_rows)
-                            1 -> str(R.string.scan_read_ok_one_row)
+                        val resultLine = when {
+                            rowCount == 0 -> str(R.string.scan_read_ok_zero_rows)
+                            photo.duplicatesJoinedCount > 0 -> str(
+                                R.string.scan_read_ok_joined_fmt,
+                                photo.rawReadCount.coerceAtLeast(rowCount),
+                                photo.duplicatesJoinedCount
+                            )
+                            rowCount == 1 -> str(R.string.scan_read_ok_one_row)
                             else -> str(R.string.scan_read_ok_rows_fmt, rowCount)
                         }
                         Text(
                             text = resultLine,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
-                            color = if (isZero) MaterialTheme.colorScheme.error else MedicoEmerald
+                            color = if (isZero) MaterialTheme.colorScheme.error else MedicoEmerald,
+                            modifier = Modifier.testTag("scan_thumb_result_text_${photo.id}")
                         )
                         if (photo.isOfflineRead && photo.isLowConfidence) {
                             Surface(
@@ -1097,7 +1108,7 @@ fun AvailableGeminiModelsDialog(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun ScanPatientReviewCard(
     index: Int,
@@ -1105,6 +1116,10 @@ fun ScanPatientReviewCard(
     totalRowCount: Int,
     previewResult: CommissionEngine.EntryCommissionResult,
     afterMergePreview: AfterMergePreview? = null,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false,
+    onLongPressRow: () -> Unit = {},
+    onToggleRowSelected: () -> Unit = {},
     onNameChange: (String) -> Unit,
     onAgeChange: (String) -> Unit,
     onMobileChange: (String) -> Unit,
@@ -1120,19 +1135,31 @@ fun ScanPatientReviewCard(
     onManualCommissionChange: (String, CommissionRateType, Long, String, Boolean) -> Unit,
     onResetCommissionToAuto: (String) -> Unit,
     onRemoveTestLine: (String) -> Unit,
+    onMoveTestClick: (String) -> Unit = {},
     onAddTestClick: () -> Unit,
     onSplitClick: () -> Unit,
+    onDifferentPersonClick: () -> Unit = {},
     onMergeClick: () -> Unit,
-    onRemoveRowClick: () -> Unit
+    onRemoveRowClick: () -> Unit,
+    onReceivedTotalChange: (String) -> Unit = {},
+    onAllocationModeChange: (com.example.domain.PriceAllocationMode) -> Unit = {},
+    onResetToListPrices: () -> Unit = {}
 ) {
     val hasIssue = entry.hasProblem
     val classification = entry.existingMatch.classification
     val selectedCandidate = entry.existingMatch.selectedCandidate
+    val isRowMerged = entry.isCrossPageMerged || entry.isMergeAction || entry.canSplit
     val cardBorderColor = when {
+        isSelected -> MaterialTheme.colorScheme.primary
         hasIssue -> MaterialTheme.colorScheme.error
-        entry.isCrossPageMerged || entry.isMergeAction -> MedicoEmerald
-        entry.needsCheck || classification == ExistingMatchClassification.TRUE_DUPLICATE -> MedicoAmberTertiary
+        isRowMerged -> MedicoEmerald
+        entry.sameNameCheck || entry.needsCheck || classification == ExistingMatchClassification.TRUE_DUPLICATE -> MedicoAmberTertiary
         else -> MaterialTheme.colorScheme.outlineVariant
+    }
+    val leftAccentColor = when {
+        isRowMerged -> MedicoEmerald
+        entry.sameNameCheck || entry.needsCheck -> MedicoAmberTertiary
+        else -> null
     }
     val lineResultById = remember(previewResult) {
         previewResult.lineResults.associateBy { it.tempLineId }
@@ -1142,22 +1169,36 @@ fun ScanPatientReviewCard(
 
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = if (entry.isSkippedAction) {
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-        } else {
-            MaterialTheme.colorScheme.surface
+        color = when {
+            isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+            entry.isSkippedAction -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+            else -> MaterialTheme.colorScheme.surface
         },
         tonalElevation = 1.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, cardBorderColor, RoundedCornerShape(16.dp))
+            .border(if (isSelected) 2.dp else 1.dp, cardBorderColor, RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(16.dp))
+            .drawBehind {
+                if (leftAccentColor != null) {
+                    drawRect(
+                        color = leftAccentColor,
+                        topLeft = Offset.Zero,
+                        size = Size(width = 5.dp.toPx(), height = size.height)
+                    )
+                }
+            }
+            .combinedClickable(
+                onClick = { if (isSelectionMode) onToggleRowSelected() },
+                onLongClick = onLongPressRow
+            )
             .testTag("scan_review_card_${entry.id}")
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(start = 16.dp, end = 14.dp, top = 14.dp, bottom = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Card Header: Row #, status badges, Split, Merge, Delete
+            // Card Header: Checkbox (selection mode), Row #, status badges, Split, Merge, Delete
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1168,6 +1209,15 @@ fun ScanPatientReviewCard(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier.weight(1f)
                 ) {
+                    if (isSelectionMode) {
+                        Checkbox(
+                            checked = isSelected,
+                            onCheckedChange = { onToggleRowSelected() },
+                            modifier = Modifier
+                                .size(24.dp)
+                                .testTag("scan_row_select_checkbox_${entry.id}")
+                        )
+                    }
                     Text(
                         text = "#${index + 1}",
                         style = MaterialTheme.typography.titleSmall,
@@ -1198,6 +1248,21 @@ fun ScanPatientReviewCard(
                                     color = MaterialTheme.colorScheme.onError
                                 )
                             }
+                        }
+                    }
+                    if (entry.sameNameCheck) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MedicoAmberTertiary.copy(alpha = 0.22f),
+                            modifier = Modifier.testTag("scan_same_name_check_badge_${entry.id}")
+                        ) {
+                            Text(
+                                text = str(R.string.scan_same_name_check),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MedicoAmberTertiary,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
                         }
                     }
                     if (entry.isCrossPageMerged || entry.canSplit) {
@@ -1375,6 +1440,65 @@ fun ScanPatientReviewCard(
                 }
             }
 
+            // Merge reason line + Split/Save as new/Skip/Different person actions for cross-page merged rows
+            if (isRowMerged || !entry.mergeReason.isNullOrBlank()) {
+                val reasonToShow = entry.mergeReason
+                    ?: entry.existingMatch.selectedCandidate?.matchReason
+                if (!reasonToShow.isNullOrBlank()) {
+                    Text(
+                        text = reasonToShow,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MedicoEmerald,
+                        modifier = Modifier.testTag("scan_merge_reason_${entry.id}")
+                    )
+                }
+                if (entry.canSplit && !entry.existingMatch.isMatched) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        FilterChip(
+                            selected = entry.mergeAction == ScanMergeAction.SAVE_AS_NEW,
+                            onClick = { onSelectMergeAction(ScanMergeAction.SAVE_AS_NEW) },
+                            label = { Text(str(R.string.scan_action_save_new)) },
+                            modifier = Modifier.testTag("scan_action_save_new_${entry.id}")
+                        )
+                        FilterChip(
+                            selected = entry.mergeAction == ScanMergeAction.SKIP,
+                            onClick = { onSelectMergeAction(ScanMergeAction.SKIP) },
+                            label = { Text(str(R.string.scan_action_skip)) },
+                            modifier = Modifier.testTag("scan_action_skip_${entry.id}")
+                        )
+                        OutlinedButton(
+                            onClick = onDifferentPersonClick,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .heightIn(min = 40.dp)
+                                .testTag("scan_diff_person_btn_${entry.id}")
+                        ) {
+                            Text(str(R.string.scan_different_person), style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
+
+            // Repeated tests removed note (never hidden silently)
+            if (entry.removedDuplicateTestNames.isNotEmpty()) {
+                val droppedCsv = entry.removedDuplicateTestNames.joinToString(", ")
+                Text(
+                    text = if (entry.removedDuplicateTestNames.size == 1) {
+                        str(R.string.scan_repeated_test_removed_one_fmt, droppedCsv)
+                    } else {
+                        str(R.string.scan_repeated_tests_removed_many_fmt, entry.removedDuplicateTestNames.size, droppedCsv)
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MedicoAmberTertiary,
+                    modifier = Modifier.testTag("scan_removed_dup_tests_${entry.id}")
+                )
+            }
+
             // Existing Entry Match Card + Target Chips + Merge/Save as new/Skip actions + Preview
             if (entry.existingMatch.isMatched) {
                 val cardBg = when {
@@ -1505,6 +1629,17 @@ fun ScanPatientReviewCard(
                                 label = { Text(str(R.string.scan_action_skip)) },
                                 modifier = Modifier.testTag("scan_action_skip_${entry.id}")
                             )
+                            if (selectedCandidate != null) {
+                                OutlinedButton(
+                                    onClick = onDifferentPersonClick,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 40.dp)
+                                        .testTag("scan_diff_person_btn_${entry.id}")
+                                ) {
+                                    Text(str(R.string.scan_different_person), style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
                         }
 
                         if (afterMergePreview != null && selectedCandidate != null && !selectedCandidate.isMonthLocked) {
@@ -1693,11 +1828,26 @@ fun ScanPatientReviewCard(
             }
 
             if (entry.tests.isEmpty()) {
-                Text(
-                    text = str(R.string.scan_not_matched),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = str(R.string.scan_empty_row_remove_prompt),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    OutlinedButton(
+                        onClick = onRemoveRowClick,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("scan_empty_remove_btn_${entry.id}")
+                    ) {
+                        Text(str(R.string.scan_remove_row), color = MaterialTheme.colorScheme.error)
+                    }
+                }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val showSourcePageBadge = entry.canSplit || entry.isCrossPageMerged
@@ -1709,6 +1859,7 @@ fun ScanPatientReviewCard(
                             isSelfDoctor = isSelfDoctor,
                             showSourcePageBadge = showSourcePageBadge,
                             isAlreadyEntered = line.lineId in duplicateLineIds,
+                            canMoveTest = totalRowCount > 1,
                             onSelectCandidateTest = { picked -> onSelectCandidateTest(line.lineId, picked) },
                             onPickTest = { onPickTestForLine(line.lineId) },
                             onPriceChange = { newPaise -> onTestPriceChange(line.lineId, newPaise) },
@@ -1716,10 +1867,43 @@ fun ScanPatientReviewCard(
                                 onManualCommissionChange(line.lineId, mType, mVal, rawTxt, hasErr)
                             },
                             onResetCommissionToAuto = { onResetCommissionToAuto(line.lineId) },
+                            onMoveTest = { onMoveTestClick(line.lineId) },
                             onRemove = { onRemoveTestLine(line.lineId) }
                         )
                     }
                 }
+            }
+
+            if (entry.linesEffectiveForSave.isNotEmpty() && !entry.isSkippedAction) {
+                val rowAllocResult = remember(
+                    entry.linesEffectiveForSave,
+                    entry.receivedTotalText,
+                    entry.receivedTotalPaise,
+                    entry.allocationMode,
+                    entry.lockedLineIds
+                ) {
+                    entry.allocationResult()
+                }
+                com.example.ui.components.PriceAllocationPanel(
+                    previewLines = entry.linesEffectiveForSave.map { l ->
+                        com.example.ui.components.PricePreviewLine(
+                            lineId = l.lineId,
+                            testName = l.matchedTest?.name ?: l.rawTestName,
+                            listPricePaise = l.listPricePaise.coerceAtLeast(0L),
+                            adjustedPricePaise = l.entryPricePaise.coerceAtLeast(0L),
+                            isLocked = l.isPriceLocked || l.lineId in rowAllocResult.lockedLineIds
+                        )
+                    },
+                    allocationResult = rowAllocResult,
+                    receivedTotalText = entry.receivedTotalText,
+                    allocationMode = entry.allocationMode,
+                    totalCommissionPaise = previewResult.totalCommissionPaise,
+                    resplitNote = entry.resplitNote,
+                    testTagPrefix = "scan_alloc_${entry.id}",
+                    onReceivedTotalTextChange = onReceivedTotalChange,
+                    onAllocationModeChange = onAllocationModeChange,
+                    onResetToListPrices = onResetToListPrices
+                )
             }
 
             // Live Total & Commission footer
@@ -1873,15 +2057,23 @@ private fun ScannedTestLineEditor(
     isSelfDoctor: Boolean,
     showSourcePageBadge: Boolean = false,
     isAlreadyEntered: Boolean = false,
+    canMoveTest: Boolean = false,
     onSelectCandidateTest: (TestCatalogEntity) -> Unit,
     onPickTest: () -> Unit,
     onPriceChange: (Long) -> Unit,
     onManualCommissionChange: (CommissionRateType, Long, String, Boolean) -> Unit,
     onResetCommissionToAuto: () -> Unit,
+    onMoveTest: () -> Unit = {},
     onRemove: () -> Unit
 ) {
     var priceText by remember(line.lineId, line.matchedTest?.id) {
         mutableStateOf(MoneyUtils.paiseToEditableRupees(line.entryPricePaise))
+    }
+    LaunchedEffect(line.entryPricePaise) {
+        val currentParsed = MoneyUtils.parseRupeesToPaise(priceText)
+        if (currentParsed != line.entryPricePaise) {
+            priceText = MoneyUtils.paiseToEditableRupees(line.entryPricePaise)
+        }
     }
     var selectedUnit by remember(line.lineId) {
         mutableStateOf(
@@ -1964,6 +2156,19 @@ private fun ScannedTestLineEditor(
                         if (isManualActive) {
                             ManualCommissionBadge()
                         }
+                        if (line.isPriceLocked) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer
+                            ) {
+                                Text(
+                                    text = str(R.string.price_locked_tag),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                         if (isAlreadyEntered) {
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
@@ -1979,6 +2184,14 @@ private fun ScannedTestLineEditor(
                                 )
                             }
                         }
+                    }
+                    if (line.listPricePaise != line.entryPricePaise) {
+                        Text(
+                            text = "List ${MoneyUtils.formatPaise(line.listPricePaise)} -> ${MoneyUtils.formatPaise(line.entryPricePaise)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMono,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
                     if (!line.rawTestName.equals(matchedTest.name, ignoreCase = true)) {
                         Text(
@@ -2198,6 +2411,26 @@ private fun ScannedTestLineEditor(
                     ) {
                         Text(str(R.string.reset_to_auto), style = MaterialTheme.typography.labelSmall)
                     }
+                }
+            }
+        }
+        if (canMoveTest) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(
+                    onClick = onMoveTest,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("scan_move_test_btn_${line.lineId}")
+                ) {
+                    Text(
+                        text = str(R.string.scan_move_test_to),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
         }

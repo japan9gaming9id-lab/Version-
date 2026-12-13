@@ -1555,6 +1555,59 @@ object RegisterImageUtils {
         }
         return ImageErrorDetail(userMessage = userMessage, technicalReason = technicalReason)
     }
+
+    fun computeDownscaledImageHash(
+        context: Context,
+        uri: Uri,
+        extraRotationDegrees: Int = 0,
+        cropRect: com.example.scan.NormalizedCropRect? = null
+    ): String? {
+        return runCatching {
+            val bitmap = GeminiRegisterScanner.loadAlignedBitmap(
+                context = context,
+                uri = uri,
+                maxLongSide = 64,
+                extraRotationDegrees = extraRotationDegrees,
+                cropRect = cropRect
+            )
+            val scaled = if (bitmap.width != 32 || bitmap.height != 32) {
+                Bitmap.createScaledBitmap(bitmap, 32, 32, true).also {
+                    if (it !== bitmap && !bitmap.isRecycled) bitmap.recycle()
+                }
+            } else {
+                bitmap
+            }
+            val pixels = IntArray(scaled.width * scaled.height)
+            scaled.getPixels(pixels, 0, scaled.width, 0, 0, scaled.width, scaled.height)
+            if (!scaled.isRecycled) scaled.recycle()
+
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            for (px in pixels) {
+                // Quantize slightly or hash grayscale luminance + RGB so identical downscaled photos match reliably
+                val r = ((px shr 16) and 0xFF) / 4
+                val g = ((px shr 8) and 0xFF) / 4
+                val b = (px and 0xFF) / 4
+                digest.update(byteArrayOf(r.toByte(), g.toByte(), b.toByte()))
+            }
+            digest.digest().joinToString("") { "%02x".format(it) }
+        }.getOrElse {
+            // Fallback when URI points to non-image test resource or stream bytes
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    val digest = java.security.MessageDigest.getInstance("SHA-256")
+                    val buf = ByteArray(4096)
+                    var read = stream.read(buf)
+                    var total = 0
+                    while (read > 0 && total < 256 * 1024) {
+                        digest.update(buf, 0, read)
+                        total += read
+                        read = stream.read(buf)
+                    }
+                    if (total > 0) digest.digest().joinToString("") { "%02x".format(it) } else null
+                }
+            }.getOrNull()
+        }
+    }
 }
 
 object GeminiRegisterScanner {

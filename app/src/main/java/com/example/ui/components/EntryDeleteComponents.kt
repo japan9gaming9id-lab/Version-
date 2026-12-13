@@ -558,6 +558,14 @@ fun ReceiptDetailSheet(
                         style = MaterialTheme.typography.bodyMedium,
                         fontFamily = JetBrainsMono
                     )
+                    if (t.listPricePaise != t.entryPricePaise) {
+                        Text(
+                            "List ${MoneyUtils.formatPaise(t.listPricePaise)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMono,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)

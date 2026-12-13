@@ -125,6 +125,7 @@ data class EntryTestEntity(
     val departmentSnapshot: TestDepartment = TestDepartment.USG,
     val catalogPricePaise: Long,
     val entryPricePaise: Long,
+    val listPricePaise: Long = entryPricePaise,
     val updatedAt: Long = System.currentTimeMillis()
 )
 

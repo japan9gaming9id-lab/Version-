@@ -714,6 +714,34 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.testTag("settings_scan_memory_count")
                         )
+                        Text(
+                            text = str(
+                                R.string.scan_memory_diff_people_fmt,
+                                prefs.scanDifferentPersonPairs.size
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("settings_scan_memory_diff_count")
+                        )
+                        prefs.scanDifferentPersonPairs.forEach { pair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = pair.displayLabel.ifBlank { pair.pairKey },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = { viewModel.removeDifferentPersonPair(pair.pairKey) },
+                                    modifier = Modifier.testTag("settings_forget_diff_pair_${pair.pairKey}")
+                                ) {
+                                    Text(str(R.string.scan_memory_remove_pair))
+                                }
+                            }
+                        }
                         OutlinedButton(
                             onClick = { viewModel.clearScanMemory() },
                             enabled = prefs.learnedAliasCount > 0,

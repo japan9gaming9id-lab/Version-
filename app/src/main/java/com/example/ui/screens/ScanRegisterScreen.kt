@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Undo
@@ -47,6 +48,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -64,6 +66,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
@@ -122,8 +125,11 @@ fun ScanRegisterScreen(
     var doctorPickerEntryId by remember { mutableStateOf<String?>(null) }
     var testPickerTarget by remember { mutableStateOf<Pair<String, String?>?>(null) } // (entryId, lineId or null for Add)
     var mergeSourceEntryId by remember { mutableStateOf<String?>(null) }
+    var moveTestTarget by remember { mutableStateOf<Pair<String, String>?>(null) } // (entryId, lineId)
+    var showManualMergeDialog by remember { mutableStateOf(false) }
     var bulkCommDoctor by remember { mutableStateOf<DoctorEntity?>(null) }
     var showSaveConfirmDialog by remember { mutableStateOf(false) }
+    var bulkDiscountPercentText by remember { mutableStateOf("") }
     var showDiscardDialog by remember { mutableStateOf(false) }
     var viewingRawReply by remember { mutableStateOf<GeminiRawReplyInfo?>(null) }
     var croppingPhoto by remember { mutableStateOf<RegisterPagePhoto?>(null) }
@@ -206,7 +212,7 @@ fun ScanRegisterScreen(
             val doc: DoctorEntity? = (entry.doctorMatch as? DoctorMatchResult.Matched)?.doctor
             val docRates: Map<String, DoctorTestRateEntity> =
                 if (doc != null) ratesByDoctor[doc.id].orEmpty() else emptyMap()
-            val lines = entry.tests.mapNotNull { line ->
+            val lines = entry.linesEffectiveForSave.mapNotNull { line ->
                 val test = line.matchedTest ?: return@mapNotNull null
                 CommissionEngine.TestLineInput(
                     tempLineId = line.lineId,
@@ -505,6 +511,49 @@ fun ScanRegisterScreen(
                                 ) {
                                     Text(str(R.string.discard))
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Duplicate photo added twice warning
+            val dupPhotoWarn = scanState.duplicatePhotoWarning
+            if (!dupPhotoWarn.isNullOrBlank()) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("scan_duplicate_photo_warning")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    Icons.Outlined.WarningAmber,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                                Text(
+                                    text = str(R.string.scan_duplicate_photo_warning),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
+                            TextButton(onClick = { viewModel.dismissDuplicatePhotoWarning() }) {
+                                Text(str(R.string.close))
                             }
                         }
                     }
@@ -820,139 +869,25 @@ fun ScanRegisterScreen(
                     )
                 }
             } else if (scanState.reviewEntries.isNotEmpty()) {
-                // Pre-Merge / Merge Step Card on top of review, BEFORE the patient list
+                // Merge Preview Header Card on top of review, BEFORE the patient list
                 item {
-                    when (scanState.mergeStepState) {
-                        ScanMergeStepState.AWAITING_CHOICE -> {
-                            val counts = scanState.mergePreviewCounts
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("scan_merge_step_card")
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Text(
-                                        text = str(
-                                            R.string.scan_pre_merge_summary_fmt,
-                                            counts.totalReadRows,
-                                            counts.usgRowsCount,
-                                            counts.pathologyRowsCount,
-                                            counts.crossPageMergeCount,
-                                            counts.existingMergeCount,
-                                            counts.checkNeededCount
-                                        ),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        modifier = Modifier.testTag("scan_pre_merge_summary_text")
-                                    )
-                                    Button(
-                                        onClick = { viewModel.applyMergeAllMatches() },
-                                        enabled = !scanState.isReading && !scanState.isSaving,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 48.dp)
-                                            .testTag("scan_merge_all_matches_btn")
-                                    ) {
-                                        Icon(Icons.Outlined.Merge, contentDescription = null)
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = str(R.string.scan_bulk_merge_all),
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                    TextButton(
-                                        onClick = { viewModel.skipMergeReviewAsIs() },
-                                        enabled = !scanState.isReading && !scanState.isSaving,
-                                        modifier = Modifier
-                                            .align(Alignment.End)
-                                            .heightIn(min = 48.dp)
-                                            .testTag("scan_skip_merge_btn")
-                                    ) {
-                                        Text(str(R.string.scan_skip_merge_review_as_is))
-                                    }
-                                }
-                            }
-                        }
-                        ScanMergeStepState.MERGED -> {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MedicoEmerald.copy(alpha = 0.12f),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("scan_merged_banner")
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = str(R.string.scan_merge_step_merged_fmt, scanState.reviewEntries.size),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MedicoEmerald,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    OutlinedButton(
-                                        onClick = { viewModel.undoMergeAll() },
-                                        enabled = !scanState.isReading && !scanState.isSaving,
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("scan_undo_merge_all_btn")
-                                    ) {
-                                        Icon(
-                                            Icons.AutoMirrored.Outlined.Undo,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(str(R.string.scan_undo_merge_all))
-                                    }
-                                }
-                            }
-                        }
-                        ScanMergeStepState.SKIPPED_MERGE -> {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("scan_skipped_merge_banner")
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = str(R.string.scan_merge_step_skipped_fmt, scanState.reviewEntries.size),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    TextButton(
-                                        onClick = { viewModel.applyMergeAllMatches() },
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("scan_reopen_merge_all_btn")
-                                    ) {
-                                        Text(str(R.string.scan_bulk_merge_all))
-                                    }
-                                }
-                            }
-                        }
-                        ScanMergeStepState.NONE -> Unit
+                    ScanMergeHeaderCard(
+                        scanState = scanState,
+                        onOpenMergePreview = { viewModel.openMergePreview() },
+                        onRecheckMerges = { viewModel.recheckMerges() },
+                        onUndoMergeAll = { viewModel.undoMergeAll() },
+                        onMatchModeChange = { viewModel.setScanMatchMode(it) },
+                        onDismissNewMergeBanner = { viewModel.dismissNewMergeBanner() }
+                    )
+                }
+
+                if (scanState.isManualSelectionMode) {
+                    item {
+                        ManualMergeBar(
+                            selectedCount = scanState.selectedMergeRowIds.size,
+                            onMergeSelected = { showManualMergeDialog = true },
+                            onCancel = { viewModel.clearManualMergeSelection() }
+                        )
                     }
                 }
 
@@ -974,6 +909,17 @@ fun ScanRegisterScreen(
                             )
                             Text(
                                 text = str(
+                                    R.string.scan_merged_not_merged_counter_fmt,
+                                    scanState.mergedCount,
+                                    scanState.notMergedCount
+                                ),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.testTag("scan_merged_counter_text")
+                            )
+                            Text(
+                                text = str(
                                     R.string.scan_rows_count_fmt,
                                     scanState.totalReadRows,
                                     scanState.reviewEntries.size
@@ -985,10 +931,11 @@ fun ScanRegisterScreen(
                             )
                             Text(
                                 text = str(
-                                    R.string.scan_save_summary_fmt,
+                                    R.string.scan_save_summary_v2_fmt,
                                     scanState.newEntryCount,
                                     scanState.mergeEntryCount,
-                                    scanState.skipEntryCount
+                                    scanState.skipEntryCount,
+                                    scanState.repeatedTestsRemovedCount
                                 ),
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
@@ -1006,6 +953,32 @@ fun ScanRegisterScreen(
                                         .testTag("scan_bulk_skip_dups_btn")
                                 ) {
                                     Text(str(R.string.scan_bulk_skip_duplicates), maxLines = 1)
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = bulkDiscountPercentText,
+                                    onValueChange = { bulkDiscountPercentText = it },
+                                    label = { Text(str(R.string.apply_discount_all_rows_label)) },
+                                    placeholder = { Text("10") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("scan_bulk_discount_input")
+                                )
+                                OutlinedButton(
+                                    onClick = { viewModel.applyBulkDiscountPercentToAllScanRows(bulkDiscountPercentText) },
+                                    enabled = bulkDiscountPercentText.isNotBlank(),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("scan_bulk_discount_apply_btn")
+                                ) {
+                                    Text(str(R.string.apply_btn), maxLines = 1)
                                 }
                             }
                             Row(
@@ -1088,8 +1061,8 @@ fun ScanRegisterScreen(
                     val filterOptions = listOf(
                         ScanReviewFilter.ALL to str(R.string.scan_filter_all),
                         ScanReviewFilter.MERGED to str(R.string.scan_filter_merged),
+                        ScanReviewFilter.NOT_MERGED to str(R.string.scan_filter_not_merged),
                         ScanReviewFilter.CHECK to str(R.string.scan_filter_check),
-                        ScanReviewFilter.SINGLE_PAGE to str(R.string.scan_filter_single_page),
                         ScanReviewFilter.ALREADY_ENTERED to str(R.string.scan_filter_already_entered)
                     )
                     LazyRow(
@@ -1153,6 +1126,10 @@ fun ScanRegisterScreen(
                             lineResults = emptyList()
                         ),
                         afterMergePreview = afterMergePreviews[row.id],
+                        isSelectionMode = scanState.isManualSelectionMode,
+                        isSelected = row.id in scanState.selectedMergeRowIds,
+                        onLongPressRow = { viewModel.toggleManualMergeRowSelection(row.id) },
+                        onToggleRowSelected = { viewModel.toggleManualMergeRowSelection(row.id) },
                         onNameChange = { viewModel.updateScannedPatientName(row.id, it) },
                         onAgeChange = { viewModel.updateScannedPatientAge(row.id, it) },
                         onMobileChange = { viewModel.updateScannedPatientMobile(row.id, it) },
@@ -1176,10 +1153,15 @@ fun ScanRegisterScreen(
                             viewModel.resetScannedTestCommission(row.id, lineId)
                         },
                         onRemoveTestLine = { lineId -> viewModel.removeScannedTest(row.id, lineId) },
+                        onMoveTestClick = { lineId -> moveTestTarget = row.id to lineId },
                         onAddTestClick = { testPickerTarget = row.id to null },
                         onSplitClick = { viewModel.splitScannedEntry(row.id) },
+                        onDifferentPersonClick = { viewModel.markDifferentPersonFromRow(row.id) },
                         onMergeClick = { mergeSourceEntryId = row.id },
-                        onRemoveRowClick = { viewModel.removeScannedEntry(row.id) }
+                        onRemoveRowClick = { viewModel.removeScannedEntry(row.id) },
+                        onReceivedTotalChange = { raw -> viewModel.updateScannedReceivedTotal(row.id, raw) },
+                        onAllocationModeChange = { mode -> viewModel.updateScannedAllocationMode(row.id, mode) },
+                        onResetToListPrices = { viewModel.resetScannedPricesToList(row.id) }
                     )
                 }
 
@@ -1248,15 +1230,23 @@ fun ScanRegisterScreen(
             onDismissRequest = { showSaveConfirmDialog = false },
             title = { Text(str(R.string.scan_save_confirm_title)) },
             text = {
-                Text(
-                    str(
-                        R.string.scan_save_confirm_summary_fmt,
-                        scanState.newEntryCount,
-                        scanState.mergeEntryCount,
-                        scanState.skipEntryCount,
-                        formattedDate
-                    )
+                val zeroRowsCount = scanState.reviewEntries.count {
+                    !it.isSkippedAction && it.receivedTotalPaise == 0L
+                }
+                val baseSummary = str(
+                    R.string.scan_save_confirm_summary_v2_fmt,
+                    scanState.newEntryCount,
+                    scanState.mergeEntryCount,
+                    scanState.skipEntryCount,
+                    scanState.repeatedTestsRemovedCount,
+                    formattedDate
                 )
+                val fullText = if (zeroRowsCount > 0) {
+                    "$baseSummary\n\n${str(R.string.scan_zero_received_confirm_msg_fmt, zeroRowsCount)}"
+                } else {
+                    baseSummary
+                }
+                Text(fullText)
             },
             confirmButton = {
                 Button(
@@ -1276,10 +1266,11 @@ fun ScanRegisterScreen(
     val savedSummary = scanState.savedSummary
     if (savedSummary != null) {
         val summaryLine = str(
-            R.string.scan_save_summary_fmt,
+            R.string.scan_save_summary_v2_fmt,
             savedSummary.newCount,
             savedSummary.mergedCount,
-            savedSummary.skippedCount
+            savedSummary.skippedCount,
+            savedSummary.repeatedTestsRemovedCount
         )
         AlertDialog(
             onDismissRequest = { viewModel.dismissScanSavedDialog() },
@@ -1429,6 +1420,52 @@ fun ScanRegisterScreen(
                     manualColumnSetupTarget = null
                 }
             )
+        }
+    }
+
+    if (scanState.isMergePreviewOpen) {
+        MergePreviewDialog(
+            proposals = scanState.proposedMerges,
+            onToggleChecked = { viewModel.toggleProposedMergeChecked(it) },
+            onMarkDifferentPerson = { viewModel.markDifferentPersonFromProposal(it) },
+            onMergeSelected = { viewModel.applySelectedMerges() },
+            onDismiss = { viewModel.closeMergePreview() }
+        )
+    }
+
+    if (showManualMergeDialog) {
+        val selectedRows = scanState.reviewEntries.filter { it.id in scanState.selectedMergeRowIds }
+        if (selectedRows.size >= 2) {
+            ManualMergeConfirmDialog(
+                selectedRows = selectedRows,
+                onConfirm = { name, age, docMatch, rawDoc ->
+                    showManualMergeDialog = false
+                    viewModel.applyManualMerge(name, age, docMatch, rawDoc)
+                },
+                onDismiss = { showManualMergeDialog = false }
+            )
+        } else {
+            showManualMergeDialog = false
+        }
+    }
+
+    val activeMoveTarget = moveTestTarget
+    if (activeMoveTarget != null) {
+        val (srcEntryId, lineId) = activeMoveTarget
+        val srcEntry = scanState.reviewEntries.firstOrNull { it.id == srcEntryId }
+        val moveCandidates = scanState.reviewEntries.filterNot { it.id == srcEntryId }
+        if (srcEntry != null && moveCandidates.isNotEmpty()) {
+            MoveTestTargetDialog(
+                sourceEntry = srcEntry,
+                candidates = moveCandidates,
+                onPickTarget = { targetId ->
+                    viewModel.moveScannedTestToEntry(srcEntryId, lineId, targetId)
+                    moveTestTarget = null
+                },
+                onDismiss = { moveTestTarget = null }
+            )
+        } else {
+            moveTestTarget = null
         }
     }
 }

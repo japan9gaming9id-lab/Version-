@@ -72,6 +72,9 @@ import com.example.data.model.TestDepartment
 import com.example.data.repository.EntrySaveRequest
 import com.example.data.repository.EntryTestDraft
 import com.example.data.repository.PatientEntrySaveOutcome
+import com.example.data.repository.PriceAdjustmentAuditInfo
+import com.example.domain.AllocationLineInput
+import com.example.domain.AllocationResult
 import com.example.domain.CommissionEngine
 import com.example.domain.DateUtils
 import com.example.domain.DoctorCommissionCalculator
@@ -79,6 +82,8 @@ import com.example.domain.ExistingEntryMatcher
 import com.example.domain.MoneyUtils
 import com.example.domain.NewEntryFormExistingMatch
 import com.example.domain.PatientLedgerPlanner
+import com.example.domain.PriceAllocationMode
+import com.example.domain.PriceAllocator
 import com.example.ui.LabViewModel
 import com.example.ui.components.AddTestsToEntryDialog
 import com.example.ui.components.CommissionUnitToggle
@@ -86,6 +91,8 @@ import com.example.ui.components.DateInputField
 import com.example.ui.components.DepartmentBadge
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ManualCommissionBadge
+import com.example.ui.components.PriceAllocationPanel
+import com.example.ui.components.PricePreviewLine
 import com.example.ui.components.SearchableDoctorPickerDialog
 import com.example.ui.components.SearchableTestPickerDialog
 import com.example.ui.theme.JetBrainsMono
@@ -141,6 +148,10 @@ fun PatientEntryScreen(
     var selectedDoctorId by remember { mutableStateOf<String?>(null) }
     var selectedTests by remember { mutableStateOf<List<EntryTestDraft>>(emptyList()) }
     var lineCommInputs by remember { mutableStateOf<Map<String, Pair<CommissionRateType, String>>>(emptyMap()) }
+    var receivedTotalText by remember { mutableStateOf("") }
+    var allocationMode by remember { mutableStateOf(PriceAllocationMode.PROPORTIONAL) }
+    var lockedLineIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var resplitNote by remember { mutableStateOf<String?>(null) }
     var discountText by remember { mutableStateOf("0") }
     var overrideType by remember { mutableStateOf(CommissionRateType.NONE) }
     var overrideValueText by remember { mutableStateOf("") }
@@ -162,6 +173,7 @@ fun PatientEntryScreen(
     var pendingMergeChoiceMatches by remember { mutableStateOf<List<NewEntryFormExistingMatch>?>(null) }
     var selectedChoiceTargetId by remember { mutableStateOf<String?>(null) }
     var pendingSaveRequest by remember { mutableStateOf<EntrySaveRequest?>(null) }
+    var pendingZeroConfirmRequest by remember { mutableStateOf<Pair<EntrySaveRequest, Boolean>?>(null) }
 
     LaunchedEffect(settings.autoPayOnEntrySave, editingEntryId, existingHasActiveAutoPayment) {
         if (!payCheckboxTouched) {
@@ -210,13 +222,24 @@ fun PatientEntryScreen(
                     level = t.levelSnapshot,
                     catalogPricePaise = t.catalogPricePaise,
                     entryPricePaise = t.entryPricePaise,
+                    listPricePaise = t.listPricePaise,
                     manualCommissionType = mType,
                     manualCommissionValue = mVal
                 )
             }
             lineCommInputs = loadedInputs
+            val hasAdjustedPrices = existingEntry.tests.any { it.listPricePaise != it.entryPricePaise }
+            if (hasAdjustedPrices && e.discountPaise == 0L) {
+                receivedTotalText = MoneyUtils.paiseToEditableRupees(e.finalCollectedPaise)
+                discountText = "0"
+            } else {
+                receivedTotalText = ""
+                discountText = MoneyUtils.paiseToEditableRupees(e.discountPaise)
+            }
+            allocationMode = PriceAllocationMode.PROPORTIONAL
+            lockedLineIds = emptySet()
+            resplitNote = null
             suppressSuggestions = true
-            discountText = MoneyUtils.paiseToEditableRupees(e.discountPaise)
             overrideType = e.manualOverrideType
             overrideValueText = when (e.manualOverrideType) {
                 CommissionRateType.NONE -> ""
@@ -253,7 +276,85 @@ fun PatientEntryScreen(
         else rates.filter { it.doctorId == selectedDoctorId }.associateBy { it.testId }
     }
 
-    val discountPaise = MoneyUtils.parseRupeesToPaise(discountText) ?: 0L
+    val parsedReceivedPaise = remember(receivedTotalText) {
+        if (receivedTotalText.isBlank()) null else MoneyUtils.parseRupeesToPaise(receivedTotalText)
+    }
+    val allocationResult = remember(selectedTests, receivedTotalText, parsedReceivedPaise, allocationMode, lockedLineIds) {
+        if (receivedTotalText.isNotBlank() && parsedReceivedPaise == null) {
+            AllocationResult(
+                listTotalPaise = selectedTests.sumOf { it.listPricePaise.coerceAtLeast(0L) },
+                receivedTotalPaise = null,
+                adjustedTotalPaise = selectedTests.sumOf { it.entryPricePaise.coerceAtLeast(0L) },
+                discountPaise = 0L,
+                overchargePaise = 0L,
+                adjustedPricesByLineId = selectedTests.associate { it.draftId to it.entryPricePaise },
+                lockedLineIds = if (allocationMode == PriceAllocationMode.MANUAL_LOCK) lockedLineIds else emptySet(),
+                errorMessage = "Enter a valid amount",
+                warningMessage = null
+            )
+        } else {
+            PriceAllocator.allocateTotal(
+                lines = selectedTests.map { line ->
+                    AllocationLineInput(
+                        lineId = line.draftId,
+                        listPricePaise = line.listPricePaise.coerceAtLeast(0L),
+                        lockedPricePaise = if (allocationMode == PriceAllocationMode.MANUAL_LOCK && line.draftId in lockedLineIds) {
+                            line.entryPricePaise.coerceAtLeast(0L)
+                        } else {
+                            null
+                        }
+                    )
+                },
+                receivedPaise = parsedReceivedPaise,
+                mode = allocationMode,
+                lockedLineIds = lockedLineIds
+            )
+        }
+    }
+
+    val applyAllocationUpdate: (List<EntryTestDraft>, String, PriceAllocationMode, Set<String>, Boolean) -> Unit =
+        { nextTests, nextRecText, nextMode, nextLocked, showResplitNote ->
+            val validIds = nextTests.map { it.draftId }.toSet()
+            val cleanedLocked = if (nextMode == PriceAllocationMode.MANUAL_LOCK) nextLocked.intersect(validIds) else emptySet()
+            val parsedRec = if (nextRecText.isBlank()) null else MoneyUtils.parseRupeesToPaise(nextRecText)
+            if (nextRecText.isBlank()) {
+                selectedTests = nextTests.map { it.copy(entryPricePaise = it.listPricePaise.coerceAtLeast(0L)) }
+                lockedLineIds = emptySet()
+                resplitNote = null
+            } else if (parsedRec == null) {
+                selectedTests = nextTests
+                lockedLineIds = cleanedLocked
+                resplitNote = null
+            } else {
+                val res = PriceAllocator.allocateTotal(
+                    lines = nextTests.map { l ->
+                        AllocationLineInput(
+                            lineId = l.draftId,
+                            listPricePaise = l.listPricePaise.coerceAtLeast(0L),
+                            lockedPricePaise = if (nextMode == PriceAllocationMode.MANUAL_LOCK && l.draftId in cleanedLocked) {
+                                l.entryPricePaise.coerceAtLeast(0L)
+                            } else {
+                                null
+                            }
+                        )
+                    },
+                    receivedPaise = parsedRec,
+                    mode = nextMode,
+                    lockedLineIds = cleanedLocked
+                )
+                selectedTests = nextTests.map { l ->
+                    l.copy(entryPricePaise = res.adjustedPricesByLineId[l.draftId] ?: l.entryPricePaise)
+                }
+                lockedLineIds = res.lockedLineIds
+                resplitNote = if (showResplitNote && !res.hasError) {
+                    "Total kept at ${MoneyUtils.formatPaise(parsedRec)}, prices re-split"
+                } else {
+                    null
+                }
+            }
+        }
+
+    val discountPaise = if (receivedTotalText.isNotBlank()) 0L else (MoneyUtils.parseRupeesToPaise(discountText) ?: 0L)
     val overrideValue = when (overrideType) {
         CommissionRateType.NONE -> 0L
         CommissionRateType.PERCENT -> (MoneyUtils.parsePercentToBps(overrideValueText) ?: 0).toLong()
@@ -706,6 +807,12 @@ fun PatientEntryScreen(
                     var priceText by remember(line.draftId) {
                         mutableStateOf(MoneyUtils.paiseToEditableRupees(line.entryPricePaise))
                     }
+                    LaunchedEffect(line.entryPricePaise) {
+                        val currentParsed = MoneyUtils.parseRupeesToPaise(priceText)
+                        if (currentParsed != line.entryPricePaise) {
+                            priceText = MoneyUtils.paiseToEditableRupees(line.entryPricePaise)
+                        }
+                    }
                     val lineComm = lineResultById[line.draftId]
                     val currentPair = lineCommInputs[line.draftId]
                     val commUnit = currentPair?.first
@@ -715,6 +822,7 @@ fun PatientEntryScreen(
                     val isSelfDoctor = selectedDoctor == null
                     val isManualActive = !isSelfDoctor && lineComm?.commissionSource == CommissionSource.MANUAL
                     val autoHintPaise = lineComm?.autoCommissionPaise ?: 0L
+                    val isLineLocked = allocationMode == PriceAllocationMode.MANUAL_LOCK && line.draftId in lockedLineIds
 
                     Card(
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -740,6 +848,19 @@ fun PatientEntryScreen(
                                         if (isManualActive) {
                                             ManualCommissionBadge()
                                         }
+                                        if (isLineLocked) {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = MaterialTheme.colorScheme.primaryContainer
+                                            ) {
+                                                Text(
+                                                    text = str(R.string.price_locked_tag),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                     val sub = buildString {
                                         append(line.category)
@@ -747,6 +868,9 @@ fun PatientEntryScreen(
                                             append(" • ${line.level.name}")
                                         }
                                         append(" • Catalog: ${MoneyUtils.formatPaise(line.catalogPricePaise)}")
+                                        if (line.listPricePaise != line.entryPricePaise) {
+                                            append(" • List: ${MoneyUtils.formatPaise(line.listPricePaise)}")
+                                        }
                                     }
                                     Text(
                                         text = sub,
@@ -756,8 +880,15 @@ fun PatientEntryScreen(
                                 }
                                 IconButton(
                                     onClick = {
-                                        selectedTests = selectedTests.filterNot { it.draftId == line.draftId }
+                                        val remaining = selectedTests.filterNot { it.draftId == line.draftId }
                                         lineCommInputs = lineCommInputs - line.draftId
+                                        applyAllocationUpdate(
+                                            remaining,
+                                            receivedTotalText,
+                                            allocationMode,
+                                            lockedLineIds - line.draftId,
+                                            receivedTotalText.isNotBlank()
+                                        )
                                         isDirty = true
                                     }
                                 ) {
@@ -776,8 +907,29 @@ fun PatientEntryScreen(
                                         priceText = txt
                                         val parsed = MoneyUtils.parseRupeesToPaise(txt)
                                         if (parsed != null && parsed >= 0L) {
-                                            selectedTests = selectedTests.map {
-                                                if (it.draftId == line.draftId) it.copy(entryPricePaise = parsed) else it
+                                            if (parsedReceivedPaise != null && allocationMode == PriceAllocationMode.MANUAL_LOCK) {
+                                                val updated = selectedTests.map {
+                                                    if (it.draftId == line.draftId) it.copy(entryPricePaise = parsed) else it
+                                                }
+                                                applyAllocationUpdate(
+                                                    updated,
+                                                    receivedTotalText,
+                                                    PriceAllocationMode.MANUAL_LOCK,
+                                                    lockedLineIds + line.draftId,
+                                                    false
+                                                )
+                                            } else {
+                                                val updated = selectedTests.map {
+                                                    if (it.draftId == line.draftId) {
+                                                        it.copy(listPricePaise = parsed, entryPricePaise = parsed)
+                                                    } else {
+                                                        it.copy(entryPricePaise = it.listPricePaise.coerceAtLeast(0L))
+                                                    }
+                                                }
+                                                receivedTotalText = ""
+                                                lockedLineIds = emptySet()
+                                                resplitNote = null
+                                                selectedTests = updated
                                             }
                                             isDirty = true
                                         }
@@ -947,16 +1099,61 @@ fun PatientEntryScreen(
                 }
             }
 
-            // Discount & Manual Commission Override
-            item {
-                OutlinedTextField(
-                    value = discountText,
-                    onValueChange = { discountText = it; isDirty = true },
-                    label = { Text(str(R.string.discount_rs)) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+            // Total Amount Received (Auto-split) & Discount
+            if (selectedTests.isNotEmpty()) {
+                item {
+                    PriceAllocationPanel(
+                        previewLines = selectedTests.map { l ->
+                            PricePreviewLine(
+                                lineId = l.draftId,
+                                testName = l.testName,
+                                listPricePaise = l.listPricePaise.coerceAtLeast(0L),
+                                adjustedPricePaise = l.entryPricePaise.coerceAtLeast(0L),
+                                isLocked = allocationMode == PriceAllocationMode.MANUAL_LOCK && l.draftId in lockedLineIds
+                            )
+                        },
+                        allocationResult = allocationResult,
+                        receivedTotalText = receivedTotalText,
+                        allocationMode = allocationMode,
+                        totalCommissionPaise = liveCommission.totalCommissionPaise,
+                        resplitNote = resplitNote,
+                        testTagPrefix = "entry_alloc",
+                        onReceivedTotalTextChange = { raw ->
+                            receivedTotalText = raw
+                            resplitNote = null
+                            applyAllocationUpdate(selectedTests, raw, allocationMode, lockedLineIds, false)
+                            isDirty = true
+                        },
+                        onAllocationModeChange = { nextMode ->
+                            allocationMode = nextMode
+                            val nextLocked = if (nextMode == PriceAllocationMode.PROPORTIONAL) emptySet() else lockedLineIds
+                            applyAllocationUpdate(selectedTests, receivedTotalText, nextMode, nextLocked, false)
+                            isDirty = true
+                        },
+                        onResetToListPrices = {
+                            receivedTotalText = ""
+                            lockedLineIds = emptySet()
+                            resplitNote = null
+                            selectedTests = selectedTests.map {
+                                it.copy(entryPricePaise = it.listPricePaise.coerceAtLeast(0L))
+                            }
+                            isDirty = true
+                        }
+                    )
+                }
+            }
+
+            if (receivedTotalText.isBlank()) {
+                item {
+                    OutlinedTextField(
+                        value = discountText,
+                        onValueChange = { discountText = it; isDirty = true },
+                        label = { Text(str(R.string.discount_rs)) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
 
             item {
@@ -1029,8 +1226,18 @@ fun PatientEntryScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        SummaryLine(str(R.string.original_total), MoneyUtils.formatPaise(liveCommission.totalOriginalPricePaise))
-                        SummaryLine(str(R.string.discount_rs), "-${MoneyUtils.formatPaise(liveCommission.discountPaise)}")
+                        val summaryOriginalPaise = if (allocationResult.isActive) {
+                            allocationResult.listTotalPaise
+                        } else {
+                            liveCommission.totalOriginalPricePaise
+                        }
+                        val summaryDiscountPaise = if (allocationResult.isActive) {
+                            allocationResult.discountPaise
+                        } else {
+                            liveCommission.discountPaise
+                        }
+                        SummaryLine(str(R.string.original_total), MoneyUtils.formatPaise(summaryOriginalPaise))
+                        SummaryLine(str(R.string.discount_rs), "-${MoneyUtils.formatPaise(summaryDiscountPaise)}")
                         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                         SummaryLine(str(R.string.final_collected), MoneyUtils.formatPaise(liveCommission.finalCollectedPaise), bold = true)
                         SummaryLine(
@@ -1165,6 +1372,63 @@ fun PatientEntryScreen(
             }
 
             item {
+                val submitEntryRequest: (EntrySaveRequest, Boolean) -> Unit = { req, bypassAuto ->
+                    viewModel.saveOrAutoMergePatientEntry(
+                        request = req,
+                        bypassAutoMerge = bypassAuto,
+                        onOutcome = { outcome ->
+                            when (outcome) {
+                                is PatientEntrySaveOutcome.SavedNew -> {
+                                    val result = outcome.result
+                                    isDirty = false
+                                    if (result.autoPaidPaise > 0L) {
+                                        viewModel.emitMessage(
+                                            "Entry saved. Commission ${MoneyUtils.formatPaise(result.autoPaidPaise)} paid to ${result.details.entry.doctorNameSnapshot}"
+                                        )
+                                    } else {
+                                        viewModel.emitMessage("Saved Serial #${result.details.entry.serialNo}")
+                                    }
+                                    onSaved()
+                                }
+                                is PatientEntrySaveOutcome.Merged -> {
+                                    val res = outcome.result
+                                    isDirty = false
+                                    val addedJoined = res.addedTestNames.joinToString(", ")
+                                    val msg = if (res.skippedTestNames.isNotEmpty()) {
+                                        String.format(
+                                            msgMergedWithSkippedFmt,
+                                            res.targetSerialNo,
+                                            addedJoined,
+                                            res.skippedTestNames.joinToString(", ")
+                                        )
+                                    } else {
+                                        String.format(msgMergedFmt, res.targetSerialNo, addedJoined)
+                                    }
+                                    viewModel.emitMessage(msg)
+                                    onSaved()
+                                }
+                                is PatientEntrySaveOutcome.AlreadyEntered -> {
+                                    isDirty = false
+                                    viewModel.emitMessage(
+                                        String.format(msgAlreadyEnteredFmt, outcome.targetEntry.entry.serialNo)
+                                    )
+                                    onSaved()
+                                }
+                                is PatientEntrySaveOutcome.NeedsMergeChoice -> {
+                                    pendingSaveRequest = req
+                                    selectedChoiceTargetId = if (outcome.candidates.size == 1) {
+                                        outcome.candidates.first().targetEntry.entry.id
+                                    } else {
+                                        null
+                                    }
+                                    pendingMergeChoiceMatches = outcome.candidates
+                                }
+                            }
+                        },
+                        onError = { err -> errorMessage = err }
+                    )
+                }
+
                 Button(
                     onClick = {
                         when {
@@ -1172,9 +1436,21 @@ fun PatientEntryScreen(
                             !isDateValid -> errorMessage = "Please enter a valid date (DD/MM/YYYY)."
                             patientName.isBlank() -> errorMessage = "Please enter patient name."
                             selectedTests.isEmpty() -> errorMessage = "Please add at least one test."
+                            allocationResult.hasError -> errorMessage = allocationResult.errorMessage
                             firstLineError != null -> errorMessage = firstLineError
                             else -> {
                                 errorMessage = null
+                                val hasPriceAdj = receivedTotalText.isNotBlank() ||
+                                    selectedTests.any { it.listPricePaise != it.entryPricePaise }
+                                val priceAdjInfo = if (hasPriceAdj) {
+                                    PriceAdjustmentAuditInfo(
+                                        listTotalPaise = allocationResult.listTotalPaise,
+                                        receivedTotalPaise = parsedReceivedPaise ?: selectedTests.sumOf { it.entryPricePaise },
+                                        allocationMode = allocationMode
+                                    )
+                                } else {
+                                    null
+                                }
                                 val request = EntrySaveRequest(
                                     existingEntryId = editingEntryId,
                                     entryDate = entryDate,
@@ -1189,67 +1465,19 @@ fun PatientEntryScreen(
                                     manualOverrideValue = overrideValue,
                                     notes = notes,
                                     payCommissionNow = settings.autoPayOnEntrySave && payCommissionNow,
-                                    autoPayMethod = settings.autoPayMethod
+                                    autoPayMethod = settings.autoPayMethod,
+                                    priceAdjustment = priceAdjInfo
                                 )
                                 val bypassForDismissed = visibleSameDayMatch == null && sameDayMatch != null
-                                viewModel.saveOrAutoMergePatientEntry(
-                                    request = request,
-                                    bypassAutoMerge = bypassForDismissed,
-                                    onOutcome = { outcome ->
-                                        when (outcome) {
-                                            is PatientEntrySaveOutcome.SavedNew -> {
-                                                val result = outcome.result
-                                                isDirty = false
-                                                if (result.autoPaidPaise > 0L) {
-                                                    viewModel.emitMessage(
-                                                        "Entry saved. Commission ${MoneyUtils.formatPaise(result.autoPaidPaise)} paid to ${result.details.entry.doctorNameSnapshot}"
-                                                    )
-                                                } else {
-                                                    viewModel.emitMessage("Saved Serial #${result.details.entry.serialNo}")
-                                                }
-                                                onSaved()
-                                            }
-                                            is PatientEntrySaveOutcome.Merged -> {
-                                                val res = outcome.result
-                                                isDirty = false
-                                                val addedJoined = res.addedTestNames.joinToString(", ")
-                                                val msg = if (res.skippedTestNames.isNotEmpty()) {
-                                                    String.format(
-                                                        msgMergedWithSkippedFmt,
-                                                        res.targetSerialNo,
-                                                        addedJoined,
-                                                        res.skippedTestNames.joinToString(", ")
-                                                    )
-                                                } else {
-                                                    String.format(msgMergedFmt, res.targetSerialNo, addedJoined)
-                                                }
-                                                viewModel.emitMessage(msg)
-                                                onSaved()
-                                            }
-                                            is PatientEntrySaveOutcome.AlreadyEntered -> {
-                                                isDirty = false
-                                                viewModel.emitMessage(
-                                                    String.format(msgAlreadyEnteredFmt, outcome.targetEntry.entry.serialNo)
-                                                )
-                                                onSaved()
-                                            }
-                                            is PatientEntrySaveOutcome.NeedsMergeChoice -> {
-                                                pendingSaveRequest = request
-                                                selectedChoiceTargetId = if (outcome.candidates.size == 1) {
-                                                    outcome.candidates.first().targetEntry.entry.id
-                                                } else {
-                                                    null
-                                                }
-                                                pendingMergeChoiceMatches = outcome.candidates
-                                            }
-                                        }
-                                    },
-                                    onError = { err -> errorMessage = err }
-                                )
+                                if (parsedReceivedPaise == 0L) {
+                                    pendingZeroConfirmRequest = request to bypassForDismissed
+                                } else {
+                                    submitEntryRequest(request, bypassForDismissed)
+                                }
                             }
                         }
                     },
-                    enabled = isDateValid && !isMonthLocked && firstLineError == null,
+                    enabled = isDateValid && !isMonthLocked && firstLineError == null && !allocationResult.hasError,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(52.dp)
@@ -1280,7 +1508,7 @@ fun PatientEntryScreen(
             tests = activeTests,
             onReplaceStandardTests = { viewModel.replaceCatalogWithStandardTests() },
             onSelect = { catalog ->
-                selectedTests = selectedTests + EntryTestDraft(
+                val newDraft = EntryTestDraft(
                     draftId = UUID.randomUUID().toString(),
                     testId = catalog.id,
                     testName = catalog.name,
@@ -1288,7 +1516,15 @@ fun PatientEntryScreen(
                     department = catalog.department,
                     level = catalog.level,
                     catalogPricePaise = catalog.defaultPricePaise,
-                    entryPricePaise = catalog.defaultPricePaise
+                    entryPricePaise = catalog.defaultPricePaise,
+                    listPricePaise = catalog.defaultPricePaise
+                )
+                applyAllocationUpdate(
+                    selectedTests + newDraft,
+                    receivedTotalText,
+                    allocationMode,
+                    lockedLineIds,
+                    receivedTotalText.isNotBlank()
                 )
                 isDirty = true
                 showTestPicker = false
@@ -1488,6 +1724,76 @@ fun PatientEntryScreen(
                     ) {
                         Text(str(R.string.scan_action_merge_existing))
                     }
+                }
+            }
+        )
+    }
+
+    val zeroPending = pendingZeroConfirmRequest
+    if (zeroPending != null) {
+        AlertDialog(
+            onDismissRequest = { pendingZeroConfirmRequest = null },
+            title = { Text(str(R.string.zero_received_confirm_title)) },
+            text = { Text(str(R.string.zero_received_confirm_msg)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingZeroConfirmRequest = null
+                        val (req, bypassAuto) = zeroPending
+                        viewModel.saveOrAutoMergePatientEntry(
+                            request = req,
+                            bypassAutoMerge = bypassAuto,
+                            onOutcome = { outcome ->
+                                when (outcome) {
+                                    is PatientEntrySaveOutcome.SavedNew -> {
+                                        isDirty = false
+                                        viewModel.emitMessage("Saved Serial #${outcome.result.details.entry.serialNo}")
+                                        onSaved()
+                                    }
+                                    is PatientEntrySaveOutcome.Merged -> {
+                                        val res = outcome.result
+                                        isDirty = false
+                                        val addedJoined = res.addedTestNames.joinToString(", ")
+                                        val msg = if (res.skippedTestNames.isNotEmpty()) {
+                                            String.format(
+                                                msgMergedWithSkippedFmt,
+                                                res.targetSerialNo,
+                                                addedJoined,
+                                                res.skippedTestNames.joinToString(", ")
+                                            )
+                                        } else {
+                                            String.format(msgMergedFmt, res.targetSerialNo, addedJoined)
+                                        }
+                                        viewModel.emitMessage(msg)
+                                        onSaved()
+                                    }
+                                    is PatientEntrySaveOutcome.AlreadyEntered -> {
+                                        isDirty = false
+                                        viewModel.emitMessage(
+                                            String.format(msgAlreadyEnteredFmt, outcome.targetEntry.entry.serialNo)
+                                        )
+                                        onSaved()
+                                    }
+                                    is PatientEntrySaveOutcome.NeedsMergeChoice -> {
+                                        pendingSaveRequest = req
+                                        selectedChoiceTargetId = if (outcome.candidates.size == 1) {
+                                            outcome.candidates.first().targetEntry.entry.id
+                                        } else {
+                                            null
+                                        }
+                                        pendingMergeChoiceMatches = outcome.candidates
+                                    }
+                                }
+                            },
+                            onError = { err -> errorMessage = err }
+                        )
+                    },
+                    modifier = Modifier.testTag("confirm_zero_received_btn")
+                ) { Text(str(R.string.confirm)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingZeroConfirmRequest = null }) {
+                    Text(str(R.string.cancel))
                 }
             }
         )

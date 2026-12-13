@@ -3,6 +3,9 @@ package com.example.domain
 import com.example.data.local.entity.TestCatalogEntity
 import com.example.data.model.CommissionRateType
 import com.example.data.model.Gender
+import com.example.data.model.TestDepartment
+import com.example.scan.DifferentPersonPair
+import com.example.scan.ScanMatchMode
 import java.util.UUID
 import kotlin.math.abs
 
@@ -17,7 +20,9 @@ data class MatchedTestLine(
     val manualCommissionType: CommissionRateType = CommissionRateType.NONE,
     val manualCommissionValue: Long = 0L,
     val manualCommissionInputText: String = "",
-    val hasCommissionInputError: Boolean = false
+    val hasCommissionInputError: Boolean = false,
+    val listPricePaise: Long = entryPricePaise,
+    val isPriceLocked: Boolean = false
 ) {
     val isMatched: Boolean get() = matchedTest != null
     val hasInvalidCommission: Boolean
@@ -43,6 +48,19 @@ data class SourcePatientRow(
     val tests: List<MatchedTestLine>
 )
 
+data class DedupeTestsResult(
+    val tests: List<MatchedTestLine>,
+    val droppedCount: Int,
+    val droppedNames: List<String>
+)
+
+data class DedupeRowsResult(
+    val rows: List<SourcePatientRow>,
+    val duplicatesJoinedCount: Int,
+    val sameNameDifferentDetailsIds: Set<String>,
+    val droppedTestNamesBySourceId: Map<String, List<String>> = emptyMap()
+)
+
 data class MergedPatientEntry(
     val id: String = UUID.randomUUID().toString(),
     val patientName: String,
@@ -54,12 +72,20 @@ data class MergedPatientEntry(
     val tests: List<MatchedTestLine>,
     val needsCheck: Boolean = false,
     val checkReason: String? = null,
+    val mergeReason: String? = null,
+    val removedDuplicateTestNames: List<String> = emptyList(),
+    val sameNameCheck: Boolean = false,
     val isPossibleDuplicate: Boolean = false,
     val duplicateDismissed: Boolean = false,
     val existingMatch: ExistingMatchInfo = ExistingMatchInfo(),
     val mergeAction: ScanMergeAction? = null,
     val mergeActionIsUserSelected: Boolean = false,
-    val sourceRows: List<SourcePatientRow> = emptyList()
+    val sourceRows: List<SourcePatientRow> = emptyList(),
+    val receivedTotalText: String = "",
+    val receivedTotalPaise: Long? = null,
+    val allocationMode: PriceAllocationMode = PriceAllocationMode.PROPORTIONAL,
+    val lockedLineIds: Set<String> = emptySet(),
+    val resplitNote: String? = null
 ) {
     val canSplit: Boolean get() = sourceRows.size > 1
 
@@ -81,6 +107,92 @@ data class MergedPatientEntry(
             ScanMergeAction.SKIP -> emptyList()
             else -> tests
         }
+
+    fun allocationResult(): AllocationResult {
+        val activeLines = linesEffectiveForSave
+        if (receivedTotalText.isNotBlank() && receivedTotalPaise == null) {
+            return AllocationResult(
+                listTotalPaise = activeLines.sumOf { it.listPricePaise.coerceAtLeast(0L) },
+                receivedTotalPaise = null,
+                adjustedTotalPaise = activeLines.sumOf { it.entryPricePaise.coerceAtLeast(0L) },
+                discountPaise = 0L,
+                overchargePaise = 0L,
+                adjustedPricesByLineId = activeLines.associate { it.lineId to it.entryPricePaise },
+                lockedLineIds = if (allocationMode == PriceAllocationMode.MANUAL_LOCK) lockedLineIds else emptySet(),
+                errorMessage = "Enter a valid amount",
+                warningMessage = null
+            )
+        }
+        return PriceAllocator.allocateTotal(
+            lines = activeLines.map { line ->
+                AllocationLineInput(
+                    lineId = line.lineId,
+                    listPricePaise = line.listPricePaise.coerceAtLeast(0L),
+                    lockedPricePaise = if (allocationMode == PriceAllocationMode.MANUAL_LOCK && line.lineId in lockedLineIds) {
+                        line.entryPricePaise.coerceAtLeast(0L)
+                    } else {
+                        null
+                    }
+                )
+            },
+            receivedPaise = receivedTotalPaise,
+            mode = allocationMode,
+            lockedLineIds = lockedLineIds
+        )
+    }
+
+    val hasAllocationError: Boolean
+        get() = allocationResult().hasError
+
+    fun reapplyPriceAllocation(showResplitNoteIfActive: Boolean = false): MergedPatientEntry {
+        val deduped = RegisterMerger.dedupeTests(tests)
+        val combinedRemoved = if (deduped.droppedCount > 0) {
+            (removedDuplicateTestNames + deduped.droppedNames).distinct()
+        } else {
+            removedDuplicateTestNames
+        }
+        val validLineIds = deduped.tests.map { it.lineId }.toSet()
+        val prunedLockedIds = if (allocationMode == PriceAllocationMode.MANUAL_LOCK) {
+            lockedLineIds.intersect(validLineIds)
+        } else {
+            emptySet()
+        }
+        val intermediate = copy(
+            tests = deduped.tests,
+            removedDuplicateTestNames = combinedRemoved,
+            lockedLineIds = prunedLockedIds
+        )
+        if (receivedTotalPaise == null) {
+            val restored = if (receivedTotalText.isBlank()) {
+                intermediate.tests.map { line ->
+                    line.copy(entryPricePaise = line.listPricePaise.coerceAtLeast(0L), isPriceLocked = false)
+                }
+            } else {
+                intermediate.tests
+            }
+            return intermediate.copy(tests = restored, resplitNote = null)
+        }
+        val result = intermediate.allocationResult()
+        val updatedTests = intermediate.tests.map { line ->
+            val newPrice = result.adjustedPricesByLineId[line.lineId] ?: line.entryPricePaise
+            line.copy(
+                entryPricePaise = newPrice,
+                isPriceLocked = line.lineId in result.lockedLineIds
+            )
+        }
+        val note = if (showResplitNoteIfActive && !result.hasError) {
+            "Total kept at ${MoneyUtils.formatPaise(receivedTotalPaise)}, prices re-split"
+        } else if (result.hasError) {
+            null
+        } else {
+            resplitNote
+        }
+        return intermediate.copy(
+            tests = updatedTests,
+            lockedLineIds = result.lockedLineIds,
+            resplitNote = note
+        )
+    }
 
     val unresolvedUnsureMatch: Boolean
         get() = existingMatch.classification == ExistingMatchClassification.UNSURE && mergeAction == null
@@ -115,7 +227,8 @@ data class MergedPatientEntry(
                 unresolvedCrossPageCheck ||
                 blockedLockedMerge ||
                 needsTargetSelection ||
-                needsExplicitMergeChoice
+                needsExplicitMergeChoice ||
+                hasAllocationError
             ) return true
             val effectiveTests = linesEffectiveForSave
             if (patientName.isBlank() || effectiveTests.isEmpty()) return true
@@ -139,6 +252,143 @@ object RegisterMerger {
         return n.takeIf { it in 0..125 }
     }
 
+    fun dedupeTests(lines: List<MatchedTestLine>): DedupeTestsResult {
+        if (lines.size <= 1) {
+            return DedupeTestsResult(tests = lines, droppedCount = 0, droppedNames = emptyList())
+        }
+        val seenIds = HashSet<String>()
+        val seenNameDept = HashSet<String>()
+        val kept = ArrayList<MatchedTestLine>(lines.size)
+        val droppedNames = mutableListOf<String>()
+
+        for (line in lines) {
+            val testId = line.matchedTest?.id?.takeIf { it.isNotBlank() }
+            val displayName = (line.matchedTest?.name ?: line.rawTestName).trim()
+            val normName = RegisterMatcher.normalizeToken(displayName)
+            val dept = line.matchedTest?.department ?: when (line.pageType) {
+                RegisterPageType.USG -> TestDepartment.USG
+                RegisterPageType.PATHOLOGY -> TestDepartment.PATHOLOGY
+            }
+            val nameDeptKey = if (normName.isNotEmpty()) "${dept.name}:$normName" else null
+
+            val isDup = (testId != null && seenIds.contains(testId)) ||
+                (nameDeptKey != null && seenNameDept.contains(nameDeptKey))
+
+            if (isDup) {
+                droppedNames.add(displayName.ifBlank { line.rawTestName.ifBlank { "Test" } })
+            } else {
+                if (testId != null) seenIds.add(testId)
+                if (nameDeptKey != null) seenNameDept.add(nameDeptKey)
+                kept.add(line)
+            }
+        }
+
+        return DedupeTestsResult(
+            tests = kept,
+            droppedCount = droppedNames.size,
+            droppedNames = droppedNames
+        )
+    }
+
+    private fun normalizedUnmatchedDoctor(docMatch: DoctorMatchResult, rawDoctorName: String): String {
+        val raw = when (docMatch) {
+            is DoctorMatchResult.NotMatched -> docMatch.rawName.ifBlank { rawDoctorName }
+            is DoctorMatchResult.ChooseDoctor -> docMatch.rawName.ifBlank { rawDoctorName }
+            else -> rawDoctorName
+        }
+        return RegisterMatcher.normalizeToken(RegisterMatcher.stripDoctorPrefix(raw))
+    }
+
+    fun doctorsSameForDedupe(a: SourcePatientRow, b: SourcePatientRow): Boolean {
+        return when {
+            a.doctorMatch is DoctorMatchResult.Matched && b.doctorMatch is DoctorMatchResult.Matched ->
+                a.doctorMatch.doctor.id == b.doctorMatch.doctor.id
+            a.doctorMatch is DoctorMatchResult.Self && b.doctorMatch is DoctorMatchResult.Self -> true
+            a.doctorMatch is DoctorMatchResult.NotMatched && b.doctorMatch is DoctorMatchResult.NotMatched -> {
+                val na = normalizedUnmatchedDoctor(a.doctorMatch, a.rawDoctorName)
+                val nb = normalizedUnmatchedDoctor(b.doctorMatch, b.rawDoctorName)
+                na.isNotEmpty() && na == nb
+            }
+            a.doctorMatch is DoctorMatchResult.ChooseDoctor && b.doctorMatch is DoctorMatchResult.ChooseDoctor -> {
+                val na = normalizedUnmatchedDoctor(a.doctorMatch, a.rawDoctorName)
+                val nb = normalizedUnmatchedDoctor(b.doctorMatch, b.rawDoctorName)
+                (na.isNotEmpty() && na == nb) ||
+                    a.doctorMatch.candidates.map { it.id }.toSet()
+                        .intersect(b.doctorMatch.candidates.map { it.id }.toSet()).isNotEmpty()
+            }
+            else -> false
+        }
+    }
+
+    fun dedupeRows(rows: List<SourcePatientRow>): DedupeRowsResult {
+        if (rows.isEmpty()) {
+            return DedupeRowsResult(emptyList(), 0, emptySet(), emptyMap())
+        }
+        val combined = mutableListOf<SourcePatientRow>()
+        val droppedTestsBySource = LinkedHashMap<String, MutableList<String>>()
+        var duplicatesJoined = 0
+
+        for (incoming in rows) {
+            val normName = ExistingEntryMatcher.compactNameKey(incoming.rawPatientName)
+            val existingIdx = if (normName.isEmpty()) {
+                -1
+            } else {
+                combined.indexOfFirst { existing ->
+                    existing.pageType == incoming.pageType &&
+                        ExistingEntryMatcher.compactNameKey(existing.rawPatientName) == normName &&
+                        (existing.parsedAge == null || incoming.parsedAge == null || existing.parsedAge == incoming.parsedAge) &&
+                        doctorsSameForDedupe(existing, incoming)
+                }
+            }
+            if (existingIdx >= 0) {
+                duplicatesJoined++
+                val existing = combined[existingIdx]
+                val deduped = dedupeTests(existing.tests + incoming.tests)
+                if (deduped.droppedCount > 0) {
+                    droppedTestsBySource.getOrPut(existing.sourceId) { mutableListOf() }
+                        .addAll(deduped.droppedNames)
+                }
+                combined[existingIdx] = existing.copy(
+                    rawAge = existing.rawAge.ifBlank { incoming.rawAge },
+                    parsedAge = existing.parsedAge ?: incoming.parsedAge,
+                    rawDoctorName = existing.rawDoctorName.ifBlank { incoming.rawDoctorName },
+                    tests = deduped.tests
+                )
+            } else {
+                val cleanIncoming = dedupeTests(incoming.tests)
+                if (cleanIncoming.droppedCount > 0) {
+                    droppedTestsBySource.getOrPut(incoming.sourceId) { mutableListOf() }
+                        .addAll(cleanIncoming.droppedNames)
+                }
+                combined.add(incoming.copy(tests = cleanIncoming.tests))
+            }
+        }
+
+        // Flag remaining rows of the same register type with same normalized name (different age or doctor)
+        val sameNameIds = HashSet<String>()
+        for (i in combined.indices) {
+            val a = combined[i]
+            val nameA = ExistingEntryMatcher.compactNameKey(a.rawPatientName)
+            if (nameA.isEmpty()) continue
+            for (j in i + 1 until combined.size) {
+                val b = combined[j]
+                if (a.pageType != b.pageType) continue
+                val nameB = ExistingEntryMatcher.compactNameKey(b.rawPatientName)
+                if (nameA == nameB) {
+                    sameNameIds.add(a.sourceId)
+                    sameNameIds.add(b.sourceId)
+                }
+            }
+        }
+
+        return DedupeRowsResult(
+            rows = combined,
+            duplicatesJoinedCount = duplicatesJoined,
+            sameNameDifferentDetailsIds = sameNameIds,
+            droppedTestNamesBySourceId = droppedTestsBySource
+        )
+    }
+
     fun doctorsMatchForMerge(a: DoctorMatchResult, b: DoctorMatchResult): Boolean {
         return when {
             a is DoctorMatchResult.Matched && b is DoctorMatchResult.Matched -> a.doctor.id == b.doctor.id
@@ -152,80 +402,187 @@ object RegisterMerger {
         }
     }
 
-    private enum class PairFitKind {
+    internal enum class PairFitKind {
         NONE,
         CONFIDENT,
         UNCERTAIN
     }
 
-    private data class CandidatePair(
+    internal data class CandidatePair(
         val usgIdx: Int,
         val pathIdx: Int,
         val kind: PairFitKind,
         val nameSimilarity: Double,
         val ageDiff: Int,
-        val reason: String?
+        val reason: String?,
+        val mergeReasonLine: String
     )
 
-    fun mergeRegisterRows(
-        usgRows: List<SourcePatientRow>,
-        pathRows: List<SourcePatientRow>
-    ): List<MergedPatientEntry> {
-        val candidates = mutableListOf<CandidatePair>()
+    internal fun evaluateCrossPagePair(
+        u: SourcePatientRow,
+        p: SourcePatientRow,
+        usgIdx: Int,
+        pathIdx: Int,
+        matchMode: ScanMatchMode = ScanMatchMode.NORMAL,
+        differentPersonKeys: Set<String> = emptySet()
+    ): CandidatePair? {
+        val compactU = ExistingEntryMatcher.compactNameKey(u.rawPatientName)
+        val compactP = ExistingEntryMatcher.compactNameKey(p.rawPatientName)
+        if (compactU.isEmpty() || compactP.isEmpty()) return null
 
-        for (uIdx in usgRows.indices) {
-            val u = usgRows[uIdx]
-            if (RegisterMatcher.normalizeToken(u.rawPatientName).isEmpty()) continue
-            for (pIdx in pathRows.indices) {
-                val p = pathRows[pIdx]
-                if (RegisterMatcher.normalizeToken(p.rawPatientName).isEmpty()) continue
-                if (!doctorsMatchForMerge(u.doctorMatch, p.doctorMatch)) continue
+        val uSideKey = ExistingEntryMatcher.sideIdentityKey(
+            u.rawPatientName,
+            u.parsedAge,
+            ExistingEntryMatcher.doctorIdentityKey(u.doctorMatch, u.rawDoctorName)
+        )
+        val pSideKey = ExistingEntryMatcher.sideIdentityKey(
+            p.rawPatientName,
+            p.parsedAge,
+            ExistingEntryMatcher.doctorIdentityKey(p.doctorMatch, p.rawDoctorName)
+        )
+        if (DifferentPersonPair.canonicalKey(uSideKey, pSideKey) in differentPersonKeys) {
+            return null
+        }
 
-                val nameSim = RegisterMatcher.similarityRatio(u.rawPatientName, p.rawPatientName)
-                if (nameSim < 0.72) continue
+        val doctorSame = doctorsMatchForMerge(u.doctorMatch, p.doctorMatch)
+        if (matchMode != ScanMatchMode.LOOSE && !doctorSame) return null
 
-                val ageU = u.parsedAge
-                val ageP = p.parsedAge
-                val ageCompatible = ageU == null || ageP == null || ageU == ageP
-                val ageDiff = if (ageU != null && ageP != null) abs(ageU - ageP) else 0
+        val namesEqual = compactU == compactP
+        val nameSim = if (namesEqual) 1.0 else RegisterMatcher.similarityRatio(u.rawPatientName, p.rawPatientName)
+        if (nameSim < 0.72) return null
 
-                if (nameSim >= 0.85 && ageCompatible) {
-                    candidates.add(
-                        CandidatePair(
-                            usgIdx = uIdx,
-                            pathIdx = pIdx,
-                            kind = PairFitKind.CONFIDENT,
-                            nameSimilarity = nameSim,
-                            ageDiff = ageDiff,
-                            reason = null
-                        )
+        val ageU = u.parsedAge
+        val ageP = p.parsedAge
+        val ageExactEqual = ageU == ageP
+        val ageCompatible = ageU == null || ageP == null || ageU == ageP
+        val ageDiff = if (ageU != null && ageP != null) abs(ageU - ageP) else 0
+
+        val reasonLine = buildString {
+            append(if (namesEqual) "Name same" else "Name close (${p.rawPatientName.trim()} / ${u.rawPatientName.trim()})")
+            append(", ")
+            when {
+                ageU != null && ageP != null && ageU == ageP -> append("age same")
+                ageU == null || ageP == null -> append("age missing")
+                else -> append("age differs by $ageDiff")
+            }
+            append(", ")
+            append(if (doctorSame) "doctor same" else "doctor different")
+        }
+
+        return when (matchMode) {
+            ScanMatchMode.STRICT -> {
+                if (doctorSame && namesEqual && ageExactEqual) {
+                    CandidatePair(
+                        usgIdx = usgIdx,
+                        pathIdx = pathIdx,
+                        kind = PairFitKind.CONFIDENT,
+                        nameSimilarity = nameSim,
+                        ageDiff = 0,
+                        reason = null,
+                        mergeReasonLine = reasonLine
                     )
-                } else if (
-                    (nameSim in 0.72..<0.85 && ageDiff <= 2) ||
-                    (nameSim >= 0.85 && ageDiff in 1..2)
+                } else {
+                    null
+                }
+            }
+            ScanMatchMode.NORMAL -> {
+                if (doctorSame && nameSim >= 0.85 && ageCompatible) {
+                    CandidatePair(
+                        usgIdx = usgIdx,
+                        pathIdx = pathIdx,
+                        kind = PairFitKind.CONFIDENT,
+                        nameSimilarity = nameSim,
+                        ageDiff = ageDiff,
+                        reason = null,
+                        mergeReasonLine = reasonLine
+                    )
+                } else if (doctorSame && (
+                        (nameSim in 0.72..<0.85 && ageDiff <= 2) ||
+                            (nameSim >= 0.85 && ageDiff in 1..2)
+                        )
                 ) {
-                    val reason = buildString {
+                    val checkDesc = buildString {
                         if (nameSim < 0.85) append("Similar name (${u.rawPatientName} / ${p.rawPatientName})")
                         if (ageDiff in 1..2) {
                             if (isNotEmpty()) append("; ")
                             append("Age ${u.rawAge} vs ${p.rawAge}")
                         }
-                    }
-                    candidates.add(
-                        CandidatePair(
-                            usgIdx = uIdx,
-                            pathIdx = pIdx,
-                            kind = PairFitKind.UNCERTAIN,
-                            nameSimilarity = nameSim,
-                            ageDiff = ageDiff,
-                            reason = reason.ifBlank { "Possible match" }
-                        )
+                    }.ifBlank { "Possible match" }
+                    CandidatePair(
+                        usgIdx = usgIdx,
+                        pathIdx = pathIdx,
+                        kind = PairFitKind.UNCERTAIN,
+                        nameSimilarity = nameSim,
+                        ageDiff = ageDiff,
+                        reason = checkDesc,
+                        mergeReasonLine = reasonLine
+                    )
+                } else {
+                    null
+                }
+            }
+            ScanMatchMode.LOOSE -> {
+                if (doctorSame && nameSim >= 0.85 && ageCompatible) {
+                    CandidatePair(
+                        usgIdx = usgIdx,
+                        pathIdx = pathIdx,
+                        kind = PairFitKind.CONFIDENT,
+                        nameSimilarity = nameSim,
+                        ageDiff = ageDiff,
+                        reason = null,
+                        mergeReasonLine = reasonLine
+                    )
+                } else {
+                    val checkDesc = buildString {
+                        if (!doctorSame) append("Loose match: doctor different")
+                        if (!namesEqual) {
+                            if (isNotEmpty()) append("; ")
+                            append("Similar name (${u.rawPatientName} / ${p.rawPatientName})")
+                        }
+                        if (ageDiff > 0) {
+                            if (isNotEmpty()) append("; ")
+                            append("Age ${u.rawAge} vs ${p.rawAge}")
+                        } else if (ageU == null || ageP == null) {
+                            if (isNotEmpty()) append("; ")
+                            append("Age missing")
+                        }
+                    }.ifBlank { "Loose match — Check" }
+                    CandidatePair(
+                        usgIdx = usgIdx,
+                        pathIdx = pathIdx,
+                        kind = PairFitKind.UNCERTAIN,
+                        nameSimilarity = nameSim,
+                        ageDiff = ageDiff,
+                        reason = checkDesc,
+                        mergeReasonLine = reasonLine
                     )
                 }
             }
         }
+    }
 
-        // Greedy optimal pairing: confident first, then highest similarity, lowest age diff
+    fun mergeRegisterRows(
+        usgRows: List<SourcePatientRow>,
+        pathRows: List<SourcePatientRow>,
+        matchMode: ScanMatchMode = ScanMatchMode.NORMAL,
+        differentPersonKeys: Set<String> = emptySet()
+    ): List<MergedPatientEntry> {
+        val candidates = mutableListOf<CandidatePair>()
+        for (uIdx in usgRows.indices) {
+            val u = usgRows[uIdx]
+            for (pIdx in pathRows.indices) {
+                val p = pathRows[pIdx]
+                evaluateCrossPagePair(
+                    u = u,
+                    p = p,
+                    usgIdx = uIdx,
+                    pathIdx = pIdx,
+                    matchMode = matchMode,
+                    differentPersonKeys = differentPersonKeys
+                )?.let(candidates::add)
+            }
+        }
+
         val sortedPairs = candidates.sortedWith(
             compareBy<CandidatePair> { if (it.kind == PairFitKind.CONFIDENT) 0 else 1 }
                 .thenByDescending { it.nameSimilarity }
@@ -260,7 +617,8 @@ object RegisterMerger {
                             first = u,
                             second = p,
                             needsCheck = false,
-                            checkReason = null
+                            checkReason = null,
+                            mergeReason = pair.mergeReasonLine
                         )
                     )
                 }
@@ -290,17 +648,26 @@ object RegisterMerger {
         return result
     }
 
-    fun singleSourceToMerged(source: SourcePatientRow): MergedPatientEntry {
+    fun singleSourceToMerged(
+        source: SourcePatientRow,
+        sameNameCheck: Boolean = false,
+        removedDuplicateTestNames: List<String> = emptyList()
+    ): MergedPatientEntry {
+        val clean = dedupeTests(source.tests)
+        val dropped = (removedDuplicateTestNames + clean.droppedNames).distinct()
         return MergedPatientEntry(
             patientName = source.rawPatientName.trim(),
             age = source.parsedAge?.toString() ?: source.rawAge.trim(),
             gender = null,
             rawDoctorName = source.rawDoctorName,
             doctorMatch = source.doctorMatch,
-            tests = source.tests.map { it.copy() },
+            tests = clean.tests.map { it.copy() },
             needsCheck = false,
             checkReason = null,
-            sourceRows = listOf(source)
+            mergeReason = null,
+            removedDuplicateTestNames = dropped,
+            sameNameCheck = sameNameCheck,
+            sourceRows = listOf(source.copy(tests = clean.tests))
         )
     }
 
@@ -334,19 +701,28 @@ object RegisterMerger {
         existingEntries: List<com.example.data.local.entity.PatientEntryWithDetails>,
         entryDate: String,
         lockedMonths: Set<String> = emptySet(),
-        autoMergeEnabled: Boolean = true
+        autoMergeEnabled: Boolean = true,
+        matchMode: ScanMatchMode = ScanMatchMode.NORMAL,
+        differentPersonKeys: Set<String> = emptySet()
     ): MergeAllPlanResult {
         val sources = preMergeEntries.map { toSourceRow(it) }
         val usgSources = sources.filter { it.pageType == RegisterPageType.USG }
         val pathSources = sources.filter { it.pageType == RegisterPageType.PATHOLOGY }
-        val crossMerged = mergeRegisterRows(usgSources, pathSources)
+        val crossMerged = mergeRegisterRows(
+            usgRows = usgSources,
+            pathRows = pathSources,
+            matchMode = matchMode,
+            differentPersonKeys = differentPersonKeys
+        )
         val matched = ExistingEntryMatcher.matchReviewRows(
             reviewEntries = crossMerged,
             existingEntries = existingEntries,
             entryDate = entryDate,
             lockedMonths = lockedMonths,
             autoMergeEnabled = autoMergeEnabled,
-            applyDefaultAction = true
+            applyDefaultAction = true,
+            matchMode = matchMode,
+            differentPersonKeys = differentPersonKeys
         )
         val crossCount = matched.count { it.canSplit }
         val existingMergeCount = matched.count {
@@ -375,7 +751,8 @@ object RegisterMerger {
         first: SourcePatientRow,
         second: SourcePatientRow,
         needsCheck: Boolean = false,
-        checkReason: String? = null
+        checkReason: String? = null,
+        mergeReason: String? = null
     ): MergedPatientEntry {
         val chosenName = first.rawPatientName.trim().ifBlank { second.rawPatientName.trim() }
         val chosenAge = first.parsedAge?.toString()
@@ -389,15 +766,19 @@ object RegisterMerger {
             second.doctorMatch is DoctorMatchResult.ChooseDoctor -> second.doctorMatch
             else -> first.doctorMatch
         }
+        val rawCombinedTests = (first.tests + second.tests).map { it.copy(lineId = UUID.randomUUID().toString()) }
+        val deduped = dedupeTests(rawCombinedTests)
         return MergedPatientEntry(
             patientName = chosenName,
             age = chosenAge,
             gender = null,
             rawDoctorName = first.rawDoctorName.ifBlank { second.rawDoctorName },
             doctorMatch = chosenDoctor,
-            tests = (first.tests + second.tests).map { it.copy(lineId = UUID.randomUUID().toString()) },
+            tests = deduped.tests,
             needsCheck = needsCheck,
             checkReason = checkReason,
+            mergeReason = mergeReason,
+            removedDuplicateTestNames = deduped.droppedNames,
             sourceRows = listOf(first, second)
         )
     }
@@ -407,7 +788,11 @@ object RegisterMerger {
         return entry.sourceRows.map { src -> singleSourceToMerged(src) }
     }
 
-    fun mergeTwoEntries(primary: MergedPatientEntry, secondary: MergedPatientEntry): MergedPatientEntry {
+    fun mergeTwoEntries(
+        primary: MergedPatientEntry,
+        secondary: MergedPatientEntry,
+        mergeReason: String? = null
+    ): MergedPatientEntry {
         val combinedName = primary.patientName.ifBlank { secondary.patientName }
         val combinedAge = primary.age.ifBlank { secondary.age }
         val combinedGender = primary.gender ?: secondary.gender
@@ -417,16 +802,40 @@ object RegisterMerger {
             primary.doctorMatch is DoctorMatchResult.Self -> primary.doctorMatch
             else -> secondary.doctorMatch
         }
-        val combinedSources = primary.sourceRows + secondary.sourceRows
+        val combinedSources = primary.sourceRows.ifEmpty { listOf(toSourceRow(primary)) } +
+            secondary.sourceRows.ifEmpty { listOf(toSourceRow(secondary)) }
+        val deduped = dedupeTests(primary.tests + secondary.tests)
+        val combinedDropped = (primary.removedDuplicateTestNames + secondary.removedDuplicateTestNames + deduped.droppedNames).distinct()
+        val keptReceivedPaise = primary.receivedTotalPaise ?: secondary.receivedTotalPaise
+        val keptReceivedText = if (primary.receivedTotalPaise != null) {
+            primary.receivedTotalText
+        } else if (secondary.receivedTotalPaise != null) {
+            secondary.receivedTotalText
+        } else {
+            ""
+        }
+        val combinedMode = if (primary.receivedTotalPaise != null) {
+            primary.allocationMode
+        } else {
+            secondary.allocationMode
+        }
+        val combinedLocked = primary.lockedLineIds + secondary.lockedLineIds
         return primary.copy(
             patientName = combinedName,
             age = combinedAge,
             gender = combinedGender,
             doctorMatch = combinedDoctor,
-            tests = primary.tests + secondary.tests,
+            tests = deduped.tests,
             needsCheck = false,
             checkReason = null,
-            sourceRows = combinedSources
-        )
+            mergeReason = mergeReason ?: primary.mergeReason,
+            removedDuplicateTestNames = combinedDropped,
+            sameNameCheck = false,
+            sourceRows = combinedSources,
+            receivedTotalText = keptReceivedText,
+            receivedTotalPaise = keptReceivedPaise,
+            allocationMode = combinedMode,
+            lockedLineIds = combinedLocked
+        ).reapplyPriceAllocation(showResplitNoteIfActive = keptReceivedPaise != null)
     }
 }

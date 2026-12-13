@@ -583,17 +583,19 @@ class ScanMergeStepTest {
         composeRule.onNodeWithTag("scan_merge_step_card").assertIsDisplayed()
         composeRule.onNodeWithTag("scan_pre_merge_summary_text")
             .assertTextContains("Read 4 rows (USG 2, Pathology 2)", substring = true)
-        composeRule.onNodeWithTag("scan_merge_all_matches_btn").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("scan_open_merge_preview_btn").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("merge_preview_apply_btn").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
 
-        // Now Undo merge all & Merged (USG + Pathology) badge & Check filter chip work
+        // Now Undo merge all & Merged (USG + PATH) badge & Check filter chip work
         composeRule.onNodeWithTag("scan_register_list")
             .performScrollToNode(hasTestTag("scan_undo_merge_all_btn"))
         composeRule.onNodeWithTag("scan_undo_merge_all_btn").assertIsDisplayed()
 
         composeRule.onNodeWithTag("scan_register_list")
-            .performScrollToNode(hasText("Merged (USG + Pathology)"))
-        composeRule.onNodeWithText("Merged (USG + Pathology)", useUnmergedTree = true).assertIsDisplayed()
+            .performScrollToNode(hasText("Merged (USG + PATH)"))
+        composeRule.onNodeWithText("Merged (USG + PATH)", useUnmergedTree = true).assertIsDisplayed()
 
         composeRule.onNodeWithTag("scan_register_list")
             .performScrollToNode(hasTestTag("scan_filter_chips_row"))

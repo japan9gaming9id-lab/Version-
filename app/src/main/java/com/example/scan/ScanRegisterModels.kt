@@ -11,6 +11,23 @@ enum class PageReadStatus {
     ERROR
 }
 
+enum class ScanMatchMode {
+    STRICT,
+    NORMAL,
+    LOOSE
+}
+
+data class DifferentPersonPair(
+    val pairKey: String,
+    val displayLabel: String
+) {
+    companion object {
+        fun canonicalKey(sideAKey: String, sideBKey: String): String {
+            return if (sideAKey <= sideBKey) "$sideAKey||$sideBKey" else "$sideBKey||$sideAKey"
+        }
+    }
+}
+
 data class RegisterPagePhoto(
     val id: String,
     val uriString: String,
@@ -18,11 +35,15 @@ data class RegisterPagePhoto(
     val rotationDegrees: Int = 0,
     val splitPage: Boolean = false,
     val cropRect: NormalizedCropRect? = null,
+    val imageHash: String? = null,
     val status: PageReadStatus = PageReadStatus.PENDING,
     val errorMessage: String? = null,
     val errorDetail: GeminiScanErrorDetail? = null,
     val extractedRows: List<GeminiRegisterRow> = emptyList(),
     val readRowCount: Int = 0,
+    val rawReadCount: Int = 0,
+    val duplicatesJoinedCount: Int = 0,
+    val joinedDroppedTestNames: List<List<String>> = emptyList(),
     val rawReplyInfo: GeminiRawReplyInfo? = null,
     val isOfflineRead: Boolean = false,
     val isLowConfidence: Boolean = false,
@@ -65,10 +86,44 @@ enum class ScanMergeStepState {
 enum class ScanReviewFilter {
     ALL,
     MERGED,
+    NOT_MERGED,
     CHECK,
-    SINGLE_PAGE,
     ALREADY_ENTERED
 }
+
+enum class ProposedMergeType {
+    ACROSS_PAGES,
+    INTO_EXISTING
+}
+
+data class ProposedMergeCard(
+    val proposalId: String,
+    val type: ProposedMergeType,
+    val primaryEntryId: String,
+    val secondaryEntryId: String? = null,
+    val targetExistingEntryId: String? = null,
+    val targetSerialNo: Int? = null,
+    val pairKey: String,
+    val differentPersonDisplayLabel: String,
+    val leftName: String,
+    val leftAge: String,
+    val leftDoctor: String,
+    val leftTags: List<RegisterPageType>,
+    val rightName: String,
+    val rightAge: String,
+    val rightDoctor: String,
+    val rightTags: List<RegisterPageType>,
+    val reasonLine: String,
+    val isUnsure: Boolean,
+    val isChecked: Boolean,
+    val isMonthLocked: Boolean = false,
+    val afterMergeTestCount: Int,
+    val afterMergeUsgCount: Int,
+    val afterMergePathCount: Int,
+    val afterMergeTotalPaise: Long,
+    val duplicateTestsRemovedCount: Int = 0,
+    val duplicateTestsRemovedNames: List<String> = emptyList()
+)
 
 data class ScanMergePreviewCounts(
     val totalReadRows: Int = 0,
@@ -77,18 +132,22 @@ data class ScanMergePreviewCounts(
     val crossPageMergeCount: Int = 0,
     val existingMergeCount: Int = 0,
     val checkNeededCount: Int = 0
-)
+) {
+    val totalProposedCount: Int get() = crossPageMergeCount + existingMergeCount
+}
 
 data class ScanSaveSummary(
     val newCount: Int,
     val mergedCount: Int,
-    val skippedCount: Int
+    val skippedCount: Int,
+    val repeatedTestsRemovedCount: Int = 0
 )
 
 data class ScanRegisterUiState(
     val entryDate: String = DateUtils.todayIso(),
     val isDateValid: Boolean = true,
     val isOfflineMode: Boolean = true,
+    val matchMode: ScanMatchMode = ScanMatchMode.NORMAL,
     val usgPages: List<RegisterPagePhoto> = emptyList(),
     val pathologyPages: List<RegisterPagePhoto> = emptyList(),
     val isReading: Boolean = false,
@@ -101,6 +160,14 @@ data class ScanRegisterUiState(
     val mergeStepState: ScanMergeStepState = ScanMergeStepState.NONE,
     val activeFilter: ScanReviewFilter = ScanReviewFilter.ALL,
     val mergePreviewCounts: ScanMergePreviewCounts = ScanMergePreviewCounts(),
+    val proposedMerges: List<ProposedMergeCard> = emptyList(),
+    val isMergePreviewOpen: Boolean = false,
+    val lastMergeResultMessage: String? = null,
+    val newMergeBannerPatientName: String? = null,
+    val newMergeBannerRowCount: Int = 0,
+    val selectedMergeRowIds: Set<String> = emptySet(),
+    val duplicatePhotoWarning: String? = null,
+    val differentPersonPairs: List<DifferentPersonPair> = emptyList(),
     val hasReadAtLeastOnce: Boolean = false,
     val isSaving: Boolean = false,
     val savedSummary: ScanSaveSummary? = null,
@@ -125,6 +192,13 @@ data class ScanRegisterUiState(
     val mergeEntryCount: Int get() = reviewEntries.count { it.isMergeAction }
     val skipEntryCount: Int get() = reviewEntries.count { it.isSkippedAction }
     val actionableCount: Int get() = newEntryCount + mergeEntryCount
+    val mergedCount: Int get() = reviewEntries.count { it.isCrossPageMerged || it.isMergeAction || it.canSplit }
+    val notMergedCount: Int get() = reviewEntries.size - mergedCount
+    val repeatedTestsRemovedCount: Int
+        get() = reviewEntries.sumOf { entry ->
+            entry.removedDuplicateTestNames.size +
+                if (entry.isMergeAction) entry.existingMatch.duplicateLineIds.size else 0
+        }
     val unresolvedUnsureCount: Int
         get() = reviewEntries.count { it.unresolvedUnsureMatch || it.unresolvedCrossPageCheck }
     val hasPendingMergeCandidates: Boolean
@@ -146,6 +220,7 @@ data class ScanRegisterUiState(
     val activeColumnSetupType: RegisterPageType? get() = pendingColumnSetupQueue.firstOrNull()
     val filteredReviewEntries: List<MergedPatientEntry>
         get() = reviewEntries.filter { it.matchesFilter(activeFilter) }
+    val isManualSelectionMode: Boolean get() = selectedMergeRowIds.isNotEmpty()
 
     fun countForFilter(filter: ScanReviewFilter): Int =
         reviewEntries.count { it.matchesFilter(filter) }
@@ -161,13 +236,14 @@ data class ScanRegisterUiState(
 }
 
 fun MergedPatientEntry.matchesFilter(filter: ScanReviewFilter): Boolean {
+    val isMerged = isCrossPageMerged || isMergeAction || canSplit
     return when (filter) {
         ScanReviewFilter.ALL -> true
-        ScanReviewFilter.MERGED -> isCrossPageMerged || isMergeAction || canSplit
-        ScanReviewFilter.CHECK -> hasProblem || needsCheck || existingMatch.classification == com.example.domain.ExistingMatchClassification.UNSURE
-        ScanReviewFilter.SINGLE_PAGE -> !canSplit && !isCrossPageMerged
+        ScanReviewFilter.MERGED -> isMerged
+        ScanReviewFilter.NOT_MERGED -> !isMerged
+        ScanReviewFilter.CHECK -> hasProblem || needsCheck || sameNameCheck ||
+            existingMatch.classification == com.example.domain.ExistingMatchClassification.UNSURE
         ScanReviewFilter.ALREADY_ENTERED -> existingMatch.classification == com.example.domain.ExistingMatchClassification.TRUE_DUPLICATE ||
             existingMatch.duplicateLineIds.isNotEmpty()
     }
 }
-

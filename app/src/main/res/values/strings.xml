@@ -428,7 +428,7 @@
     <!-- Auto-Merge Same Patient & Duplicate Entries Cleanup -->
     <string name="auto_merge_same_patient_title">Auto-merge same patient on same date</string>
     <string name="auto_merge_same_patient_sub">Same date, patient, and doctor combine into one entry keeping the lowest serial</string>
-    <string name="scan_badge_will_merge_serial_fmt">Will merge into Serial #%1$d</string>
+    <string name="scan_badge_will_merge_serial_fmt">Into Serial #%1$d</string>
     <string name="scan_will_skip_repeated_fmt">Will skip repeated: %1$s</string>
     <string name="scan_pick_target_hint">Multiple matches found. Tap a serial chip above, or choose Save as new / Skip.</string>
     <string name="merge_choice_dialog_title">Same Patient Exists Today</string>
@@ -548,16 +548,17 @@
     <string name="month_locked_badge">Locked</string>
 
     <!-- Scan Merge All Step & Filters -->
-    <string name="scan_pre_merge_summary_fmt">Read %1$d rows (USG %2$d, Pathology %3$d). Matches found: %4$d to merge across pages, %5$d to merge into existing entries, %6$d need checking.</string>
+    <string name="scan_pre_merge_summary_fmt">Read %1$d rows (USG %2$d, Pathology %3$d). Matches found: %4$d across pages, %5$d into existing entries, %6$d need checking.</string>
     <string name="scan_skip_merge_review_as_is">Skip merge, review as is</string>
     <string name="scan_undo_merge_all">Undo merge all</string>
     <string name="scan_merge_step_merged_fmt">Merged into %1$d rows</string>
     <string name="scan_merge_step_skipped_fmt">Merge skipped — reviewing %1$d rows as read</string>
-    <string name="scan_badge_merged_usg_path">Merged (USG + Pathology)</string>
+    <string name="scan_badge_merged_usg_path">Merged (USG + PATH)</string>
     <string name="scan_badge_merged">Merged</string>
     <string name="scan_badge_skipped">Skipped</string>
     <string name="scan_filter_all">All</string>
     <string name="scan_filter_merged">Merged</string>
+    <string name="scan_filter_not_merged">Not merged</string>
     <string name="scan_filter_check">Check</string>
     <string name="scan_filter_single_page">Single page only</string>
     <string name="scan_filter_already_entered">Already entered</string>
@@ -565,6 +566,57 @@
     <string name="scan_filter_show_all">Show All</string>
     <string name="scan_source_page_usg">USG</string>
     <string name="scan_source_page_path">PATH</string>
+    <string name="scan_duplicate_photo_warning">This photo is already added</string>
+    <string name="scan_read_ok_joined_fmt">Read %1$d rows, %2$d duplicates joined</string>
+    <string name="scan_same_name_check">Same name, check</string>
+    <string name="scan_repeated_test_removed_one_fmt">1 repeated test removed: %1$s</string>
+    <string name="scan_repeated_tests_removed_many_fmt">%1$d repeated tests removed: %2$s</string>
+    <string name="scan_merge_preview_btn">Merge</string>
+    <string name="scan_merge_preview_title">Merge Preview</string>
+    <string name="scan_merge_type_across_pages">Across pages</string>
+    <string name="scan_merge_type_into_existing_fmt">Into existing Serial #%1$d</string>
+    <string name="scan_preview_after_merge_fmt">After merge: %1$d tests (USG %2$d + PATH %3$d), total %4$s</string>
+    <string name="scan_different_person">Different person</string>
+    <string name="scan_merge_selected_btn">Merge selected</string>
+    <string name="scan_no_proposals_msg">No merge suggestions right now. Long-press rows to merge manually.</string>
+    <string name="scan_merged_not_merged_counter_fmt">Merged: %1$d, Not merged: %2$d</string>
+    <string name="scan_merge_these_n_fmt">Merge these %1$d</string>
+    <string name="scan_manual_merge_title">Pick patient details to keep</string>
+    <string name="scan_move_test_to">Move test to…</string>
+    <string name="scan_move_test_dialog_title">Move test to which row?</string>
+    <string name="scan_empty_row_remove_prompt">Empty, remove?</string>
+    <string name="scan_match_mode_label">Match</string>
+    <string name="scan_match_mode_strict">Strict</string>
+    <string name="scan_match_mode_normal">Normal</string>
+    <string name="scan_match_mode_loose">Loose</string>
+    <string name="scan_recheck_merges_btn">Re-check merges</string>
+    <string name="scan_new_merge_banner_fmt">New merge possible: %1$s (%2$d rows).</string>
+    <string name="scan_review_action">Review</string>
+    <string name="scan_memory_diff_people_fmt">Marked different people: %1$d</string>
+    <string name="scan_memory_remove_pair">Forget</string>
+    <string name="scan_save_summary_v2_fmt">%1$d new entries, %2$d merged, %3$d skipped, %4$d repeated tests removed</string>
+    <string name="scan_save_confirm_summary_v2_fmt">Save %1$d new entries, %2$d merged, %3$d skipped, %4$d repeated tests removed for %5$s?</string>
+
+    <!-- Total Amount Received Auto-Split -->
+    <string name="list_total_fmt">List total %1$s</string>
+    <string name="total_amount_received_label">Total amount received (₹)</string>
+    <string name="total_amount_received_hint">Empty = keep list prices</string>
+    <string name="split_mode_proportional">Proportional</string>
+    <string name="split_mode_manual_lock">Manual lock</string>
+    <string name="reset_to_list_prices">Reset to list prices</string>
+    <string name="discount_amount_fmt">Discount %1$s</string>
+    <string name="overcharge_warning">Received more than list price</string>
+    <string name="commission_on_received_fmt">Commission %1$s (on amount received)</string>
+    <string name="total_cannot_be_negative">Total cannot be negative</string>
+    <string name="locked_prices_exceed_total">Locked prices exceed total</string>
+    <string name="zero_received_confirm_title">Save as free (₹0)?</string>
+    <string name="zero_received_confirm_msg">Total amount received is ₹0. Save this entry with adjusted prices equal to ₹0?</string>
+    <string name="scan_zero_received_confirm_msg_fmt">%1$d row(s) have Total received ₹0 (free). Save them with ₹0?</string>
+    <string name="apply_discount_all_rows_label">Apply % discount to all rows</string>
+    <string name="apply_btn">Apply</string>
+    <string name="lock_price_cd">Lock price</string>
+    <string name="unlock_price_cd">Unlock price</string>
+    <string name="price_locked_tag">Locked</string>
 
     <!-- General -->
     <string name="ok">OK</string>

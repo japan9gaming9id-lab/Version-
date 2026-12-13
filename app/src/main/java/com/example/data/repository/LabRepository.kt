@@ -38,6 +38,7 @@ import com.example.domain.NewEntryFormExistingMatch
 import com.example.domain.NormalizeAutoPreview
 import com.example.domain.NormalizeAutoResult
 import com.example.domain.PatientLedgerPlanner
+import com.example.domain.PriceAllocationMode
 import com.example.domain.SerialManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -95,6 +96,20 @@ data class DoctorBalanceSummary(
     val entryCount: Int
 )
 
+data class PriceAdjustAuditLine(
+    val testName: String,
+    val oldPricePaise: Long,
+    val newPricePaise: Long,
+    val commissionPaise: Long
+)
+
+data class PriceAdjustmentAuditInfo(
+    val listTotalPaise: Long,
+    val receivedTotalPaise: Long,
+    val allocationMode: PriceAllocationMode,
+    val lines: List<PriceAdjustAuditLine> = emptyList()
+)
+
 data class EntrySaveRequest(
     val existingEntryId: String? = null,
     val entryDate: String,
@@ -109,7 +124,8 @@ data class EntrySaveRequest(
     val manualOverrideValue: Long,
     val notes: String = "",
     val payCommissionNow: Boolean? = null,
-    val autoPayMethod: PaymentMethod? = null
+    val autoPayMethod: PaymentMethod? = null,
+    val priceAdjustment: PriceAdjustmentAuditInfo? = null
 )
 
 data class EntrySaveResult(
@@ -127,6 +143,7 @@ data class EntryTestDraft(
     val department: TestDepartment = TestDepartment.USG,
     val catalogPricePaise: Long,
     val entryPricePaise: Long,
+    val listPricePaise: Long = entryPricePaise,
     val manualCommissionType: CommissionRateType = CommissionRateType.NONE,
     val manualCommissionValue: Long = 0L
 )
@@ -137,7 +154,8 @@ data class EntryMergeRequest(
     val incomingGender: Gender? = null,
     val incomingMobile: String = "",
     val payCommissionNow: Boolean? = null,
-    val autoPayMethod: PaymentMethod? = null
+    val autoPayMethod: PaymentMethod? = null,
+    val priceAdjustment: PriceAdjustmentAuditInfo? = null
 )
 
 data class EntryMergeResult(
@@ -454,7 +472,8 @@ class LabRepository(private val db: AppDatabase) {
                         incomingGender = request.patientGender,
                         incomingMobile = request.patientMobile,
                         payCommissionNow = request.payCommissionNow,
-                        autoPayMethod = request.autoPayMethod
+                        autoPayMethod = request.autoPayMethod,
+                        priceAdjustment = request.priceAdjustment
                     ),
                     now = now
                 )
@@ -490,7 +509,8 @@ class LabRepository(private val db: AppDatabase) {
                                 incomingGender = request.patientGender,
                                 incomingMobile = request.patientMobile,
                                 payCommissionNow = request.payCommissionNow,
-                                autoPayMethod = request.autoPayMethod
+                                autoPayMethod = request.autoPayMethod,
+                                priceAdjustment = request.priceAdjustment
                             ),
                             now = now
                         )
@@ -850,6 +870,7 @@ class LabRepository(private val db: AppDatabase) {
 
         val entryId = existing.entry.id
         val newTestEntities = filteredDrafts.map { draft ->
+            val adjustedPrice = draft.entryPricePaise.coerceAtLeast(0L)
             EntryTestEntity(
                 id = UUID.randomUUID().toString(),
                 entryId = entryId,
@@ -859,7 +880,8 @@ class LabRepository(private val db: AppDatabase) {
                 levelSnapshot = draft.level,
                 departmentSnapshot = draft.department,
                 catalogPricePaise = draft.catalogPricePaise,
-                entryPricePaise = draft.entryPricePaise.coerceAtLeast(0L),
+                entryPricePaise = adjustedPrice,
+                listPricePaise = draft.listPricePaise.coerceAtLeast(0L),
                 updatedAt = now
             )
         }
@@ -961,6 +983,23 @@ class LabRepository(private val db: AppDatabase) {
                 }.toString()
             )
         )
+        request.priceAdjustment?.let { adj ->
+            auditDao.insert(
+                AuditLogEntity(
+                    action = AuditAction.PRICE_ADJUST,
+                    entityType = "PATIENT_ENTRY",
+                    entityId = entryId,
+                    summary = "Price split on Serial #${existing.entry.serialNo} (${existing.entry.patientName}): List ${MoneyUtils.formatPaise(adj.listTotalPaise)} -> Received ${MoneyUtils.formatPaise(adj.receivedTotalPaise)} (${adj.allocationMode.name})",
+                    snapshotJson = buildPriceAdjustSnapshotJson(
+                        entryId = entryId,
+                        serialNo = existing.entry.serialNo,
+                        info = adj,
+                        drafts = filteredDrafts,
+                        commByDraftId = resultByDraft
+                    )
+                )
+            )
+        }
 
         val syncedAutoPayment = syncAutoPaymentInsideTx(
             entry = updatedEntry,
@@ -1096,6 +1135,7 @@ class LabRepository(private val db: AppDatabase) {
                 departmentSnapshot = draft.department,
                 catalogPricePaise = draft.catalogPricePaise,
                 entryPricePaise = draft.entryPricePaise.coerceAtLeast(0L),
+                listPricePaise = draft.listPricePaise.coerceAtLeast(0L),
                 updatedAt = now
             )
         }
@@ -1163,6 +1203,23 @@ class LabRepository(private val db: AppDatabase) {
                     )
                 )
             }
+        }
+        request.priceAdjustment?.let { adj ->
+            auditDao.insert(
+                AuditLogEntity(
+                    action = AuditAction.PRICE_ADJUST,
+                    entityType = "PATIENT_ENTRY",
+                    entityId = entryId,
+                    summary = "Price split on Serial #${entryEntity.serialNo} (${entryEntity.patientName}): List ${MoneyUtils.formatPaise(adj.listTotalPaise)} -> Received ${MoneyUtils.formatPaise(adj.receivedTotalPaise)} (${adj.allocationMode.name})",
+                    snapshotJson = buildPriceAdjustSnapshotJson(
+                        entryId = entryId,
+                        serialNo = entryEntity.serialNo,
+                        info = adj,
+                        drafts = request.tests,
+                        commByDraftId = resultByDraft
+                    )
+                )
+            )
         }
 
         val existingCounter = serialCounterDao.getForDate(request.entryDate)
@@ -1634,6 +1691,7 @@ class LabRepository(private val db: AppDatabase) {
                     val lvl = runCatching {
                         TestLevel.valueOf(t.optString("levelSnapshot", TestLevel.NORMAL.name))
                     }.getOrDefault(TestLevel.NORMAL)
+                    val ep = t.optLong("entryPricePaise", 0L)
                     add(
                         EntryTestEntity(
                             id = tid,
@@ -1644,7 +1702,8 @@ class LabRepository(private val db: AppDatabase) {
                             levelSnapshot = lvl,
                             departmentSnapshot = dept,
                             catalogPricePaise = t.optLong("catalogPricePaise", 0L),
-                            entryPricePaise = t.optLong("entryPricePaise", 0L),
+                            entryPricePaise = ep,
+                            listPricePaise = t.optLong("listPricePaise", ep),
                             updatedAt = now
                         )
                     )
@@ -2918,6 +2977,7 @@ class LabRepository(private val db: AppDatabase) {
                 put("levelSnapshot", t.levelSnapshot.name)
                 put("catalogPricePaise", t.catalogPricePaise)
                 put("entryPricePaise", t.entryPricePaise)
+                put("listPricePaise", t.listPricePaise)
             })
         }
         root.put("tests", testsArr)
@@ -2974,6 +3034,44 @@ class LabRepository(private val db: AppDatabase) {
             root.put("deletedAutoPayments", delArr)
             root.put("deletedAutoAmountPaise", deletedAutoPayments.sumOf { it.amountPaise })
         }
+        return root.toString()
+    }
+
+    private fun buildPriceAdjustSnapshotJson(
+        entryId: String,
+        serialNo: Int,
+        info: PriceAdjustmentAuditInfo,
+        drafts: List<EntryTestDraft>,
+        commByDraftId: Map<String, CommissionEngine.TestLineCommissionResult>
+    ): String {
+        val root = JSONObject()
+        root.put("entryId", entryId)
+        root.put("serialNo", serialNo)
+        root.put("listTotalPaise", info.listTotalPaise)
+        root.put("receivedTotalPaise", info.receivedTotalPaise)
+        root.put("allocationMode", info.allocationMode.name)
+        val linesArr = JSONArray()
+        if (info.lines.isNotEmpty()) {
+            info.lines.forEach { line ->
+                linesArr.put(JSONObject().apply {
+                    put("testName", line.testName)
+                    put("oldPricePaise", line.oldPricePaise)
+                    put("newPricePaise", line.newPricePaise)
+                    put("commissionPaise", line.commissionPaise)
+                })
+            }
+        } else {
+            drafts.forEach { d ->
+                val comm = commByDraftId[d.draftId]?.commissionPaise ?: 0L
+                linesArr.put(JSONObject().apply {
+                    put("testName", d.testName)
+                    put("oldPricePaise", d.listPricePaise)
+                    put("newPricePaise", d.entryPricePaise)
+                    put("commissionPaise", comm)
+                })
+            }
+        }
+        root.put("tests", linesArr)
         return root.toString()
     }
 

@@ -10,6 +10,8 @@ import com.example.domain.ExistingEntryMatcher
 import com.example.domain.ExistingMatchInfo
 import com.example.domain.MatchedTestLine
 import com.example.domain.MergedPatientEntry
+import com.example.domain.PriceAllocationMode
+import com.example.domain.RegisterMerger
 import com.example.domain.RegisterPageType
 import com.example.domain.ScanMergeAction
 import com.example.domain.SourcePatientRow
@@ -22,7 +24,9 @@ data class ScanDraftTestRow(
     val entryPricePaise: Long,
     val manualCommissionType: CommissionRateType = CommissionRateType.NONE,
     val manualCommissionValue: Long = 0L,
-    val manualCommissionInputText: String = ""
+    val manualCommissionInputText: String = "",
+    val listPricePaise: Long = entryPricePaise,
+    val isPriceLocked: Boolean = false
 )
 
 data class ScanDraftSourceRow(
@@ -51,10 +55,16 @@ data class ScanDraftEntryRow(
     val candidateDoctorIds: List<String> = emptyList(),
     val needsCheck: Boolean = false,
     val checkReason: String? = null,
+    val mergeReason: String? = null,
+    val removedDuplicateTestNames: List<String> = emptyList(),
+    val sameNameCheck: Boolean = false,
     val duplicateDismissed: Boolean = false,
     val mergeAction: ScanMergeAction? = null,
     val selectedTargetEntryId: String? = null,
     val mergeActionIsUserSelected: Boolean = false,
+    val receivedTotalText: String = "",
+    val receivedTotalPaise: Long? = null,
+    val allocationMode: PriceAllocationMode = PriceAllocationMode.PROPORTIONAL,
     val tests: List<ScanDraftTestRow> = emptyList(),
     val sourceRows: List<ScanDraftSourceRow> = emptyList()
 )
@@ -64,14 +74,15 @@ data class ScanDraftPayload(
     val payCommissionNow: Boolean,
     val rows: List<ScanDraftEntryRow>,
     val preMergeRows: List<ScanDraftEntryRow> = emptyList(),
-    val mergeStepState: ScanMergeStepState = ScanMergeStepState.NONE
+    val mergeStepState: ScanMergeStepState = ScanMergeStepState.NONE,
+    val differentPersonPairs: List<DifferentPersonPair> = emptyList()
 )
 
 /**
- * Pure-Kotlin JSON codec for scan review drafts and learned aliases (no org.json / Android runtime dependency)
- * plus duplicate-entry detection helpers.
+ * Pure-Kotlin JSON codec for scan review drafts, learned aliases, and "Different person" exclusions.
  *
- * Security/Privacy: drafts strictly store ONLY entry review fields — NEVER photo URIs/bytes or API keys.
+ * Security/Privacy: drafts strictly store ONLY entry review fields — NEVER photo URIs/bytes, API keys,
+ * and never log patient data.
  */
 object ScanDraftCodec {
 
@@ -82,14 +93,16 @@ object ScanDraftCodec {
         payCommissionNow: Boolean,
         entries: List<MergedPatientEntry>,
         preMergeEntries: List<MergedPatientEntry> = emptyList(),
-        mergeStepState: ScanMergeStepState = ScanMergeStepState.NONE
+        mergeStepState: ScanMergeStepState = ScanMergeStepState.NONE,
+        differentPersonPairs: List<DifferentPersonPair> = emptyList()
     ): ScanDraftPayload {
         return ScanDraftPayload(
             entryDate = entryDate,
             payCommissionNow = payCommissionNow,
             rows = entries.map(::toDraftEntryRow),
             preMergeRows = preMergeEntries.map(::toDraftEntryRow),
-            mergeStepState = mergeStepState
+            mergeStepState = mergeStepState,
+            differentPersonPairs = differentPersonPairs
         )
     }
 
@@ -109,11 +122,17 @@ object ScanDraftCodec {
             candidateDoctorIds = candidates,
             needsCheck = entry.needsCheck,
             checkReason = entry.checkReason,
+            mergeReason = entry.mergeReason,
+            removedDuplicateTestNames = entry.removedDuplicateTestNames,
+            sameNameCheck = entry.sameNameCheck,
             duplicateDismissed = entry.duplicateDismissed,
             mergeAction = entry.mergeAction,
             selectedTargetEntryId = entry.existingMatch.selectedTargetEntryId,
             mergeActionIsUserSelected = entry.mergeActionIsUserSelected,
-            tests = entry.tests.map(::toDraftTestRow),
+            receivedTotalText = entry.receivedTotalText,
+            receivedTotalPaise = entry.receivedTotalPaise,
+            allocationMode = entry.allocationMode,
+            tests = entry.tests.map { toDraftTestRow(it, it.lineId in entry.lockedLineIds || it.isPriceLocked) },
             sourceRows = entry.sourceRows.map(::toDraftSourceRow)
         )
     }
@@ -133,11 +152,11 @@ object ScanDraftCodec {
             matchedDoctorId = matchedDocId,
             isSelfDoctor = isSelf,
             candidateDoctorIds = candidates,
-            tests = src.tests.map(::toDraftTestRow)
+            tests = src.tests.map { toDraftTestRow(it, it.isPriceLocked) }
         )
     }
 
-    private fun toDraftTestRow(line: MatchedTestLine): ScanDraftTestRow {
+    private fun toDraftTestRow(line: MatchedTestLine, locked: Boolean = line.isPriceLocked): ScanDraftTestRow {
         return ScanDraftTestRow(
             pageType = line.pageType,
             rawTestName = line.rawTestName,
@@ -145,7 +164,9 @@ object ScanDraftCodec {
             entryPricePaise = line.entryPricePaise,
             manualCommissionType = line.manualCommissionType,
             manualCommissionValue = line.manualCommissionValue,
-            manualCommissionInputText = line.manualCommissionInputText
+            manualCommissionInputText = line.manualCommissionInputText,
+            listPricePaise = line.listPricePaise,
+            isPriceLocked = locked
         )
     }
 
@@ -180,7 +201,13 @@ object ScanDraftCodec {
                 rawDoctorName = row.rawDoctorName,
                 docById = docById
             )
-            val matchedLines = resolveTestLines(row.tests, testById)
+            val rawLines = resolveTestLines(row.tests, testById)
+            val deduped = RegisterMerger.dedupeTests(rawLines)
+            val combinedRemovedNames = if (deduped.droppedCount > 0) {
+                (row.removedDuplicateTestNames + deduped.droppedNames).distinct()
+            } else {
+                row.removedDuplicateTestNames
+            }
             val restoredSources = row.sourceRows.map { src ->
                 SourcePatientRow(
                     sourceId = src.sourceId,
@@ -197,9 +224,10 @@ object ScanDraftCodec {
                         rawDoctorName = src.rawDoctorName,
                         docById = docById
                     ),
-                    tests = resolveTestLines(src.tests, testById)
+                    tests = RegisterMerger.dedupeTests(resolveTestLines(src.tests, testById)).tests
                 )
             }
+            val restoredLockedIds = deduped.tests.filter { it.isPriceLocked }.map { it.lineId }.toSet()
             MergedPatientEntry(
                 id = row.id,
                 patientName = row.patientName,
@@ -208,15 +236,22 @@ object ScanDraftCodec {
                 patientMobile = row.patientMobile,
                 rawDoctorName = row.rawDoctorName,
                 doctorMatch = doctorMatch,
-                tests = matchedLines,
+                tests = deduped.tests,
                 needsCheck = row.needsCheck,
                 checkReason = row.checkReason,
+                mergeReason = row.mergeReason,
+                removedDuplicateTestNames = combinedRemovedNames,
+                sameNameCheck = row.sameNameCheck,
                 duplicateDismissed = row.duplicateDismissed,
                 existingMatch = ExistingMatchInfo(selectedTargetEntryId = row.selectedTargetEntryId),
                 mergeAction = row.mergeAction,
                 mergeActionIsUserSelected = row.mergeActionIsUserSelected,
-                sourceRows = restoredSources
-            )
+                sourceRows = restoredSources,
+                receivedTotalText = row.receivedTotalText,
+                receivedTotalPaise = row.receivedTotalPaise,
+                allocationMode = row.allocationMode,
+                lockedLineIds = restoredLockedIds
+            ).reapplyPriceAllocation(showResplitNoteIfActive = false)
         }
     }
 
@@ -254,16 +289,19 @@ object ScanDraftCodec {
             } else {
                 TestMatchResult.NotMatched(t.rawTestName)
             }
+            val ep = t.entryPricePaise.coerceAtLeast(0L)
             MatchedTestLine(
                 pageType = t.pageType,
                 rawTestName = t.rawTestName,
                 matchResult = matchRes,
                 matchedTest = catalogTest,
-                catalogPricePaise = catalogTest?.defaultPricePaise ?: t.entryPricePaise,
-                entryPricePaise = t.entryPricePaise.coerceAtLeast(0L),
+                catalogPricePaise = catalogTest?.defaultPricePaise ?: ep,
+                entryPricePaise = ep,
                 manualCommissionType = t.manualCommissionType,
                 manualCommissionValue = t.manualCommissionValue,
-                manualCommissionInputText = t.manualCommissionInputText
+                manualCommissionInputText = t.manualCommissionInputText,
+                listPricePaise = t.listPricePaise.coerceAtLeast(0L),
+                isPriceLocked = t.isPriceLocked
             )
         }
     }
@@ -292,6 +330,8 @@ object ScanDraftCodec {
         appendEntryRowList(sb, draft.rows)
         sb.append(",\"preMergeRows\":")
         appendEntryRowList(sb, draft.preMergeRows)
+        sb.append(",\"differentPersonPairs\":")
+        appendDifferentPersonPairs(sb, draft.differentPersonPairs)
         sb.append("}")
         return sb.toString()
     }
@@ -317,10 +357,21 @@ object ScanDraftCodec {
             sb.append("],")
             sb.append("\"needsCheck\":").append(row.needsCheck).append(",")
             sb.append("\"checkReason\":").append(row.checkReason?.let(::quote) ?: "null").append(",")
+            sb.append("\"mergeReason\":").append(row.mergeReason?.let(::quote) ?: "null").append(",")
+            sb.append("\"removedDuplicateTestNames\":[")
+            row.removedDuplicateTestNames.forEachIndexed { rIdx, rName ->
+                if (rIdx > 0) sb.append(",")
+                sb.append(quote(rName))
+            }
+            sb.append("],")
+            sb.append("\"sameNameCheck\":").append(row.sameNameCheck).append(",")
             sb.append("\"duplicateDismissed\":").append(row.duplicateDismissed).append(",")
             sb.append("\"mergeAction\":").append(row.mergeAction?.name?.let(::quote) ?: "null").append(",")
             sb.append("\"selectedTargetEntryId\":").append(row.selectedTargetEntryId?.let(::quote) ?: "null").append(",")
             sb.append("\"mergeActionIsUserSelected\":").append(row.mergeActionIsUserSelected).append(",")
+            sb.append("\"receivedTotalText\":").append(quote(row.receivedTotalText)).append(",")
+            sb.append("\"receivedTotalPaise\":").append(row.receivedTotalPaise?.toString() ?: "null").append(",")
+            sb.append("\"allocationMode\":").append(quote(row.allocationMode.name)).append(",")
             sb.append("\"tests\":")
             appendTestRowList(sb, row.tests)
             sb.append(",\"sourceRows\":[")
@@ -361,12 +412,49 @@ object ScanDraftCodec {
             sb.append("\"rawTestName\":").append(quote(test.rawTestName)).append(",")
             sb.append("\"matchedTestId\":").append(test.matchedTestId?.let(::quote) ?: "null").append(",")
             sb.append("\"entryPricePaise\":").append(test.entryPricePaise).append(",")
+            sb.append("\"listPricePaise\":").append(test.listPricePaise).append(",")
+            sb.append("\"isPriceLocked\":").append(test.isPriceLocked).append(",")
             sb.append("\"manualCommissionType\":").append(quote(test.manualCommissionType.name)).append(",")
             sb.append("\"manualCommissionValue\":").append(test.manualCommissionValue).append(",")
             sb.append("\"manualCommissionInputText\":").append(quote(test.manualCommissionInputText))
             sb.append("}")
         }
         sb.append("]")
+    }
+
+    private fun appendDifferentPersonPairs(sb: StringBuilder, pairs: List<DifferentPersonPair>) {
+        sb.append("[")
+        pairs.forEachIndexed { idx, p ->
+            if (idx > 0) sb.append(",")
+            sb.append("{")
+            sb.append("\"pairKey\":").append(quote(p.pairKey)).append(",")
+            sb.append("\"displayLabel\":").append(quote(p.displayLabel))
+            sb.append("}")
+        }
+        sb.append("]")
+    }
+
+    fun encodeDifferentPersonPairs(pairs: List<DifferentPersonPair>): String {
+        val sb = StringBuilder()
+        appendDifferentPersonPairs(sb, pairs)
+        return sb.toString()
+    }
+
+    fun decodeDifferentPersonPairs(raw: String?): List<DifferentPersonPair> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = SimpleJsonReader(raw).parseValue() as? List<*> ?: return emptyList()
+            parseDifferentPersonList(arr)
+        }.getOrDefault(emptyList())
+    }
+
+    private fun parseDifferentPersonList(rawList: List<*>?): List<DifferentPersonPair> {
+        return rawList.orEmpty().mapNotNull { item ->
+            val obj = item as? Map<*, *> ?: return@mapNotNull null
+            val key = (obj["pairKey"] as? String)?.trim().orEmpty()
+            val label = (obj["displayLabel"] as? String)?.trim().orEmpty()
+            if (key.isBlank()) null else DifferentPersonPair(pairKey = key, displayLabel = label.ifBlank { key })
+        }.distinctBy { it.pairKey }
     }
 
     fun decodeDraft(raw: String?): ScanDraftPayload? {
@@ -381,12 +469,14 @@ object ScanDraftCodec {
             val rowsList = root["rows"] as? List<*> ?: return null
             val rows = parseEntryRowList(rowsList)
             val preMergeRows = (root["preMergeRows"] as? List<*>)?.let(::parseEntryRowList).orEmpty()
+            val diffPairs = parseDifferentPersonList(root["differentPersonPairs"] as? List<*>)
             ScanDraftPayload(
                 entryDate = entryDate,
                 payCommissionNow = payNow,
                 rows = rows,
                 preMergeRows = preMergeRows,
-                mergeStepState = stepState
+                mergeStepState = stepState,
+                differentPersonPairs = diffPairs
             )
         }.getOrNull()
     }
@@ -422,6 +512,11 @@ object ScanDraftCodec {
             val mergeAction = (obj["mergeAction"] as? String)?.let {
                 runCatching { ScanMergeAction.valueOf(it) }.getOrNull()
             }
+            val removedDupNames = (obj["removedDuplicateTestNames"] as? List<*>).orEmpty().mapNotNull { it as? String }
+            val allocMode = (obj["allocationMode"] as? String)?.let {
+                runCatching { PriceAllocationMode.valueOf(it) }.getOrNull()
+            } ?: PriceAllocationMode.PROPORTIONAL
+            val recPaise = (obj["receivedTotalPaise"] as? Number)?.toLong()
             ScanDraftEntryRow(
                 id = (obj["id"] as? String).orEmpty().ifBlank { java.util.UUID.randomUUID().toString() },
                 patientName = obj["patientName"] as? String ?: "",
@@ -434,10 +529,16 @@ object ScanDraftCodec {
                 candidateDoctorIds = candidates,
                 needsCheck = obj["needsCheck"] as? Boolean ?: false,
                 checkReason = obj["checkReason"] as? String,
+                mergeReason = obj["mergeReason"] as? String,
+                removedDuplicateTestNames = removedDupNames,
+                sameNameCheck = obj["sameNameCheck"] as? Boolean ?: false,
                 duplicateDismissed = obj["duplicateDismissed"] as? Boolean ?: false,
                 mergeAction = mergeAction,
                 selectedTargetEntryId = obj["selectedTargetEntryId"] as? String,
                 mergeActionIsUserSelected = obj["mergeActionIsUserSelected"] as? Boolean ?: false,
+                receivedTotalText = obj["receivedTotalText"] as? String ?: "",
+                receivedTotalPaise = recPaise,
+                allocationMode = allocMode,
                 tests = testsList,
                 sourceRows = sourcesList
             )
@@ -453,14 +554,18 @@ object ScanDraftCodec {
             val commType = (tObj["manualCommissionType"] as? String)?.let {
                 runCatching { CommissionRateType.valueOf(it) }.getOrNull()
             } ?: CommissionRateType.NONE
+            val ep = (tObj["entryPricePaise"] as? Number)?.toLong() ?: 0L
+            val lp = (tObj["listPricePaise"] as? Number)?.toLong() ?: ep
             ScanDraftTestRow(
                 pageType = pageType,
                 rawTestName = tObj["rawTestName"] as? String ?: "",
                 matchedTestId = tObj["matchedTestId"] as? String,
-                entryPricePaise = (tObj["entryPricePaise"] as? Number)?.toLong() ?: 0L,
+                entryPricePaise = ep,
                 manualCommissionType = commType,
                 manualCommissionValue = (tObj["manualCommissionValue"] as? Number)?.toLong() ?: 0L,
-                manualCommissionInputText = tObj["manualCommissionInputText"] as? String ?: ""
+                manualCommissionInputText = tObj["manualCommissionInputText"] as? String ?: "",
+                listPricePaise = lp,
+                isPriceLocked = tObj["isPriceLocked"] as? Boolean ?: false
             )
         }
     }

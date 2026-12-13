@@ -16,6 +16,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
@@ -28,6 +29,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,9 +51,14 @@ import com.example.data.local.entity.TestCatalogEntity
 import com.example.data.model.CommissionRateType
 import com.example.data.repository.EntryMergeRequest
 import com.example.data.repository.EntryTestDraft
+import com.example.data.repository.PriceAdjustmentAuditInfo
+import com.example.domain.AllocationLineInput
+import com.example.domain.AllocationResult
 import com.example.domain.CommissionEngine
 import com.example.domain.ExistingEntryMatcher
 import com.example.domain.MoneyUtils
+import com.example.domain.PriceAllocationMode
+import com.example.domain.PriceAllocator
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.MedicoEmerald
 import com.example.ui.theme.str
@@ -83,6 +90,11 @@ fun AddTestsToEntryDialog(
             }
         )
     }
+    var receivedTotalText by remember(targetEntry.entry.id) { mutableStateOf("") }
+    var allocationMode by remember(targetEntry.entry.id) { mutableStateOf(PriceAllocationMode.PROPORTIONAL) }
+    var lockedLineIds by remember(targetEntry.entry.id) { mutableStateOf<Set<String>>(emptySet()) }
+    var resplitNote by remember(targetEntry.entry.id) { mutableStateOf<String?>(null) }
+    var pendingZeroConfirm by remember { mutableStateOf<EntryMergeRequest?>(null) }
     var payCommissionNow by remember(targetEntry.entry.id, settings.autoPayOnEntrySave) {
         mutableStateOf(settings.autoPayOnEntrySave && doctor != null)
     }
@@ -111,6 +123,93 @@ fun AddTestsToEntryDialog(
             )
         }
     }
+
+    val parsedReceivedPaise = remember(receivedTotalText) {
+        if (receivedTotalText.isBlank()) null else MoneyUtils.parseRupeesToPaise(receivedTotalText)
+    }
+    val allocationResult = remember(newTestsOnly, receivedTotalText, parsedReceivedPaise, allocationMode, lockedLineIds) {
+        if (receivedTotalText.isNotBlank() && parsedReceivedPaise == null) {
+            AllocationResult(
+                listTotalPaise = newTestsOnly.sumOf { it.listPricePaise.coerceAtLeast(0L) },
+                receivedTotalPaise = null,
+                adjustedTotalPaise = newTestsOnly.sumOf { it.entryPricePaise.coerceAtLeast(0L) },
+                discountPaise = 0L,
+                overchargePaise = 0L,
+                adjustedPricesByLineId = newTestsOnly.associate { it.draftId to it.entryPricePaise },
+                lockedLineIds = if (allocationMode == PriceAllocationMode.MANUAL_LOCK) lockedLineIds else emptySet(),
+                errorMessage = "Enter a valid amount",
+                warningMessage = null
+            )
+        } else {
+            PriceAllocator.allocateTotal(
+                lines = newTestsOnly.map { l ->
+                    AllocationLineInput(
+                        lineId = l.draftId,
+                        listPricePaise = l.listPricePaise.coerceAtLeast(0L),
+                        lockedPricePaise = if (allocationMode == PriceAllocationMode.MANUAL_LOCK && l.draftId in lockedLineIds) {
+                            l.entryPricePaise.coerceAtLeast(0L)
+                        } else {
+                            null
+                        }
+                    )
+                },
+                receivedPaise = parsedReceivedPaise,
+                mode = allocationMode,
+                lockedLineIds = lockedLineIds
+            )
+        }
+    }
+
+    val applyAllocationUpdate: (List<EntryTestDraft>, String, PriceAllocationMode, Set<String>, Boolean) -> Unit =
+        { nextAll, nextRecText, nextMode, nextLocked, showResplitNote ->
+            val nextNewOnly = nextAll.filter { line ->
+                !ExistingEntryMatcher.isTestAlreadyPresent(
+                    testId = line.testId,
+                    testName = line.testName,
+                    department = line.department,
+                    existingTests = targetEntry.tests,
+                    allowPathologyXrayFallback = false
+                )
+            }
+            val validIds = nextNewOnly.map { it.draftId }.toSet()
+            val cleanedLocked = if (nextMode == PriceAllocationMode.MANUAL_LOCK) nextLocked.intersect(validIds) else emptySet()
+            val parsedRec = if (nextRecText.isBlank()) null else MoneyUtils.parseRupeesToPaise(nextRecText)
+            if (nextRecText.isBlank()) {
+                addedTests = nextAll.map { it.copy(entryPricePaise = it.listPricePaise.coerceAtLeast(0L)) }
+                lockedLineIds = emptySet()
+                resplitNote = null
+            } else if (parsedRec == null) {
+                addedTests = nextAll
+                lockedLineIds = cleanedLocked
+                resplitNote = null
+            } else {
+                val res = PriceAllocator.allocateTotal(
+                    lines = nextNewOnly.map { l ->
+                        AllocationLineInput(
+                            lineId = l.draftId,
+                            listPricePaise = l.listPricePaise.coerceAtLeast(0L),
+                            lockedPricePaise = if (nextMode == PriceAllocationMode.MANUAL_LOCK && l.draftId in cleanedLocked) {
+                                l.entryPricePaise.coerceAtLeast(0L)
+                            } else {
+                                null
+                            }
+                        )
+                    },
+                    receivedPaise = parsedRec,
+                    mode = nextMode,
+                    lockedLineIds = cleanedLocked
+                )
+                addedTests = nextAll.map { l ->
+                    l.copy(entryPricePaise = res.adjustedPricesByLineId[l.draftId] ?: l.entryPricePaise)
+                }
+                lockedLineIds = res.lockedLineIds
+                resplitNote = if (showResplitNote && !res.hasError) {
+                    "Total kept at ${MoneyUtils.formatPaise(parsedRec)}, prices re-split"
+                } else {
+                    null
+                }
+            }
+        }
 
     val addedCommissionResult = remember(doctor, newTestsOnly, doctorRates, settings, overrideType, overrideValue) {
         CommissionEngine.calculateEntryCommissions(
@@ -277,8 +376,15 @@ fun AddTestsToEntryDialog(
                                     }
                                     IconButton(
                                         onClick = {
-                                            addedTests = addedTests.filterNot { it.draftId == line.draftId }
+                                            val remaining = addedTests.filterNot { it.draftId == line.draftId }
                                             lineCommInputs = lineCommInputs - line.draftId
+                                            applyAllocationUpdate(
+                                                remaining,
+                                                receivedTotalText,
+                                                allocationMode,
+                                                lockedLineIds - line.draftId,
+                                                receivedTotalText.isNotBlank()
+                                            )
                                         },
                                         modifier = Modifier.size(36.dp)
                                     ) {
@@ -304,16 +410,42 @@ fun AddTestsToEntryDialog(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.Top
                                 ) {
-                                    var priceText by remember(line.draftId, line.entryPricePaise) {
+                                    var priceText by remember(line.draftId) {
                                         mutableStateOf(MoneyUtils.paiseToEditableRupees(line.entryPricePaise))
+                                    }
+                                    LaunchedEffect(line.entryPricePaise) {
+                                        val cur = MoneyUtils.parseRupeesToPaise(priceText)
+                                        if (cur != line.entryPricePaise) {
+                                            priceText = MoneyUtils.paiseToEditableRupees(line.entryPricePaise)
+                                        }
                                     }
                                     OutlinedTextField(
                                         value = priceText,
                                         onValueChange = { txt ->
                                             priceText = txt
                                             val newPaise = (MoneyUtils.parseRupeesToPaise(txt) ?: 0L).coerceAtLeast(0L)
-                                            addedTests = addedTests.map {
-                                                if (it.draftId == line.draftId) it.copy(entryPricePaise = newPaise) else it
+                                            if (parsedReceivedPaise != null && allocationMode == PriceAllocationMode.MANUAL_LOCK) {
+                                                val updated = addedTests.map {
+                                                    if (it.draftId == line.draftId) it.copy(entryPricePaise = newPaise) else it
+                                                }
+                                                applyAllocationUpdate(
+                                                    updated,
+                                                    receivedTotalText,
+                                                    PriceAllocationMode.MANUAL_LOCK,
+                                                    lockedLineIds + line.draftId,
+                                                    false
+                                                )
+                                            } else {
+                                                addedTests = addedTests.map {
+                                                    if (it.draftId == line.draftId) {
+                                                        it.copy(listPricePaise = newPaise, entryPricePaise = newPaise)
+                                                    } else {
+                                                        it.copy(entryPricePaise = it.listPricePaise.coerceAtLeast(0L))
+                                                    }
+                                                }
+                                                receivedTotalText = ""
+                                                lockedLineIds = emptySet()
+                                                resplitNote = null
                                             }
                                         },
                                         label = { Text(str(R.string.price_rs)) },
@@ -453,6 +585,44 @@ fun AddTestsToEntryDialog(
                     }
                 }
 
+                if (newTestsOnly.isNotEmpty()) {
+                    PriceAllocationPanel(
+                        previewLines = newTestsOnly.map { l ->
+                            PricePreviewLine(
+                                lineId = l.draftId,
+                                testName = l.testName,
+                                listPricePaise = l.listPricePaise.coerceAtLeast(0L),
+                                adjustedPricePaise = l.entryPricePaise.coerceAtLeast(0L),
+                                isLocked = allocationMode == PriceAllocationMode.MANUAL_LOCK && l.draftId in lockedLineIds
+                            )
+                        },
+                        allocationResult = allocationResult,
+                        receivedTotalText = receivedTotalText,
+                        allocationMode = allocationMode,
+                        totalCommissionPaise = addedCommissionResult.totalCommissionPaise,
+                        resplitNote = resplitNote,
+                        testTagPrefix = "add_tests_alloc",
+                        onReceivedTotalTextChange = { raw ->
+                            receivedTotalText = raw
+                            resplitNote = null
+                            applyAllocationUpdate(addedTests, raw, allocationMode, lockedLineIds, false)
+                        },
+                        onAllocationModeChange = { nextMode ->
+                            allocationMode = nextMode
+                            val nextLocked = if (nextMode == PriceAllocationMode.PROPORTIONAL) emptySet() else lockedLineIds
+                            applyAllocationUpdate(addedTests, receivedTotalText, nextMode, nextLocked, false)
+                        },
+                        onResetToListPrices = {
+                            receivedTotalText = ""
+                            lockedLineIds = emptySet()
+                            resplitNote = null
+                            addedTests = addedTests.map {
+                                it.copy(entryPricePaise = it.listPricePaise.coerceAtLeast(0L))
+                            }
+                        }
+                    )
+                }
+
                 if (addedTests.isNotEmpty()) {
                     HorizontalDivider()
                     Surface(
@@ -500,16 +670,30 @@ fun AddTestsToEntryDialog(
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(
-                        enabled = newTestsOnly.isNotEmpty() && !hasValidationError,
+                        enabled = newTestsOnly.isNotEmpty() && !hasValidationError && !allocationResult.hasError,
                         onClick = {
-                            onConfirmMerge(
-                                EntryMergeRequest(
-                                    targetEntryId = targetEntry.entry.id,
-                                    addedTests = newTestsOnly,
-                                    payCommissionNow = settings.autoPayOnEntrySave && payCommissionNow,
-                                    autoPayMethod = settings.autoPayMethod
-                                )
+                            val hasAdj = receivedTotalText.isNotBlank() ||
+                                newTestsOnly.any { it.listPricePaise != it.entryPricePaise }
+                            val req = EntryMergeRequest(
+                                targetEntryId = targetEntry.entry.id,
+                                addedTests = newTestsOnly,
+                                payCommissionNow = settings.autoPayOnEntrySave && payCommissionNow,
+                                autoPayMethod = settings.autoPayMethod,
+                                priceAdjustment = if (hasAdj) {
+                                    PriceAdjustmentAuditInfo(
+                                        listTotalPaise = allocationResult.listTotalPaise,
+                                        receivedTotalPaise = parsedReceivedPaise ?: newTestsOnly.sumOf { it.entryPricePaise },
+                                        allocationMode = allocationMode
+                                    )
+                                } else {
+                                    null
+                                }
                             )
+                            if (parsedReceivedPaise == 0L) {
+                                pendingZeroConfirm = req
+                            } else {
+                                onConfirmMerge(req)
+                            }
                         },
                         modifier = Modifier.testTag("add_tests_confirm_btn")
                     ) {
@@ -520,12 +704,35 @@ fun AddTestsToEntryDialog(
         }
     }
 
+    val zeroReq = pendingZeroConfirm
+    if (zeroReq != null) {
+        AlertDialog(
+            onDismissRequest = { pendingZeroConfirm = null },
+            title = { Text(str(R.string.zero_received_confirm_title)) },
+            text = { Text(str(R.string.zero_received_confirm_msg)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingZeroConfirm = null
+                        onConfirmMerge(zeroReq)
+                    },
+                    modifier = Modifier.testTag("add_tests_zero_confirm_btn")
+                ) { Text(str(R.string.confirm)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingZeroConfirm = null }) {
+                    Text(str(R.string.cancel))
+                }
+            }
+        )
+    }
+
     if (showTestPicker) {
         SearchableTestPickerDialog(
             tests = activeTests,
             onReplaceStandardTests = onReplaceStandardTests,
             onSelect = { catalog ->
-                addedTests = addedTests + EntryTestDraft(
+                val newDraft = EntryTestDraft(
                     draftId = UUID.randomUUID().toString(),
                     testId = catalog.id,
                     testName = catalog.name,
@@ -533,7 +740,15 @@ fun AddTestsToEntryDialog(
                     level = catalog.level,
                     department = catalog.department,
                     catalogPricePaise = catalog.defaultPricePaise,
-                    entryPricePaise = catalog.defaultPricePaise
+                    entryPricePaise = catalog.defaultPricePaise,
+                    listPricePaise = catalog.defaultPricePaise
+                )
+                applyAllocationUpdate(
+                    addedTests + newDraft,
+                    receivedTotalText,
+                    allocationMode,
+                    lockedLineIds,
+                    receivedTotalText.isNotBlank()
                 )
                 showTestPicker = false
             },

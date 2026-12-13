@@ -13,7 +13,9 @@ import com.example.data.model.PaymentMethod
 import com.example.domain.RegisterMatcher
 import com.example.domain.RegisterPageType
 import com.example.scan.ColumnDividers
+import com.example.scan.DifferentPersonPair
 import com.example.scan.ScanDraftCodec
+import com.example.scan.ScanMatchMode
 import com.example.ui.theme.AppLanguage
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
@@ -47,6 +49,8 @@ data class AppPreferences(
     val scanDoctorAliases: Map<String, String> = emptyMap(),
     val scanTestAliases: Map<String, String> = emptyMap(),
     val scanOfflineMode: Boolean = true,
+    val scanMatchMode: ScanMatchMode = ScanMatchMode.NORMAL,
+    val scanDifferentPersonPairs: List<DifferentPersonPair> = emptyList(),
     val usgColumnsConfigured: Boolean = false,
     val usgColumnDividers: ColumnDividers = ColumnDividers.DEFAULT_USG,
     val pathologyColumnsConfigured: Boolean = false,
@@ -58,7 +62,7 @@ data class AppPreferences(
         get() = pinSaltBase64.isNotBlank() && pinHashBase64.isNotBlank()
 
     val learnedAliasCount: Int
-        get() = scanDoctorAliases.size + scanTestAliases.size
+        get() = scanDoctorAliases.size + scanTestAliases.size + scanDifferentPersonPairs.size
 
     fun columnDividersFor(pageType: RegisterPageType): ColumnDividers = when (pageType) {
         RegisterPageType.USG -> usgColumnDividers
@@ -102,6 +106,8 @@ class SettingsDataStore(private val context: Context) {
         val SCAN_DOCTOR_ALIASES = stringPreferencesKey("scan_doctor_aliases")
         val SCAN_TEST_ALIASES = stringPreferencesKey("scan_test_aliases")
         val SCAN_OFFLINE_MODE = booleanPreferencesKey("scan_offline_mode")
+        val SCAN_MATCH_MODE = stringPreferencesKey("scan_match_mode")
+        val SCAN_DIFFERENT_PERSON_PAIRS = stringPreferencesKey("scan_different_person_pairs")
         val USG_COLUMNS_CONFIGURED = booleanPreferencesKey("usg_columns_configured")
         val USG_COL_DIV_1 = floatPreferencesKey("usg_col_div_1")
         val USG_COL_DIV_2 = floatPreferencesKey("usg_col_div_2")
@@ -153,6 +159,10 @@ class SettingsDataStore(private val context: Context) {
             scanDoctorAliases = ScanDraftCodec.decodeAliases(prefs[Keys.SCAN_DOCTOR_ALIASES]),
             scanTestAliases = ScanDraftCodec.decodeAliases(prefs[Keys.SCAN_TEST_ALIASES]),
             scanOfflineMode = prefs[Keys.SCAN_OFFLINE_MODE] ?: true,
+            scanMatchMode = prefs[Keys.SCAN_MATCH_MODE]?.let { raw ->
+                runCatching { ScanMatchMode.valueOf(raw) }.getOrDefault(ScanMatchMode.NORMAL)
+            } ?: ScanMatchMode.NORMAL,
+            scanDifferentPersonPairs = ScanDraftCodec.decodeDifferentPersonPairs(prefs[Keys.SCAN_DIFFERENT_PERSON_PAIRS]),
             usgColumnsConfigured = prefs[Keys.USG_COLUMNS_CONFIGURED] ?: false,
             usgColumnDividers = usgDivs,
             pathologyColumnsConfigured = prefs[Keys.PATH_COLUMNS_CONFIGURED] ?: false,
@@ -292,6 +302,36 @@ class SettingsDataStore(private val context: Context) {
         context.settingsDataStore.edit { prefs ->
             prefs.remove(Keys.SCAN_DOCTOR_ALIASES)
             prefs.remove(Keys.SCAN_TEST_ALIASES)
+            prefs.remove(Keys.SCAN_DIFFERENT_PERSON_PAIRS)
+        }
+    }
+
+    suspend fun setScanMatchMode(mode: ScanMatchMode) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.SCAN_MATCH_MODE] = mode.name
+        }
+    }
+
+    suspend fun addDifferentPersonPair(pair: DifferentPersonPair) {
+        if (pair.pairKey.isBlank()) return
+        context.settingsDataStore.edit { prefs ->
+            val current = ScanDraftCodec.decodeDifferentPersonPairs(prefs[Keys.SCAN_DIFFERENT_PERSON_PAIRS])
+                .filterNot { it.pairKey == pair.pairKey }
+            prefs[Keys.SCAN_DIFFERENT_PERSON_PAIRS] = ScanDraftCodec.encodeDifferentPersonPairs(current + pair)
+        }
+    }
+
+    suspend fun removeDifferentPersonPair(pairKey: String) {
+        context.settingsDataStore.edit { prefs ->
+            val current = ScanDraftCodec.decodeDifferentPersonPairs(prefs[Keys.SCAN_DIFFERENT_PERSON_PAIRS])
+                .filterNot { it.pairKey == pairKey }
+            prefs[Keys.SCAN_DIFFERENT_PERSON_PAIRS] = ScanDraftCodec.encodeDifferentPersonPairs(current)
+        }
+    }
+
+    suspend fun clearDifferentPersonPairs() {
+        context.settingsDataStore.edit { prefs ->
+            prefs.remove(Keys.SCAN_DIFFERENT_PERSON_PAIRS)
         }
     }
 

@@ -77,5 +77,6 @@ enum class AuditAction {
     LEDGER_FIX,
     AUTO_NORMALIZE,
     PAYMENT_DELETE,
-    ENTRY_RESTORE
+    ENTRY_RESTORE,
+    PRICE_ADJUST
 }

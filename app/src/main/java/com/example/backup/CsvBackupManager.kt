@@ -775,9 +775,10 @@ class CsvBackupManager(
                 )
             }
 
-            val (entryTestsHeader, entryTestsRows) = rowsWithAllowedCols("ENTRY_TESTS", 9, 10)
+            val (entryTestsHeader, entryTestsRows) = rowsWithAllowedCols("ENTRY_TESTS", 9, 10, 11)
             val entryTests = entryTestsRows.map { r ->
                 if (entryTestsHeader.size == 9) {
+                    val ep = parseLong(r[7], "entryPricePaise")
                     EntryTestEntity(
                         id = r[0].ifBlank { throw CsvValidationException("EntryTest id cannot be blank") },
                         entryId = r[1],
@@ -787,10 +788,17 @@ class CsvBackupManager(
                         levelSnapshot = parseEnum<TestLevel>(r[5], "entryTest.levelSnapshot"),
                         departmentSnapshot = TestDepartment.USG,
                         catalogPricePaise = parseLong(r[6], "catalogPricePaise"),
-                        entryPricePaise = parseLong(r[7], "entryPricePaise"),
+                        entryPricePaise = ep,
+                        listPricePaise = ep,
                         updatedAt = parseLong(r[8], "entryTest.updatedAt")
                     )
                 } else {
+                    val ep = parseLong(r[8], "entryPricePaise")
+                    val listPrice = if (entryTestsHeader.size >= 11) {
+                        parseLong(r[10], "listPricePaise")
+                    } else {
+                        ep
+                    }
                     EntryTestEntity(
                         id = r[0].ifBlank { throw CsvValidationException("EntryTest id cannot be blank") },
                         entryId = r[1],
@@ -800,7 +808,8 @@ class CsvBackupManager(
                         levelSnapshot = parseEnum<TestLevel>(r[5], "entryTest.levelSnapshot"),
                         departmentSnapshot = parseEnum<TestDepartment>(r[6], "entryTest.departmentSnapshot"),
                         catalogPricePaise = parseLong(r[7], "catalogPricePaise"),
-                        entryPricePaise = parseLong(r[8], "entryPricePaise"),
+                        entryPricePaise = ep,
+                        listPricePaise = listPrice,
                         updatedAt = parseLong(r[9], "entryTest.updatedAt")
                     )
                 }
@@ -1179,13 +1188,14 @@ class CsvBackupManager(
             name = "ENTRY_TESTS",
             header = listOf(
                 "id", "entryId", "testId", "testNameSnapshot", "categorySnapshot",
-                "levelSnapshot", "departmentSnapshot", "catalogPricePaise", "entryPricePaise", "updatedAt"
+                "levelSnapshot", "departmentSnapshot", "catalogPricePaise", "entryPricePaise",
+                "updatedAt", "listPricePaise"
             ),
             rows = entryTests.map {
                 listOf(
                     it.id, it.entryId, it.testId ?: "", it.testNameSnapshot, it.categorySnapshot,
                     it.levelSnapshot.name, it.departmentSnapshot.name, it.catalogPricePaise.toString(),
-                    it.entryPricePaise.toString(), it.updatedAt.toString()
+                    it.entryPricePaise.toString(), it.updatedAt.toString(), it.listPricePaise.toString()
                 )
             }
         )
