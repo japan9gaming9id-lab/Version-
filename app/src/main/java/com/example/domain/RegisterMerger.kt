@@ -22,7 +22,8 @@ data class MatchedTestLine(
     val manualCommissionInputText: String = "",
     val hasCommissionInputError: Boolean = false,
     val listPricePaise: Long = entryPricePaise,
-    val isPriceLocked: Boolean = false
+    val isPriceLocked: Boolean = false,
+    val isAddedInPreview: Boolean = false
 ) {
     val isMatched: Boolean get() = matchedTest != null
     val hasInvalidCommission: Boolean
@@ -46,6 +47,12 @@ data class SourcePatientRow(
     val rawDoctorName: String,
     val doctorMatch: DoctorMatchResult,
     val tests: List<MatchedTestLine>
+)
+
+data class RemovedScanTest(
+    val removedId: String = UUID.randomUUID().toString(),
+    val sourceRowId: String? = null,
+    val line: MatchedTestLine
 )
 
 data class DedupeTestsResult(
@@ -85,9 +92,17 @@ data class MergedPatientEntry(
     val receivedTotalPaise: Long? = null,
     val allocationMode: PriceAllocationMode = PriceAllocationMode.PROPORTIONAL,
     val lockedLineIds: Set<String> = emptySet(),
-    val resplitNote: String? = null
+    val resplitNote: String? = null,
+    val removedTests: List<RemovedScanTest> = emptyList()
 ) {
     val canSplit: Boolean get() = sourceRows.size > 1
+
+    val removedTestDisplayNames: List<String>
+        get() = removedTests.map { (it.line.matchedTest?.name ?: it.line.rawTestName).ifBlank { "Test" } }
+
+    val addedPreviewTestNames: List<String>
+        get() = tests.filter { it.isAddedInPreview }
+            .map { (it.matchedTest?.name ?: it.rawTestName).ifBlank { "Test" } }
 
     val isCrossPageMerged: Boolean
         get() = sourceRows.any { it.pageType == RegisterPageType.USG } &&
@@ -250,6 +265,18 @@ object RegisterMerger {
         val match = Regex("\\d{1,3}").find(rawAge.trim()) ?: return null
         val n = match.value.toIntOrNull() ?: return null
         return n.takeIf { it in 0..125 }
+    }
+
+    fun sameTestIdentity(a: MatchedTestLine, b: MatchedTestLine): Boolean {
+        val idA = a.matchedTest?.id?.takeIf { it.isNotBlank() }
+        val idB = b.matchedTest?.id?.takeIf { it.isNotBlank() }
+        if (idA != null && idB != null && idA == idB) return true
+        val normA = RegisterMatcher.normalizeToken((a.matchedTest?.name ?: a.rawTestName).trim())
+        val normB = RegisterMatcher.normalizeToken((b.matchedTest?.name ?: b.rawTestName).trim())
+        if (normA.isEmpty() || normB.isEmpty() || normA != normB) return false
+        val deptA = a.matchedTest?.department ?: if (a.pageType == RegisterPageType.USG) TestDepartment.USG else TestDepartment.PATHOLOGY
+        val deptB = b.matchedTest?.department ?: if (b.pageType == RegisterPageType.USG) TestDepartment.USG else TestDepartment.PATHOLOGY
+        return deptA == deptB
     }
 
     fun dedupeTests(lines: List<MatchedTestLine>): DedupeTestsResult {
@@ -785,7 +812,18 @@ object RegisterMerger {
 
     fun splitMergedEntry(entry: MergedPatientEntry): List<MergedPatientEntry> {
         if (entry.sourceRows.size <= 1) return listOf(entry)
-        return entry.sourceRows.map { src -> singleSourceToMerged(src) }
+        val removedByIdx = HashMap<Int, MutableList<RemovedScanTest>>()
+        entry.removedTests.forEach { rem ->
+            val targetIdx = entry.sourceRows.indexOfFirst {
+                rem.sourceRowId != null && it.sourceId == rem.sourceRowId
+            }.takeIf { it >= 0 }
+                ?: entry.sourceRows.indexOfFirst { it.pageType == rem.line.pageType }.takeIf { it >= 0 }
+                ?: 0
+            removedByIdx.getOrPut(targetIdx) { mutableListOf() }.add(rem)
+        }
+        return entry.sourceRows.mapIndexed { idx, src ->
+            singleSourceToMerged(src).copy(removedTests = removedByIdx[idx].orEmpty())
+        }
     }
 
     fun mergeTwoEntries(
@@ -802,10 +840,17 @@ object RegisterMerger {
             primary.doctorMatch is DoctorMatchResult.Self -> primary.doctorMatch
             else -> secondary.doctorMatch
         }
-        val combinedSources = primary.sourceRows.ifEmpty { listOf(toSourceRow(primary)) } +
-            secondary.sourceRows.ifEmpty { listOf(toSourceRow(secondary)) }
+        fun syncedSources(e: MergedPatientEntry): List<SourcePatientRow> {
+            return when {
+                e.sourceRows.isEmpty() -> listOf(toSourceRow(e))
+                e.sourceRows.size == 1 -> listOf(e.sourceRows.first().copy(tests = e.tests.map { it.copy() }))
+                else -> e.sourceRows
+            }
+        }
+        val combinedSources = syncedSources(primary) + syncedSources(secondary)
         val deduped = dedupeTests(primary.tests + secondary.tests)
         val combinedDropped = (primary.removedDuplicateTestNames + secondary.removedDuplicateTestNames + deduped.droppedNames).distinct()
+        val combinedRemovedTests = (primary.removedTests + secondary.removedTests).distinctBy { it.removedId }
         val keptReceivedPaise = primary.receivedTotalPaise ?: secondary.receivedTotalPaise
         val keptReceivedText = if (primary.receivedTotalPaise != null) {
             primary.receivedTotalText
@@ -835,7 +880,8 @@ object RegisterMerger {
             receivedTotalText = keptReceivedText,
             receivedTotalPaise = keptReceivedPaise,
             allocationMode = combinedMode,
-            lockedLineIds = combinedLocked
+            lockedLineIds = combinedLocked,
+            removedTests = combinedRemovedTests
         ).reapplyPriceAllocation(showResplitNoteIfActive = keptReceivedPaise != null)
     }
 }

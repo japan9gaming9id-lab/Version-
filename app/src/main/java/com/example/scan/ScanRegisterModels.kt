@@ -96,6 +96,49 @@ enum class ProposedMergeType {
     INTO_EXISTING
 }
 
+enum class PreviewTestSide {
+    LEFT,
+    RIGHT,
+    EXISTING
+}
+
+data class ProposedMergeTestItem(
+    val lineId: String,
+    val sourceEntryId: String,
+    val side: PreviewTestSide,
+    val pageType: RegisterPageType,
+    val testName: String,
+    val pricePaise: Long,
+    val isExistingFrozen: Boolean = false,
+    val isRemoved: Boolean = false,
+    val isAdded: Boolean = false,
+    val isDuplicateAlreadyInExisting: Boolean = false,
+    val isDuplicateAcrossSides: Boolean = false,
+    val removedId: String? = null
+)
+
+sealed class PreviewUndoAction {
+    data class RestoreRemovedTest(val entryId: String, val removedId: String) : PreviewUndoAction()
+    data class RemoveAddedTests(val addedRefs: List<Pair<String, String>>) : PreviewUndoAction()
+}
+
+data class PreviewUndoSnackbar(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val message: String,
+    val undoAction: PreviewUndoAction? = null
+)
+
+data class PreviewDroppedCardNotice(
+    val proposalId: String,
+    val title: String,
+    val type: ProposedMergeType,
+    val primaryEntryId: String,
+    val secondaryEntryId: String? = null,
+    val targetExistingEntryId: String? = null,
+    val targetSerialNo: Int? = null,
+    val removedItems: List<ProposedMergeTestItem> = emptyList()
+)
+
 data class ProposedMergeCard(
     val proposalId: String,
     val type: ProposedMergeType,
@@ -122,7 +165,12 @@ data class ProposedMergeCard(
     val afterMergePathCount: Int,
     val afterMergeTotalPaise: Long,
     val duplicateTestsRemovedCount: Int = 0,
-    val duplicateTestsRemovedNames: List<String> = emptyList()
+    val duplicateTestsRemovedNames: List<String> = emptyList(),
+    val testItems: List<ProposedMergeTestItem> = emptyList(),
+    val afterMergeCommissionPaise: Long = 0L,
+    val hasMatchedDoctor: Boolean = false,
+    val leftActiveTestCount: Int = 0,
+    val rightActiveTestCount: Int = 0
 )
 
 data class ScanMergePreviewCounts(
@@ -162,6 +210,8 @@ data class ScanRegisterUiState(
     val mergePreviewCounts: ScanMergePreviewCounts = ScanMergePreviewCounts(),
     val proposedMerges: List<ProposedMergeCard> = emptyList(),
     val isMergePreviewOpen: Boolean = false,
+    val previewSnackbar: PreviewUndoSnackbar? = null,
+    val previewDroppedCardNotices: List<PreviewDroppedCardNotice> = emptyList(),
     val lastMergeResultMessage: String? = null,
     val newMergeBannerPatientName: String? = null,
     val newMergeBannerRowCount: Int = 0,

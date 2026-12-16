@@ -1,8 +1,17 @@
 package com.example.domain
 
+import com.example.data.local.entity.CommissionSettingsEntity
+import com.example.data.local.entity.DoctorEntity
+import com.example.data.local.entity.DoctorTestRateEntity
 import com.example.data.local.entity.PatientEntryWithDetails
+import com.example.data.local.entity.TestCatalogEntity
+import com.example.data.model.CommissionRateType
+import com.example.data.model.TestDepartment
+import com.example.data.model.TestLevel
 import com.example.scan.DifferentPersonPair
+import com.example.scan.PreviewTestSide
 import com.example.scan.ProposedMergeCard
+import com.example.scan.ProposedMergeTestItem
 import com.example.scan.ProposedMergeType
 import com.example.scan.ScanMatchMode
 import com.example.scan.ScanMergePreviewCounts
@@ -19,6 +28,12 @@ data class MoveTestResult(
     val movedTestName: String,
     val droppedAsDuplicate: Boolean,
     val sourceNowEmpty: Boolean
+)
+
+data class AddPreviewTestResult(
+    val entry: MergedPatientEntry,
+    val addedLine: MatchedTestLine?,
+    val alreadyPresentName: String?
 )
 
 /**
@@ -117,15 +132,18 @@ object ScanMergePlanner {
         entryDate: String,
         lockedMonths: Set<String> = emptySet(),
         matchMode: ScanMatchMode = ScanMatchMode.NORMAL,
-        differentPersonKeys: Set<String> = emptySet()
+        differentPersonKeys: Set<String> = emptySet(),
+        doctors: List<DoctorEntity> = emptyList(),
+        doctorTestRates: List<DoctorTestRateEntity> = emptyList(),
+        commissionSettings: CommissionSettingsEntity = CommissionSettingsEntity()
     ): List<ProposedMergeCard> {
         if (reviewEntries.isEmpty()) return emptyList()
 
         val proposals = mutableListOf<ProposedMergeCard>()
 
-        // 1. Across-pages proposals among currently unmerged single-department rows
+        // 1. Across-pages proposals among currently unmerged single-department rows (both sides must have tests)
         val unmergedIndexed = reviewEntries.withIndex().filter { (_, entry) ->
-            !entry.canSplit && !entry.isCrossPageMerged && !entry.isSkippedAction && !entry.isMergeAction
+            !entry.canSplit && !entry.isCrossPageMerged && !entry.isSkippedAction && !entry.isMergeAction && entry.tests.isNotEmpty()
         }
         val usgItems = unmergedIndexed.filter { (_, entry) ->
             (entry.sourceRows.firstOrNull()?.pageType ?: entry.tests.firstOrNull()?.pageType) == RegisterPageType.USG
@@ -183,6 +201,98 @@ object ScanMergePlanner {
             val pathTestCount = combinedDeduped.tests.count { it.pageType == RegisterPageType.PATHOLOGY }
             val totalPaise = combinedDeduped.tests.sumOf { it.entryPricePaise }
 
+            val chosenDoctor = (uEntry.doctorMatch as? DoctorMatchResult.Matched)?.doctor
+                ?: (pEntry.doctorMatch as? DoctorMatchResult.Matched)?.doctor
+            val docRates = if (chosenDoctor != null) {
+                doctorTestRates.filter { it.doctorId == chosenDoctor.id }.associateBy { it.testId }
+            } else {
+                emptyMap()
+            }
+            val commPreview = CommissionEngine.calculateEntryCommissions(
+                doctor = chosenDoctor,
+                lines = combinedDeduped.tests.map { line ->
+                    val dept = line.matchedTest?.department ?: if (line.pageType == RegisterPageType.USG) {
+                        TestDepartment.USG
+                    } else {
+                        TestDepartment.PATHOLOGY
+                    }
+                    CommissionEngine.TestLineInput(
+                        tempLineId = line.lineId,
+                        testId = line.matchedTest?.id,
+                        testName = line.matchedTest?.name ?: line.rawTestName,
+                        level = line.matchedTest?.level ?: TestLevel.NORMAL,
+                        originalPricePaise = line.entryPricePaise.coerceAtLeast(0L),
+                        department = dept,
+                        manualCommissionType = line.manualCommissionType,
+                        manualCommissionValue = line.manualCommissionValue
+                    )
+                },
+                discountPaise = 0L,
+                manualOverrideType = CommissionRateType.NONE,
+                manualOverrideValue = 0L,
+                doctorTestRates = docRates,
+                settings = commissionSettings
+            )
+
+            val items = buildList {
+                uEntry.tests.forEach { line ->
+                    add(
+                        ProposedMergeTestItem(
+                            lineId = line.lineId,
+                            sourceEntryId = uEntry.id,
+                            side = PreviewTestSide.LEFT,
+                            pageType = line.pageType,
+                            testName = (line.matchedTest?.name ?: line.rawTestName).ifBlank { "Test" },
+                            pricePaise = line.entryPricePaise,
+                            isAdded = line.isAddedInPreview
+                        )
+                    )
+                }
+                pEntry.tests.forEach { line ->
+                    val isDupAcross = uEntry.tests.any { RegisterMerger.sameTestIdentity(it, line) }
+                    add(
+                        ProposedMergeTestItem(
+                            lineId = line.lineId,
+                            sourceEntryId = pEntry.id,
+                            side = PreviewTestSide.RIGHT,
+                            pageType = line.pageType,
+                            testName = (line.matchedTest?.name ?: line.rawTestName).ifBlank { "Test" },
+                            pricePaise = line.entryPricePaise,
+                            isAdded = line.isAddedInPreview,
+                            isDuplicateAcrossSides = isDupAcross
+                        )
+                    )
+                }
+                uEntry.removedTests.forEach { rem ->
+                    add(
+                        ProposedMergeTestItem(
+                            lineId = rem.line.lineId,
+                            sourceEntryId = uEntry.id,
+                            side = PreviewTestSide.LEFT,
+                            pageType = rem.line.pageType,
+                            testName = (rem.line.matchedTest?.name ?: rem.line.rawTestName).ifBlank { "Test" },
+                            pricePaise = rem.line.entryPricePaise,
+                            isRemoved = true,
+                            removedId = rem.removedId
+                        )
+                    )
+                }
+                pEntry.removedTests.forEach { rem ->
+                    add(
+                        ProposedMergeTestItem(
+                            lineId = rem.line.lineId,
+                            sourceEntryId = pEntry.id,
+                            side = PreviewTestSide.RIGHT,
+                            pageType = rem.line.pageType,
+                            testName = (rem.line.matchedTest?.name ?: rem.line.rawTestName).ifBlank { "Test" },
+                            pricePaise = rem.line.entryPricePaise,
+                            isRemoved = true,
+                            removedId = rem.removedId
+                        )
+                    )
+                }
+            }
+
             proposals.add(
                 ProposedMergeCard(
                     proposalId = "CROSS:${uEntry.id}:${pEntry.id}",
@@ -207,7 +317,12 @@ object ScanMergePlanner {
                     afterMergePathCount = pathTestCount,
                     afterMergeTotalPaise = totalPaise,
                     duplicateTestsRemovedCount = combinedDeduped.droppedCount,
-                    duplicateTestsRemovedNames = combinedDeduped.droppedNames
+                    duplicateTestsRemovedNames = combinedDeduped.droppedNames,
+                    testItems = items,
+                    afterMergeCommissionPaise = commPreview.totalCommissionPaise,
+                    hasMatchedDoctor = chosenDoctor != null,
+                    leftActiveTestCount = uEntry.tests.size,
+                    rightActiveTestCount = pEntry.tests.size
                 )
             )
         }
@@ -238,11 +353,70 @@ object ScanMergePlanner {
                 val dupNames = row.tests.filter { it.lineId in cand.duplicateLineIds }
                     .map { (it.matchedTest?.name ?: it.rawTestName).ifBlank { "Test" } }
 
-                val existingUsgCount = cand.targetEntry.tests.count { it.departmentSnapshot == com.example.data.model.TestDepartment.USG }
+                val existingUsgCount = cand.targetEntry.tests.count { it.departmentSnapshot == TestDepartment.USG }
                 val existingPathCount = cand.targetEntry.tests.size - existingUsgCount
                 val addedUsgCount = newLinesToAdd.count { it.pageType == RegisterPageType.USG }
                 val addedPathCount = newLinesToAdd.count { it.pageType == RegisterPageType.PATHOLOGY }
-                val afterTotalPaise = cand.existingTotalPaise + newLinesToAdd.sumOf { it.entryPricePaise }
+                val afterPreview = ExistingEntryMatcher.computeAfterMergePreview(
+                    row = row,
+                    candidate = cand,
+                    action = ScanMergeAction.MERGE,
+                    doctors = doctors,
+                    doctorTestRates = doctorTestRates,
+                    commissionSettings = commissionSettings
+                )
+                val afterTotalPaise = afterPreview?.totalAmountPaise
+                    ?: (cand.existingTotalPaise + newLinesToAdd.sumOf { it.entryPricePaise })
+                val afterCommPaise = afterPreview?.totalCommissionPaise
+                    ?: cand.targetEntry.entry.totalCommissionPaise
+
+                val items = buildList {
+                    cand.targetEntry.tests.forEach { et ->
+                        add(
+                            ProposedMergeTestItem(
+                                lineId = "existing:${et.id}",
+                                sourceEntryId = "",
+                                side = PreviewTestSide.EXISTING,
+                                pageType = if (et.departmentSnapshot == TestDepartment.USG) {
+                                    RegisterPageType.USG
+                                } else {
+                                    RegisterPageType.PATHOLOGY
+                                },
+                                testName = et.testNameSnapshot.ifBlank { "Test" },
+                                pricePaise = et.entryPricePaise,
+                                isExistingFrozen = true
+                            )
+                        )
+                    }
+                    row.tests.forEach { line ->
+                        add(
+                            ProposedMergeTestItem(
+                                lineId = line.lineId,
+                                sourceEntryId = row.id,
+                                side = PreviewTestSide.LEFT,
+                                pageType = line.pageType,
+                                testName = (line.matchedTest?.name ?: line.rawTestName).ifBlank { "Test" },
+                                pricePaise = line.entryPricePaise,
+                                isAdded = line.isAddedInPreview,
+                                isDuplicateAlreadyInExisting = line.lineId in cand.duplicateLineIds
+                            )
+                        )
+                    }
+                    row.removedTests.forEach { rem ->
+                        add(
+                            ProposedMergeTestItem(
+                                lineId = rem.line.lineId,
+                                sourceEntryId = row.id,
+                                side = PreviewTestSide.LEFT,
+                                pageType = rem.line.pageType,
+                                testName = (rem.line.matchedTest?.name ?: rem.line.rawTestName).ifBlank { "Test" },
+                                pricePaise = rem.line.entryPricePaise,
+                                isRemoved = true,
+                                removedId = rem.removedId
+                            )
+                        )
+                    }
+                }
 
                 val leftDoc = doctorDisplayLabel(row.doctorMatch, row.rawDoctorName)
                 val rightDoc = cand.doctorNameSnapshot.ifBlank { "Self" }
@@ -266,7 +440,7 @@ object ScanMergePlanner {
                         rightAge = cand.patientAge?.toString().orEmpty(),
                         rightDoctor = rightDoc,
                         rightTags = cand.targetEntry.tests.map {
-                            if (it.departmentSnapshot == com.example.data.model.TestDepartment.USG) RegisterPageType.USG
+                            if (it.departmentSnapshot == TestDepartment.USG) RegisterPageType.USG
                             else RegisterPageType.PATHOLOGY
                         }.distinct(),
                         reasonLine = cand.matchReason.ifBlank { cand.unsureReason ?: "Same date patient match" },
@@ -278,7 +452,12 @@ object ScanMergePlanner {
                         afterMergePathCount = existingPathCount + addedPathCount,
                         afterMergeTotalPaise = afterTotalPaise,
                         duplicateTestsRemovedCount = dupNames.size,
-                        duplicateTestsRemovedNames = dupNames
+                        duplicateTestsRemovedNames = dupNames,
+                        testItems = items,
+                        afterMergeCommissionPaise = afterCommPaise,
+                        hasMatchedDoctor = cand.targetEntry.entry.doctorId != null,
+                        leftActiveTestCount = newLinesToAdd.size,
+                        rightActiveTestCount = cand.targetEntry.tests.size
                     )
                 )
             }
@@ -316,6 +495,7 @@ object ScanMergePlanner {
             if (primaryIdx >= 0 && secondaryIdx >= 0 && primaryIdx != secondaryIdx) {
                 val primary = current[primaryIdx]
                 val secondary = current[secondaryIdx]
+                if (primary.tests.isEmpty() || secondary.tests.isEmpty()) return@forEach
                 val combined = RegisterMerger.mergeTwoEntries(
                     primary = primary,
                     secondary = secondary,
@@ -487,5 +667,251 @@ object ScanMergePlanner {
             droppedAsDuplicate = droppedAsDup,
             sourceNowEmpty = remainingSourceTests.isEmpty()
         )
+    }
+
+    /**
+     * Removes a single test from [entry] and its matching [SourcePatientRow], recording it in
+     * [MergedPatientEntry.removedTests] so it can be undone or restored during the scan session.
+     * Re-applies price allocation immediately (preserving any typed received total).
+     */
+    fun removeTestFromEntry(
+        entry: MergedPatientEntry,
+        lineId: String,
+        removedIdOverride: String? = null,
+        fallbackIdentityLine: MatchedTestLine? = null
+    ): Pair<MergedPatientEntry, RemovedScanTest>? {
+        val targetLine = entry.tests.firstOrNull { it.lineId == lineId }
+            ?: fallbackIdentityLine?.let { fb -> entry.tests.firstOrNull { RegisterMerger.sameTestIdentity(it, fb) } }
+            ?: return null
+        val (updatedSources, matchedSourceId) = removeLineFromSources(entry.sourceRows, targetLine)
+        val record = RemovedScanTest(
+            removedId = removedIdOverride ?: java.util.UUID.randomUUID().toString(),
+            sourceRowId = matchedSourceId ?: entry.sourceRows.firstOrNull { it.pageType == targetLine.pageType }?.sourceId
+                ?: entry.sourceRows.firstOrNull()?.sourceId,
+            line = targetLine
+        )
+        val remaining = entry.tests.filterNot { it.lineId == targetLine.lineId }
+        val updated = entry.copy(
+            tests = remaining,
+            sourceRows = updatedSources,
+            removedTests = entry.removedTests + record
+        ).reapplyPriceAllocation(showResplitNoteIfActive = entry.receivedTotalPaise != null)
+        return updated to record
+    }
+
+    /**
+     * Removes a test matching [targetLine] by lineId (or fallback identity after draft restore)
+     * without appending to [MergedPatientEntry.removedTests]. Used when undoing a newly added test.
+     */
+    fun removeTestWithoutHistory(
+        entry: MergedPatientEntry,
+        lineId: String,
+        fallbackIdentityLine: MatchedTestLine? = null
+    ): MergedPatientEntry? {
+        val targetLine = entry.tests.firstOrNull { it.lineId == lineId }
+            ?: fallbackIdentityLine?.let { fb -> entry.tests.firstOrNull { RegisterMerger.sameTestIdentity(it, fb) } }
+            ?: return null
+        val (updatedSources, _) = removeLineFromSources(entry.sourceRows, targetLine)
+        return entry.copy(
+            tests = entry.tests.filterNot { it.lineId == targetLine.lineId },
+            sourceRows = updatedSources
+        ).reapplyPriceAllocation(showResplitNoteIfActive = entry.receivedTotalPaise != null)
+    }
+
+    /**
+     * Restores a previously removed test from [MergedPatientEntry.removedTests] into both
+     * [MergedPatientEntry.tests] and its matching [SourcePatientRow].
+     */
+    fun restoreRemovedTestInEntry(
+        entry: MergedPatientEntry,
+        removedId: String
+    ): Pair<MergedPatientEntry, MatchedTestLine>? {
+        val record = entry.removedTests.firstOrNull { it.removedId == removedId } ?: return null
+        val deduped = RegisterMerger.dedupeTests(entry.tests + record.line)
+        val updatedSources = if (entry.sourceRows.isEmpty()) {
+            entry.sourceRows
+        } else {
+            val targetIdx = entry.sourceRows.indexOfFirst {
+                record.sourceRowId != null && it.sourceId == record.sourceRowId
+            }.takeIf { it >= 0 }
+                ?: entry.sourceRows.indexOfFirst { it.pageType == record.line.pageType }.takeIf { it >= 0 }
+                ?: 0
+            entry.sourceRows.mapIndexed { idx, src ->
+                if (idx == targetIdx) {
+                    src.copy(tests = RegisterMerger.dedupeTests(src.tests + record.line).tests)
+                } else {
+                    src
+                }
+            }
+        }
+        val updated = entry.copy(
+            tests = deduped.tests,
+            sourceRows = updatedSources,
+            removedTests = entry.removedTests.filterNot { it.removedId == removedId }
+        ).reapplyPriceAllocation(showResplitNoteIfActive = entry.receivedTotalPaise != null)
+        return updated to record.line
+    }
+
+    /**
+     * Adds [test] to [entry] and its matching [SourcePatientRow], running [RegisterMerger.dedupeTests].
+     * If already present, returns [AddPreviewTestResult.addedLine] = null with [AddPreviewTestResult.alreadyPresentName].
+     */
+    fun addTestToEntry(
+        entry: MergedPatientEntry,
+        test: TestCatalogEntity,
+        markAddedInPreview: Boolean = true,
+        existingLineOverride: MatchedTestLine? = null
+    ): AddPreviewTestResult {
+        val pageType = if (test.department == TestDepartment.USG) {
+            RegisterPageType.USG
+        } else {
+            RegisterPageType.PATHOLOGY
+        }
+        val newLine = existingLineOverride ?: MatchedTestLine(
+            pageType = pageType,
+            rawTestName = test.name,
+            matchResult = TestMatchResult.Matched(test),
+            matchedTest = test,
+            catalogPricePaise = test.defaultPricePaise,
+            entryPricePaise = test.defaultPricePaise,
+            listPricePaise = test.defaultPricePaise,
+            isAddedInPreview = markAddedInPreview
+        )
+        val deduped = RegisterMerger.dedupeTests(entry.tests + newLine)
+        if (deduped.droppedCount > 0) {
+            return AddPreviewTestResult(
+                entry = entry,
+                addedLine = null,
+                alreadyPresentName = test.name
+            )
+        }
+        val updatedSources = if (entry.sourceRows.isEmpty()) {
+            entry.sourceRows
+        } else {
+            val targetIdx = entry.sourceRows.indexOfFirst { it.pageType == pageType }.takeIf { it >= 0 } ?: 0
+            entry.sourceRows.mapIndexed { idx, src ->
+                if (idx == targetIdx) {
+                    src.copy(tests = RegisterMerger.dedupeTests(src.tests + newLine).tests)
+                } else {
+                    src
+                }
+            }
+        }
+        val updated = entry.copy(
+            tests = deduped.tests,
+            sourceRows = updatedSources,
+            removedTests = entry.removedTests.filterNot { RegisterMerger.sameTestIdentity(it.line, newLine) }
+        ).reapplyPriceAllocation(showResplitNoteIfActive = entry.receivedTotalPaise != null)
+        return AddPreviewTestResult(
+            entry = updated,
+            addedLine = newLine,
+            alreadyPresentName = null
+        )
+    }
+
+    /**
+     * Updates a test line's price inside [entry] and its matching [SourcePatientRow].
+     * Keeps any active typed received total via [MergedPatientEntry.reapplyPriceAllocation].
+     */
+    fun updateTestPriceInEntry(
+        entry: MergedPatientEntry,
+        lineId: String,
+        pricePaise: Long,
+        fallbackIdentityLine: MatchedTestLine? = null
+    ): MergedPatientEntry {
+        val safePrice = pricePaise.coerceAtLeast(0L)
+        val targetLine = entry.tests.firstOrNull { it.lineId == lineId }
+            ?: fallbackIdentityLine?.let { fb -> entry.tests.firstOrNull { RegisterMerger.sameTestIdentity(it, fb) } }
+            ?: return entry
+        val isManualLockActive = entry.receivedTotalPaise != null &&
+            entry.allocationMode == PriceAllocationMode.MANUAL_LOCK
+        val updated = if (isManualLockActive) {
+            val updatedTests = entry.tests.map { line ->
+                if (line.lineId == targetLine.lineId) {
+                    line.copy(entryPricePaise = safePrice, isPriceLocked = true)
+                } else {
+                    line
+                }
+            }
+            entry.copy(
+                tests = updatedTests,
+                lockedLineIds = entry.lockedLineIds + targetLine.lineId
+            ).reapplyPriceAllocation(showResplitNoteIfActive = false)
+        } else {
+            val updatedTests = entry.tests.map { line ->
+                if (line.lineId == targetLine.lineId) {
+                    line.copy(listPricePaise = safePrice, entryPricePaise = safePrice)
+                } else {
+                    line
+                }
+            }
+            entry.copy(tests = updatedTests)
+                .reapplyPriceAllocation(showResplitNoteIfActive = entry.receivedTotalPaise != null)
+        }
+        val syncedLine = updated.tests.firstOrNull { it.lineId == targetLine.lineId } ?: targetLine
+        val updatedSources = updateLineInSources(updated.sourceRows, targetLine, syncedLine)
+        return updated.copy(sourceRows = updatedSources)
+    }
+
+    private fun removeLineFromSources(
+        sources: List<SourcePatientRow>,
+        targetLine: MatchedTestLine
+    ): Pair<List<SourcePatientRow>, String?> {
+        if (sources.isEmpty()) return sources to null
+        var removed = false
+        var matchedSourceId: String? = null
+        val byId = sources.map { src ->
+            if (!removed && src.tests.any { it.lineId == targetLine.lineId }) {
+                removed = true
+                matchedSourceId = src.sourceId
+                src.copy(tests = src.tests.filterNot { it.lineId == targetLine.lineId })
+            } else {
+                src
+            }
+        }
+        if (removed) return byId to matchedSourceId
+        // Fallback by identity (e.g. after draft restore regenerates lineIds)
+        val byIdentity = sources.map { src ->
+            val idx = if (!removed) {
+                src.tests.indexOfFirst { it.pageType == targetLine.pageType && RegisterMerger.sameTestIdentity(it, targetLine) }
+            } else -1
+            if (idx >= 0) {
+                removed = true
+                matchedSourceId = src.sourceId
+                src.copy(tests = src.tests.filterIndexed { i, _ -> i != idx })
+            } else {
+                src
+            }
+        }
+        return byIdentity to matchedSourceId
+    }
+
+    private fun updateLineInSources(
+        sources: List<SourcePatientRow>,
+        originalLine: MatchedTestLine,
+        updatedLine: MatchedTestLine
+    ): List<SourcePatientRow> {
+        if (sources.isEmpty()) return sources
+        var replaced = false
+        val byId = sources.map { src ->
+            if (!replaced && src.tests.any { it.lineId == originalLine.lineId }) {
+                replaced = true
+                src.copy(tests = src.tests.map { if (it.lineId == originalLine.lineId) updatedLine else it })
+            } else {
+                src
+            }
+        }
+        if (replaced) return byId
+        return sources.map { src ->
+            val idx = if (!replaced) {
+                src.tests.indexOfFirst { it.pageType == originalLine.pageType && RegisterMerger.sameTestIdentity(it, originalLine) }
+            } else -1
+            if (idx >= 0) {
+                replaced = true
+                src.copy(tests = src.tests.mapIndexed { i, l -> if (i == idx) updatedLine.copy(lineId = l.lineId) else l })
+            } else {
+                src
+            }
+        }
     }
 }

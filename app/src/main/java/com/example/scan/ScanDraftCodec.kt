@@ -13,6 +13,7 @@ import com.example.domain.MergedPatientEntry
 import com.example.domain.PriceAllocationMode
 import com.example.domain.RegisterMerger
 import com.example.domain.RegisterPageType
+import com.example.domain.RemovedScanTest
 import com.example.domain.ScanMergeAction
 import com.example.domain.SourcePatientRow
 import com.example.domain.TestMatchResult
@@ -26,7 +27,14 @@ data class ScanDraftTestRow(
     val manualCommissionValue: Long = 0L,
     val manualCommissionInputText: String = "",
     val listPricePaise: Long = entryPricePaise,
-    val isPriceLocked: Boolean = false
+    val isPriceLocked: Boolean = false,
+    val isAddedInPreview: Boolean = false
+)
+
+data class ScanDraftRemovedTest(
+    val removedId: String,
+    val sourceRowId: String? = null,
+    val test: ScanDraftTestRow
 )
 
 data class ScanDraftSourceRow(
@@ -66,7 +74,8 @@ data class ScanDraftEntryRow(
     val receivedTotalPaise: Long? = null,
     val allocationMode: PriceAllocationMode = PriceAllocationMode.PROPORTIONAL,
     val tests: List<ScanDraftTestRow> = emptyList(),
-    val sourceRows: List<ScanDraftSourceRow> = emptyList()
+    val sourceRows: List<ScanDraftSourceRow> = emptyList(),
+    val removedTests: List<ScanDraftRemovedTest> = emptyList()
 )
 
 data class ScanDraftPayload(
@@ -133,7 +142,14 @@ object ScanDraftCodec {
             receivedTotalPaise = entry.receivedTotalPaise,
             allocationMode = entry.allocationMode,
             tests = entry.tests.map { toDraftTestRow(it, it.lineId in entry.lockedLineIds || it.isPriceLocked) },
-            sourceRows = entry.sourceRows.map(::toDraftSourceRow)
+            sourceRows = entry.sourceRows.map(::toDraftSourceRow),
+            removedTests = entry.removedTests.map { rem ->
+                ScanDraftRemovedTest(
+                    removedId = rem.removedId,
+                    sourceRowId = rem.sourceRowId,
+                    test = toDraftTestRow(rem.line, rem.line.isPriceLocked)
+                )
+            }
         )
     }
 
@@ -166,7 +182,8 @@ object ScanDraftCodec {
             manualCommissionValue = line.manualCommissionValue,
             manualCommissionInputText = line.manualCommissionInputText,
             listPricePaise = line.listPricePaise,
-            isPriceLocked = locked
+            isPriceLocked = locked,
+            isAddedInPreview = line.isAddedInPreview
         )
     }
 
@@ -228,6 +245,13 @@ object ScanDraftCodec {
                 )
             }
             val restoredLockedIds = deduped.tests.filter { it.isPriceLocked }.map { it.lineId }.toSet()
+            val restoredRemoved = row.removedTests.map { rem ->
+                RemovedScanTest(
+                    removedId = rem.removedId.ifBlank { java.util.UUID.randomUUID().toString() },
+                    sourceRowId = rem.sourceRowId,
+                    line = resolveSingleTestLine(rem.test, testById)
+                )
+            }
             MergedPatientEntry(
                 id = row.id,
                 patientName = row.patientName,
@@ -250,7 +274,8 @@ object ScanDraftCodec {
                 receivedTotalText = row.receivedTotalText,
                 receivedTotalPaise = row.receivedTotalPaise,
                 allocationMode = row.allocationMode,
-                lockedLineIds = restoredLockedIds
+                lockedLineIds = restoredLockedIds,
+                removedTests = restoredRemoved
             ).reapplyPriceAllocation(showResplitNoteIfActive = false)
         }
     }
@@ -281,29 +306,33 @@ object ScanDraftCodec {
     private fun resolveTestLines(
         draftTests: List<ScanDraftTestRow>,
         testById: Map<String, TestCatalogEntity>
-    ): List<MatchedTestLine> {
-        return draftTests.map { t ->
-            val catalogTest = t.matchedTestId?.let { testById[it] }
-            val matchRes = if (catalogTest != null) {
-                TestMatchResult.Matched(catalogTest)
-            } else {
-                TestMatchResult.NotMatched(t.rawTestName)
-            }
-            val ep = t.entryPricePaise.coerceAtLeast(0L)
-            MatchedTestLine(
-                pageType = t.pageType,
-                rawTestName = t.rawTestName,
-                matchResult = matchRes,
-                matchedTest = catalogTest,
-                catalogPricePaise = catalogTest?.defaultPricePaise ?: ep,
-                entryPricePaise = ep,
-                manualCommissionType = t.manualCommissionType,
-                manualCommissionValue = t.manualCommissionValue,
-                manualCommissionInputText = t.manualCommissionInputText,
-                listPricePaise = t.listPricePaise.coerceAtLeast(0L),
-                isPriceLocked = t.isPriceLocked
-            )
+    ): List<MatchedTestLine> = draftTests.map { resolveSingleTestLine(it, testById) }
+
+    private fun resolveSingleTestLine(
+        t: ScanDraftTestRow,
+        testById: Map<String, TestCatalogEntity>
+    ): MatchedTestLine {
+        val catalogTest = t.matchedTestId?.let { testById[it] }
+        val matchRes = if (catalogTest != null) {
+            TestMatchResult.Matched(catalogTest)
+        } else {
+            TestMatchResult.NotMatched(t.rawTestName)
         }
+        val ep = t.entryPricePaise.coerceAtLeast(0L)
+        return MatchedTestLine(
+            pageType = t.pageType,
+            rawTestName = t.rawTestName,
+            matchResult = matchRes,
+            matchedTest = catalogTest,
+            catalogPricePaise = catalogTest?.defaultPricePaise ?: ep,
+            entryPricePaise = ep,
+            manualCommissionType = t.manualCommissionType,
+            manualCommissionValue = t.manualCommissionValue,
+            manualCommissionInputText = t.manualCommissionInputText,
+            listPricePaise = t.listPricePaise.coerceAtLeast(0L),
+            isPriceLocked = t.isPriceLocked,
+            isAddedInPreview = t.isAddedInPreview
+        )
     }
 
     fun flagPossibleDuplicates(
@@ -397,6 +426,16 @@ object ScanDraftCodec {
                 appendTestRowList(sb, src.tests)
                 sb.append("}")
             }
+            sb.append("],\"removedTests\":[")
+            row.removedTests.forEachIndexed { rIdx, rem ->
+                if (rIdx > 0) sb.append(",")
+                sb.append("{")
+                sb.append("\"removedId\":").append(quote(rem.removedId)).append(",")
+                sb.append("\"sourceRowId\":").append(rem.sourceRowId?.let(::quote) ?: "null").append(",")
+                sb.append("\"test\":")
+                appendSingleTestRow(sb, rem.test)
+                sb.append("}")
+            }
             sb.append("]")
             sb.append("}")
         }
@@ -407,19 +446,24 @@ object ScanDraftCodec {
         sb.append("[")
         tests.forEachIndexed { tIdx, test ->
             if (tIdx > 0) sb.append(",")
-            sb.append("{")
-            sb.append("\"pageType\":").append(quote(test.pageType.name)).append(",")
-            sb.append("\"rawTestName\":").append(quote(test.rawTestName)).append(",")
-            sb.append("\"matchedTestId\":").append(test.matchedTestId?.let(::quote) ?: "null").append(",")
-            sb.append("\"entryPricePaise\":").append(test.entryPricePaise).append(",")
-            sb.append("\"listPricePaise\":").append(test.listPricePaise).append(",")
-            sb.append("\"isPriceLocked\":").append(test.isPriceLocked).append(",")
-            sb.append("\"manualCommissionType\":").append(quote(test.manualCommissionType.name)).append(",")
-            sb.append("\"manualCommissionValue\":").append(test.manualCommissionValue).append(",")
-            sb.append("\"manualCommissionInputText\":").append(quote(test.manualCommissionInputText))
-            sb.append("}")
+            appendSingleTestRow(sb, test)
         }
         sb.append("]")
+    }
+
+    private fun appendSingleTestRow(sb: StringBuilder, test: ScanDraftTestRow) {
+        sb.append("{")
+        sb.append("\"pageType\":").append(quote(test.pageType.name)).append(",")
+        sb.append("\"rawTestName\":").append(quote(test.rawTestName)).append(",")
+        sb.append("\"matchedTestId\":").append(test.matchedTestId?.let(::quote) ?: "null").append(",")
+        sb.append("\"entryPricePaise\":").append(test.entryPricePaise).append(",")
+        sb.append("\"listPricePaise\":").append(test.listPricePaise).append(",")
+        sb.append("\"isPriceLocked\":").append(test.isPriceLocked).append(",")
+        sb.append("\"isAddedInPreview\":").append(test.isAddedInPreview).append(",")
+        sb.append("\"manualCommissionType\":").append(quote(test.manualCommissionType.name)).append(",")
+        sb.append("\"manualCommissionValue\":").append(test.manualCommissionValue).append(",")
+        sb.append("\"manualCommissionInputText\":").append(quote(test.manualCommissionInputText))
+        sb.append("}")
     }
 
     private fun appendDifferentPersonPairs(sb: StringBuilder, pairs: List<DifferentPersonPair>) {
@@ -517,6 +561,16 @@ object ScanDraftCodec {
                 runCatching { PriceAllocationMode.valueOf(it) }.getOrNull()
             } ?: PriceAllocationMode.PROPORTIONAL
             val recPaise = (obj["receivedTotalPaise"] as? Number)?.toLong()
+            val removedTestsList = (obj["removedTests"] as? List<*>).orEmpty().mapNotNull { rItem ->
+                val rObj = rItem as? Map<*, *> ?: return@mapNotNull null
+                val testMap = rObj["test"] as? Map<*, *> ?: return@mapNotNull null
+                val parsedTest = parseSingleTestRow(testMap)
+                ScanDraftRemovedTest(
+                    removedId = (rObj["removedId"] as? String).orEmpty().ifBlank { java.util.UUID.randomUUID().toString() },
+                    sourceRowId = rObj["sourceRowId"] as? String,
+                    test = parsedTest
+                )
+            }
             ScanDraftEntryRow(
                 id = (obj["id"] as? String).orEmpty().ifBlank { java.util.UUID.randomUUID().toString() },
                 patientName = obj["patientName"] as? String ?: "",
@@ -540,7 +594,8 @@ object ScanDraftCodec {
                 receivedTotalPaise = recPaise,
                 allocationMode = allocMode,
                 tests = testsList,
-                sourceRows = sourcesList
+                sourceRows = sourcesList,
+                removedTests = removedTestsList
             )
         }
     }
@@ -548,26 +603,31 @@ object ScanDraftCodec {
     private fun parseTestRowList(rawList: List<*>?): List<ScanDraftTestRow> {
         return rawList.orEmpty().mapNotNull { tItem ->
             val tObj = tItem as? Map<*, *> ?: return@mapNotNull null
-            val pageType = (tObj["pageType"] as? String)?.let {
-                runCatching { RegisterPageType.valueOf(it) }.getOrNull()
-            } ?: RegisterPageType.USG
-            val commType = (tObj["manualCommissionType"] as? String)?.let {
-                runCatching { CommissionRateType.valueOf(it) }.getOrNull()
-            } ?: CommissionRateType.NONE
-            val ep = (tObj["entryPricePaise"] as? Number)?.toLong() ?: 0L
-            val lp = (tObj["listPricePaise"] as? Number)?.toLong() ?: ep
-            ScanDraftTestRow(
-                pageType = pageType,
-                rawTestName = tObj["rawTestName"] as? String ?: "",
-                matchedTestId = tObj["matchedTestId"] as? String,
-                entryPricePaise = ep,
-                manualCommissionType = commType,
-                manualCommissionValue = (tObj["manualCommissionValue"] as? Number)?.toLong() ?: 0L,
-                manualCommissionInputText = tObj["manualCommissionInputText"] as? String ?: "",
-                listPricePaise = lp,
-                isPriceLocked = tObj["isPriceLocked"] as? Boolean ?: false
-            )
+            parseSingleTestRow(tObj)
         }
+    }
+
+    private fun parseSingleTestRow(tObj: Map<*, *>): ScanDraftTestRow {
+        val pageType = (tObj["pageType"] as? String)?.let {
+            runCatching { RegisterPageType.valueOf(it) }.getOrNull()
+        } ?: RegisterPageType.USG
+        val commType = (tObj["manualCommissionType"] as? String)?.let {
+            runCatching { CommissionRateType.valueOf(it) }.getOrNull()
+        } ?: CommissionRateType.NONE
+        val ep = (tObj["entryPricePaise"] as? Number)?.toLong() ?: 0L
+        val lp = (tObj["listPricePaise"] as? Number)?.toLong() ?: ep
+        return ScanDraftTestRow(
+            pageType = pageType,
+            rawTestName = tObj["rawTestName"] as? String ?: "",
+            matchedTestId = tObj["matchedTestId"] as? String,
+            entryPricePaise = ep,
+            manualCommissionType = commType,
+            manualCommissionValue = (tObj["manualCommissionValue"] as? Number)?.toLong() ?: 0L,
+            manualCommissionInputText = tObj["manualCommissionInputText"] as? String ?: "",
+            listPricePaise = lp,
+            isPriceLocked = tObj["isPriceLocked"] as? Boolean ?: false,
+            isAddedInPreview = tObj["isAddedInPreview"] as? Boolean ?: false
+        )
     }
 
     fun encodeAliases(aliases: Map<String, String>): String {

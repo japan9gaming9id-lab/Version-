@@ -1143,8 +1143,10 @@ fun ScanPatientReviewCard(
     onRemoveRowClick: () -> Unit,
     onReceivedTotalChange: (String) -> Unit = {},
     onAllocationModeChange: (com.example.domain.PriceAllocationMode) -> Unit = {},
-    onResetToListPrices: () -> Unit = {}
+    onResetToListPrices: () -> Unit = {},
+    onRestoreRemovedTest: (String) -> Unit = {}
 ) {
+    var showRestoreRemovedDialog by remember(entry.id) { mutableStateOf(false) }
     val hasIssue = entry.hasProblem
     val classification = entry.existingMatch.classification
     val selectedCandidate = entry.existingMatch.selectedCandidate
@@ -1496,6 +1498,67 @@ fun ScanPatientReviewCard(
                     fontWeight = FontWeight.SemiBold,
                     color = MedicoAmberTertiary,
                     modifier = Modifier.testTag("scan_removed_dup_tests_${entry.id}")
+                )
+            }
+
+            // User-removed tests note ("1 test removed: CBC") + Undo + Restore dialog
+            if (entry.removedTests.isNotEmpty()) {
+                val removedNames = entry.removedTestDisplayNames
+                val removedCsv = removedNames.joinToString(", ")
+                val noteText = if (removedNames.size == 1) {
+                    str(R.string.scan_preview_test_removed_one_fmt, removedCsv)
+                } else {
+                    str(R.string.scan_preview_tests_removed_many_fmt, removedNames.size, removedCsv)
+                }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = noteText,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MedicoAmberTertiary,
+                        modifier = Modifier
+                            .align(Alignment.CenterVertically)
+                            .testTag("scan_removed_tests_note_${entry.id}")
+                    )
+                    TextButton(
+                        onClick = { onRestoreRemovedTest(entry.removedTests.last().removedId) },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("scan_removed_tests_undo_${entry.id}")
+                    ) {
+                        Text(str(R.string.undo_action), fontWeight = FontWeight.Bold)
+                    }
+                    TextButton(
+                        onClick = { showRestoreRemovedDialog = true },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("scan_restore_removed_btn_${entry.id}")
+                    ) {
+                        Text(str(R.string.scan_restore_removed_tests_btn))
+                    }
+                }
+            }
+
+            // Preview-added tests note ("1 test added: CBC")
+            if (entry.addedPreviewTestNames.isNotEmpty()) {
+                val addedNames = entry.addedPreviewTestNames
+                val addedCsv = addedNames.joinToString(", ")
+                Text(
+                    text = if (addedNames.size == 1) {
+                        str(R.string.scan_preview_test_added_one_fmt, addedCsv)
+                    } else {
+                        str(R.string.scan_preview_tests_added_many_fmt, addedNames.size, addedCsv)
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MedicoEmerald,
+                    modifier = Modifier.testTag("scan_added_tests_note_${entry.id}")
                 )
             }
 
@@ -1934,6 +1997,71 @@ fun ScanPatientReviewCard(
             }
         }
     }
+
+    if (showRestoreRemovedDialog && entry.removedTests.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showRestoreRemovedDialog = false },
+            title = { Text(str(R.string.scan_restore_removed_tests_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    entry.removedTests.forEach { rem ->
+                        val tName = (rem.line.matchedTest?.name ?: rem.line.rawTestName).ifBlank { "Test" }
+                        val deptTag = if (rem.line.pageType == RegisterPageType.USG) {
+                            str(R.string.scan_source_page_usg)
+                        } else {
+                            str(R.string.scan_source_page_path)
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "$deptTag • $tName",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = MoneyUtils.formatPaise(rem.line.entryPricePaise),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMono,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        onRestoreRemovedTest(rem.removedId)
+                                        if (entry.removedTests.size <= 1) {
+                                            showRestoreRemovedDialog = false
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("scan_restore_removed_item_${rem.removedId}")
+                                ) {
+                                    Text(str(R.string.scan_restore_action), fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showRestoreRemovedDialog = false }) {
+                    Text(str(R.string.close))
+                }
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -2153,6 +2281,21 @@ private fun ScannedTestLineEditor(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.align(Alignment.CenterVertically)
                         )
+                        if (line.isAddedInPreview) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MedicoEmerald.copy(alpha = 0.16f),
+                                modifier = Modifier.testTag("scan_test_added_tag_${line.lineId}")
+                            ) {
+                                Text(
+                                    text = str(R.string.scan_preview_added_tag),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MedicoEmerald,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                         if (isManualActive) {
                             ManualCommissionBadge()
                         }
@@ -2588,7 +2731,7 @@ fun MergeTargetPickerDialog(
 }
 
 @Composable
-private fun SourcePageOriginBadge(
+internal fun SourcePageOriginBadge(
     pageType: RegisterPageType,
     lineId: String
 ) {

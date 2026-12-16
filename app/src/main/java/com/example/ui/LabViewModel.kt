@@ -34,6 +34,7 @@ import com.example.data.model.CommissionRateType
 import com.example.data.model.Gender
 import com.example.data.model.PaymentMethod
 import com.example.data.model.PaymentSource
+import com.example.data.model.TestDepartment
 import com.example.data.repository.DoctorBalanceSummary
 import com.example.data.repository.DoctorDebugSnapshot
 import com.example.data.repository.DuplicateCleanupResult
@@ -89,7 +90,13 @@ import com.example.scan.GeminiRetryPolicy
 import com.example.scan.NormalizedCropRect
 import com.example.scan.OfflineRegisterScanner
 import com.example.scan.PageReadStatus
+import com.example.scan.PreviewDroppedCardNotice
+import com.example.scan.PreviewTestSide
+import com.example.scan.PreviewUndoAction
+import com.example.scan.PreviewUndoSnackbar
 import com.example.scan.ProposedMergeCard
+import com.example.scan.ProposedMergeTestItem
+import com.example.scan.ProposedMergeType
 import com.example.scan.RegisterImageUtils
 import com.example.scan.RegisterPagePhoto
 import com.example.scan.ScanDraftCodec
@@ -2122,7 +2129,10 @@ class LabViewModel(
             entryDate = entryDate,
             lockedMonths = lockedKeys,
             matchMode = matchMode,
-            differentPersonKeys = differentPersonKeys
+            differentPersonKeys = differentPersonKeys,
+            doctors = doctors.value.ifEmpty { activeDoctors.value },
+            doctorTestRates = doctorTestRates.value,
+            commissionSettings = commissionSettings.value
         )
     }
 
@@ -3000,13 +3010,447 @@ class LabViewModel(
             state.copy(
                 proposedMerges = proposals,
                 mergePreviewCounts = computePreviewCounts(state.preMergeEntries.ifEmpty { state.reviewEntries }, proposals),
-                isMergePreviewOpen = true
+                isMergePreviewOpen = true,
+                previewDroppedCardNotices = emptyList(),
+                previewSnackbar = null
             )
         }
     }
 
     fun closeMergePreview() {
-        _scanState.update { it.copy(isMergePreviewOpen = false) }
+        _scanState.update {
+            it.copy(
+                isMergePreviewOpen = false,
+                previewDroppedCardNotices = emptyList(),
+                previewSnackbar = null
+            )
+        }
+    }
+
+    fun dismissPreviewSnackbar() {
+        _scanState.update { it.copy(previewSnackbar = null) }
+    }
+
+    fun undoPreviewSnackbar() {
+        val action = _scanState.value.previewSnackbar?.undoAction ?: return
+        when (action) {
+            is PreviewUndoAction.RestoreRemovedTest -> {
+                restoreRemovedTest(action.entryId, action.removedId)
+            }
+            is PreviewUndoAction.RemoveAddedTests -> {
+                undoAddedTestsInMergePreview(action.addedRefs)
+            }
+        }
+    }
+
+    private fun preserveProposalCheckedState(
+        oldProposals: List<ProposedMergeCard>,
+        newProposals: List<ProposedMergeCard>
+    ): List<ProposedMergeCard> {
+        val checkedById = oldProposals.associate { it.proposalId to it.isChecked }
+        return newProposals.map { card ->
+            if (card.isMonthLocked) {
+                card.copy(isChecked = false)
+            } else {
+                checkedById[card.proposalId]?.let { was -> card.copy(isChecked = was) } ?: card
+            }
+        }
+    }
+
+    private fun buildRemovedItemsForNotice(
+        primary: MergedPatientEntry?,
+        secondary: MergedPatientEntry?
+    ): List<ProposedMergeTestItem> = buildList {
+        primary?.removedTests?.forEach { rem ->
+            add(
+                ProposedMergeTestItem(
+                    lineId = rem.line.lineId,
+                    sourceEntryId = primary.id,
+                    side = PreviewTestSide.LEFT,
+                    pageType = rem.line.pageType,
+                    testName = (rem.line.matchedTest?.name ?: rem.line.rawTestName).ifBlank { "Test" },
+                    pricePaise = rem.line.entryPricePaise,
+                    isRemoved = true,
+                    removedId = rem.removedId
+                )
+            )
+        }
+        secondary?.removedTests?.forEach { rem ->
+            add(
+                ProposedMergeTestItem(
+                    lineId = rem.line.lineId,
+                    sourceEntryId = secondary.id,
+                    side = PreviewTestSide.RIGHT,
+                    pageType = rem.line.pageType,
+                    testName = (rem.line.matchedTest?.name ?: rem.line.rawTestName).ifBlank { "Test" },
+                    pricePaise = rem.line.entryPricePaise,
+                    isRemoved = true,
+                    removedId = rem.removedId
+                )
+            )
+        }
+    }
+
+    private fun refreshDroppedCardNotices(
+        state: ScanRegisterUiState,
+        newProposals: List<ProposedMergeCard>,
+        entriesById: Map<String, MergedPatientEntry>,
+        affectedEntryIds: Set<String>
+    ): List<PreviewDroppedCardNotice> {
+        if (!state.isMergePreviewOpen) return emptyList()
+        val activeIds = newProposals.mapTo(HashSet()) { it.proposalId }
+        val keptExisting = state.previewDroppedCardNotices.mapNotNull { notice ->
+            if (notice.proposalId in activeIds) return@mapNotNull null
+            val p = entriesById[notice.primaryEntryId] ?: return@mapNotNull null
+            val s = notice.secondaryEntryId?.let { entriesById[it] }
+            if (notice.type == ProposedMergeType.ACROSS_PAGES && s == null) return@mapNotNull null
+            notice.copy(removedItems = buildRemovedItemsForNotice(p, s))
+        }
+        val keptIds = keptExisting.mapTo(HashSet()) { it.proposalId }
+        val newlyDropped = state.proposedMerges.mapNotNull { card ->
+            if (card.proposalId in activeIds || card.proposalId in keptIds) return@mapNotNull null
+            val touched = card.primaryEntryId in affectedEntryIds ||
+                (card.secondaryEntryId != null && card.secondaryEntryId in affectedEntryIds)
+            if (!touched) return@mapNotNull null
+            val p = entriesById[card.primaryEntryId] ?: return@mapNotNull null
+            val s = card.secondaryEntryId?.let { entriesById[it] }
+            if (card.type == ProposedMergeType.ACROSS_PAGES && s == null) return@mapNotNull null
+            PreviewDroppedCardNotice(
+                proposalId = card.proposalId,
+                title = card.leftName.ifBlank { card.rightName }.ifBlank { "Patient" },
+                type = card.type,
+                primaryEntryId = card.primaryEntryId,
+                secondaryEntryId = card.secondaryEntryId,
+                targetExistingEntryId = card.targetExistingEntryId,
+                targetSerialNo = card.targetSerialNo,
+                removedItems = buildRemovedItemsForNotice(p, s)
+            )
+        }
+        return keptExisting + newlyDropped
+    }
+
+    fun removeTestInMergePreview(sourceEntryId: String, lineId: String) {
+        var didChange = false
+        _scanState.update { state ->
+            val target = state.reviewEntries.firstOrNull { it.id == sourceEntryId } ?: return@update state
+            val removedPair = ScanMergePlanner.removeTestFromEntry(target, lineId) ?: return@update state
+            didChange = true
+            val (updatedEntry, record) = removedPair
+            val revalidatedEntry = revalidateScannedEntryCommissions(updatedEntry)
+            val updatedReview = state.reviewEntries.map { if (it.id == sourceEntryId) revalidatedEntry else it }
+            val diffKeys = differentPersonKeysSet(state.differentPersonPairs)
+            val rematched = rematchScanRows(updatedReview, state.entryDate, state.mergeStepState, state.matchMode, diffKeys)
+            val rawProposals = computeProposals(rematched, state.entryDate, state.matchMode, diffKeys)
+            val proposals = preserveProposalCheckedState(state.proposedMerges, rawProposals)
+            val synced = ScanMergePlanner.syncUnsureCrossPageFlags(
+                reviewEntries = rematched,
+                proposals = proposals,
+                isMergedPhase = state.mergeStepState == ScanMergeStepState.MERGED
+            )
+            val nextPreMerge = if (state.mergeStepState == ScanMergeStepState.MERGED && state.preMergeEntries.isNotEmpty()) {
+                var syncedOne = false
+                state.preMergeEntries.map { pm ->
+                    if (!syncedOne && (pm.id == sourceEntryId ||
+                            (record.sourceRowId != null && pm.sourceRows.any { it.sourceId == record.sourceRowId }) ||
+                            pm.tests.any { it.lineId == lineId })
+                    ) {
+                        val pmRes = ScanMergePlanner.removeTestFromEntry(
+                            entry = pm,
+                            lineId = lineId,
+                            removedIdOverride = record.removedId,
+                            fallbackIdentityLine = record.line
+                        )
+                        if (pmRes != null) {
+                            syncedOne = true
+                            revalidateScannedEntryCommissions(pmRes.first)
+                        } else pm
+                    } else pm
+                }
+            } else {
+                synced
+            }
+            val entriesById = synced.associateBy { it.id }
+            state.copy(
+                reviewEntries = synced,
+                preMergeEntries = nextPreMerge,
+                proposedMerges = proposals,
+                mergePreviewCounts = computePreviewCounts(nextPreMerge.ifEmpty { synced }, proposals),
+                previewDroppedCardNotices = refreshDroppedCardNotices(state, proposals, entriesById, setOf(sourceEntryId)),
+                previewSnackbar = if (state.isMergePreviewOpen) {
+                    PreviewUndoSnackbar(
+                        message = "Test removed from scan row",
+                        undoAction = PreviewUndoAction.RestoreRemovedTest(sourceEntryId, record.removedId)
+                    )
+                } else state.previewSnackbar,
+                saveError = null
+            )
+        }
+        if (didChange) persistScanDraft()
+    }
+
+    fun restoreRemovedTest(entryId: String, removedId: String) {
+        var didChange = false
+        _scanState.update { state ->
+            val target = state.reviewEntries.firstOrNull { it.id == entryId && it.removedTests.any { r -> r.removedId == removedId } }
+                ?: state.reviewEntries.firstOrNull { it.removedTests.any { r -> r.removedId == removedId } }
+                ?: return@update state
+            val restoredPair = ScanMergePlanner.restoreRemovedTestInEntry(target, removedId) ?: return@update state
+            didChange = true
+            val revalidatedEntry = revalidateScannedEntryCommissions(restoredPair.first)
+            val updatedReview = state.reviewEntries.map { if (it.id == target.id) revalidatedEntry else it }
+            val diffKeys = differentPersonKeysSet(state.differentPersonPairs)
+            val rematched = rematchScanRows(updatedReview, state.entryDate, state.mergeStepState, state.matchMode, diffKeys)
+            val rawProposals = computeProposals(rematched, state.entryDate, state.matchMode, diffKeys)
+            val proposals = preserveProposalCheckedState(state.proposedMerges, rawProposals)
+            val synced = ScanMergePlanner.syncUnsureCrossPageFlags(
+                reviewEntries = rematched,
+                proposals = proposals,
+                isMergedPhase = state.mergeStepState == ScanMergeStepState.MERGED
+            )
+            val nextPreMerge = if (state.mergeStepState == ScanMergeStepState.MERGED && state.preMergeEntries.isNotEmpty()) {
+                state.preMergeEntries.map { pm ->
+                    if (pm.removedTests.any { it.removedId == removedId }) {
+                        ScanMergePlanner.restoreRemovedTestInEntry(pm, removedId)
+                            ?.let { revalidateScannedEntryCommissions(it.first) }
+                            ?: pm
+                    } else pm
+                }
+            } else {
+                synced
+            }
+            val entriesById = synced.associateBy { it.id }
+            val nextSnackbar = when (val act = state.previewSnackbar?.undoAction) {
+                is PreviewUndoAction.RestoreRemovedTest -> if (act.removedId == removedId) null else state.previewSnackbar
+                else -> state.previewSnackbar
+            }
+            state.copy(
+                reviewEntries = synced,
+                preMergeEntries = nextPreMerge,
+                proposedMerges = proposals,
+                mergePreviewCounts = computePreviewCounts(nextPreMerge.ifEmpty { synced }, proposals),
+                previewDroppedCardNotices = refreshDroppedCardNotices(state, proposals, entriesById, emptySet()),
+                previewSnackbar = nextSnackbar,
+                saveError = null
+            )
+        }
+        if (didChange) persistScanDraft()
+    }
+
+    fun addTestsInMergePreview(
+        proposalId: String,
+        primaryEntryId: String,
+        secondaryEntryId: String?,
+        targetExistingEntryId: String?,
+        testsToAdd: List<TestCatalogEntity>
+    ) {
+        if (testsToAdd.isEmpty()) return
+        var didChange = false
+        _scanState.update { state ->
+            val currentList = state.reviewEntries.toMutableList()
+            val primary = currentList.firstOrNull { it.id == primaryEntryId } ?: return@update state
+            val secondary = secondaryEntryId?.let { sid -> currentList.firstOrNull { it.id == sid } }
+            val existingTarget = targetExistingEntryId?.let { eid -> entries.value.firstOrNull { it.entry.id == eid } }
+
+            fun entryPageType(e: MergedPatientEntry?): RegisterPageType? =
+                e?.sourceRows?.firstOrNull()?.pageType ?: e?.tests?.firstOrNull()?.pageType
+
+            val usgEntryId = when {
+                entryPageType(primary) == RegisterPageType.USG -> primary.id
+                entryPageType(secondary) == RegisterPageType.USG -> secondary?.id
+                else -> primary.id
+            }
+            val pathEntryId = when {
+                entryPageType(primary) == RegisterPageType.PATHOLOGY -> primary.id
+                entryPageType(secondary) == RegisterPageType.PATHOLOGY -> secondary?.id
+                else -> secondary?.id ?: primary.id
+            }
+
+            val addedRefs = mutableListOf<Pair<String, String>>()
+            val addedForPreMerge = mutableListOf<Triple<String, TestCatalogEntity, MatchedTestLine>>()
+            val addedNames = mutableListOf<String>()
+            val duplicateNames = mutableListOf<String>()
+
+            for (test in testsToAdd) {
+                if (existingTarget != null && ExistingEntryMatcher.isTestAlreadyPresent(
+                        testId = test.id,
+                        testName = test.name,
+                        department = test.department,
+                        existingTests = existingTarget.tests
+                    )
+                ) {
+                    duplicateNames.add(test.name)
+                    continue
+                }
+                val targetId = if (existingTarget != null) {
+                    primary.id
+                } else {
+                    when (test.department) {
+                        TestDepartment.USG -> usgEntryId ?: primary.id
+                        TestDepartment.PATHOLOGY -> pathEntryId ?: primary.id
+                        TestDepartment.XRAY -> primary.id
+                    }
+                }
+                val idx = currentList.indexOfFirst { it.id == targetId }
+                if (idx < 0) continue
+                val res = ScanMergePlanner.addTestToEntry(currentList[idx], test, markAddedInPreview = true)
+                if (res.addedLine != null) {
+                    didChange = true
+                    currentList[idx] = revalidateScannedEntryCommissions(res.entry)
+                    addedRefs.add(targetId to res.addedLine.lineId)
+                    addedForPreMerge.add(Triple(targetId, test, res.addedLine))
+                    addedNames.add(test.name)
+                } else if (res.alreadyPresentName != null) {
+                    duplicateNames.add(res.alreadyPresentName)
+                }
+            }
+
+            val distinctDups = duplicateNames.distinct()
+            val snackbarMsg = when {
+                addedNames.isNotEmpty() && distinctDups.isEmpty() ->
+                    if (addedNames.size == 1) "Test added to scan row" else "${addedNames.size} tests added to scan row"
+                addedNames.isNotEmpty() && distinctDups.isNotEmpty() ->
+                    "${if (addedNames.size == 1) "Test added to scan row" else "${addedNames.size} tests added"}. Already in this row: ${distinctDups.joinToString(", ")}"
+                distinctDups.isNotEmpty() ->
+                    "Already in this row: ${distinctDups.joinToString(", ")}"
+                else -> null
+            }
+
+            if (!didChange) {
+                return@update if (snackbarMsg != null && state.isMergePreviewOpen) {
+                    state.copy(previewSnackbar = PreviewUndoSnackbar(message = snackbarMsg, undoAction = null))
+                } else state
+            }
+
+            val diffKeys = differentPersonKeysSet(state.differentPersonPairs)
+            val rematched = rematchScanRows(currentList, state.entryDate, state.mergeStepState, state.matchMode, diffKeys)
+            val rawProposals = computeProposals(rematched, state.entryDate, state.matchMode, diffKeys)
+            val proposals = preserveProposalCheckedState(state.proposedMerges, rawProposals)
+            val synced = ScanMergePlanner.syncUnsureCrossPageFlags(
+                reviewEntries = rematched,
+                proposals = proposals,
+                isMergedPhase = state.mergeStepState == ScanMergeStepState.MERGED
+            )
+            val nextPreMerge = if (state.mergeStepState == ScanMergeStepState.MERGED && state.preMergeEntries.isNotEmpty()) {
+                var pmList = state.preMergeEntries
+                addedForPreMerge.forEach { (tid, test, addedLine) ->
+                    val reviewSourceIds = currentList.firstOrNull { it.id == tid }?.sourceRows?.map { it.sourceId }.orEmpty().toSet()
+                    var syncedOne = false
+                    pmList = pmList.map { pm ->
+                        if (!syncedOne && (pm.id == tid || pm.sourceRows.any { it.sourceId in reviewSourceIds && it.pageType == addedLine.pageType })) {
+                            syncedOne = true
+                            revalidateScannedEntryCommissions(
+                                ScanMergePlanner.addTestToEntry(pm, test, markAddedInPreview = true, existingLineOverride = addedLine).entry
+                            )
+                        } else pm
+                    }
+                }
+                pmList
+            } else {
+                synced
+            }
+            val entriesById = synced.associateBy { it.id }
+            state.copy(
+                reviewEntries = synced,
+                preMergeEntries = nextPreMerge,
+                proposedMerges = proposals,
+                mergePreviewCounts = computePreviewCounts(nextPreMerge.ifEmpty { synced }, proposals),
+                previewDroppedCardNotices = refreshDroppedCardNotices(state, proposals, entriesById, emptySet()),
+                previewSnackbar = if (state.isMergePreviewOpen && snackbarMsg != null) {
+                    PreviewUndoSnackbar(
+                        message = snackbarMsg,
+                        undoAction = PreviewUndoAction.RemoveAddedTests(addedRefs)
+                    )
+                } else state.previewSnackbar,
+                saveError = null
+            )
+        }
+        if (didChange) persistScanDraft()
+    }
+
+    private fun undoAddedTestsInMergePreview(addedRefs: List<Pair<String, String>>) {
+        if (addedRefs.isEmpty()) return
+        var didChange = false
+        _scanState.update { state ->
+            val currentList = state.reviewEntries.toMutableList()
+            val affectedIds = HashSet<String>()
+            val removedLines = mutableListOf<Pair<String, MatchedTestLine>>()
+            for ((entryId, lineId) in addedRefs) {
+                val idx = currentList.indexOfFirst { it.id == entryId }
+                if (idx < 0) continue
+                val origLine = currentList[idx].tests.firstOrNull { it.lineId == lineId } ?: continue
+                val updated = ScanMergePlanner.removeTestWithoutHistory(currentList[idx], lineId) ?: continue
+                currentList[idx] = revalidateScannedEntryCommissions(updated)
+                affectedIds.add(entryId)
+                removedLines.add(entryId to origLine)
+                didChange = true
+            }
+            if (!didChange) return@update state.copy(previewSnackbar = null)
+            val diffKeys = differentPersonKeysSet(state.differentPersonPairs)
+            val rematched = rematchScanRows(currentList, state.entryDate, state.mergeStepState, state.matchMode, diffKeys)
+            val rawProposals = computeProposals(rematched, state.entryDate, state.matchMode, diffKeys)
+            val proposals = preserveProposalCheckedState(state.proposedMerges, rawProposals)
+            val synced = ScanMergePlanner.syncUnsureCrossPageFlags(
+                reviewEntries = rematched,
+                proposals = proposals,
+                isMergedPhase = state.mergeStepState == ScanMergeStepState.MERGED
+            )
+            val nextPreMerge = if (state.mergeStepState == ScanMergeStepState.MERGED && state.preMergeEntries.isNotEmpty()) {
+                var pmList = state.preMergeEntries
+                removedLines.forEach { (eid, origLine) ->
+                    pmList = pmList.map { pm ->
+                        if (pm.id == eid || pm.tests.any { it.lineId == origLine.lineId }) {
+                            ScanMergePlanner.removeTestWithoutHistory(pm, origLine.lineId, origLine)
+                                ?.let(::revalidateScannedEntryCommissions) ?: pm
+                        } else pm
+                    }
+                }
+                pmList
+            } else synced
+            val entriesById = synced.associateBy { it.id }
+            state.copy(
+                reviewEntries = synced,
+                preMergeEntries = nextPreMerge,
+                proposedMerges = proposals,
+                mergePreviewCounts = computePreviewCounts(nextPreMerge.ifEmpty { synced }, proposals),
+                previewDroppedCardNotices = refreshDroppedCardNotices(state, proposals, entriesById, affectedIds),
+                previewSnackbar = null,
+                saveError = null
+            )
+        }
+        if (didChange) persistScanDraft()
+    }
+
+    fun updateTestPriceInMergePreview(sourceEntryId: String, lineId: String, pricePaise: Long) {
+        val safePrice = pricePaise.coerceAtLeast(0L)
+        var didChange = false
+        _scanState.update { state ->
+            val target = state.reviewEntries.firstOrNull { it.id == sourceEntryId } ?: return@update state
+            val origLine = target.tests.firstOrNull { it.lineId == lineId } ?: return@update state
+            didChange = true
+            val updatedEntry = revalidateScannedEntryCommissions(
+                ScanMergePlanner.updateTestPriceInEntry(target, lineId, safePrice)
+            )
+            val updatedReview = state.reviewEntries.map { if (it.id == sourceEntryId) updatedEntry else it }
+            val diffKeys = differentPersonKeysSet(state.differentPersonPairs)
+            val rawProposals = computeProposals(updatedReview, state.entryDate, state.matchMode, diffKeys)
+            val proposals = preserveProposalCheckedState(state.proposedMerges, rawProposals)
+            val nextPreMerge = if (state.mergeStepState == ScanMergeStepState.MERGED && state.preMergeEntries.isNotEmpty()) {
+                state.preMergeEntries.map { pm ->
+                    if (pm.id == sourceEntryId || pm.tests.any { it.lineId == lineId }) {
+                        revalidateScannedEntryCommissions(
+                            ScanMergePlanner.updateTestPriceInEntry(pm, lineId, safePrice, origLine)
+                        )
+                    } else pm
+                }
+            } else updatedReview
+            state.copy(
+                reviewEntries = updatedReview,
+                preMergeEntries = nextPreMerge,
+                proposedMerges = proposals,
+                saveError = null
+            )
+        }
+        if (didChange) persistScanDraft()
     }
 
     fun toggleProposedMergeChecked(proposalId: String) {
@@ -3060,6 +3504,8 @@ class LabViewModel(
                 proposedMerges = remainingProposals,
                 mergePreviewCounts = computePreviewCounts(preMerge, remainingProposals),
                 isMergePreviewOpen = false,
+                previewDroppedCardNotices = emptyList(),
+                previewSnackbar = null,
                 lastMergeResultMessage = resultMsg,
                 newMergeBannerPatientName = null,
                 newMergeBannerRowCount = 0,
@@ -4011,29 +4457,14 @@ class LabViewModel(
     }
 
     fun addScannedTest(entryId: String, test: TestCatalogEntity) {
-        val pageType = if (test.department == com.example.data.model.TestDepartment.USG) {
-            RegisterPageType.USG
-        } else {
-            RegisterPageType.PATHOLOGY
-        }
-        val newLine = MatchedTestLine(
-            pageType = pageType,
-            rawTestName = test.name,
-            matchResult = TestMatchResult.Matched(test),
-            matchedTest = test,
-            catalogPricePaise = test.defaultPricePaise,
-            entryPricePaise = test.defaultPricePaise,
-            listPricePaise = test.defaultPricePaise
-        )
         _scanState.update { state ->
             val diffKeys = differentPersonKeysSet(state.differentPersonPairs)
             val updated = state.reviewEntries.map { entry ->
                 if (entry.id != entryId) {
                     entry
                 } else {
-                    val reallocated = entry.copy(tests = entry.tests + newLine)
-                        .reapplyPriceAllocation(showResplitNoteIfActive = entry.receivedTotalPaise != null)
-                    revalidateScannedEntryCommissions(reallocated)
+                    val res = ScanMergePlanner.addTestToEntry(entry, test, markAddedInPreview = false)
+                    revalidateScannedEntryCommissions(res.entry)
                 }
             }
             val rematched = rematchScanRows(updated, state.entryDate, state.mergeStepState, state.matchMode, diffKeys)
@@ -4047,9 +4478,8 @@ class LabViewModel(
             val diffKeys = differentPersonKeysSet(state.differentPersonPairs)
             val updated = state.reviewEntries.map { entry ->
                 if (entry.id == entryId) {
-                    val reallocated = entry.copy(tests = entry.tests.filterNot { it.lineId == lineId })
-                        .reapplyPriceAllocation(showResplitNoteIfActive = entry.receivedTotalPaise != null)
-                    revalidateScannedEntryCommissions(reallocated)
+                    val removed = ScanMergePlanner.removeTestFromEntry(entry, lineId)?.first ?: entry
+                    revalidateScannedEntryCommissions(removed)
                 } else {
                     entry
                 }

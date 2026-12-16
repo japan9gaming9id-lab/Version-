@@ -596,6 +596,26 @@
     <string name="scan_memory_remove_pair">Forget</string>
     <string name="scan_save_summary_v2_fmt">%1$d new entries, %2$d merged, %3$d skipped, %4$d repeated tests removed</string>
     <string name="scan_save_confirm_summary_v2_fmt">Save %1$d new entries, %2$d merged, %3$d skipped, %4$d repeated tests removed for %5$s?</string>
+    <string name="scan_preview_tests_label">Tests</string>
+    <string name="scan_preview_add_test_btn">+ Add test</string>
+    <string name="scan_preview_added_tag">Added</string>
+    <string name="scan_preview_existing_tag">Existing</string>
+    <string name="scan_preview_already_entered_tag">Already entered</string>
+    <string name="scan_preview_duplicate_tag">Duplicate</string>
+    <string name="scan_preview_remove_test_cd">Remove test</string>
+    <string name="scan_preview_price_cd">Test price in rupees</string>
+    <string name="scan_preview_comm_suffix_fmt"> • Comm %1$s</string>
+    <string name="scan_preview_remove_last_title">Remove last test?</string>
+    <string name="scan_preview_remove_last_msg">This is the last test on this side. Removing it removes this test from the scan row and drops this merge card.</string>
+    <string name="scan_preview_no_merge_needed">No merge needed</string>
+    <string name="scan_preview_test_removed_one_fmt">1 test removed: %1$s</string>
+    <string name="scan_preview_tests_removed_many_fmt">%1$d tests removed: %2$s</string>
+    <string name="scan_preview_test_added_one_fmt">1 test added: %1$s</string>
+    <string name="scan_preview_tests_added_many_fmt">%1$d tests added: %2$s</string>
+    <string name="scan_restore_removed_tests_btn">Restore removed tests</string>
+    <string name="scan_restore_removed_tests_title">Restore removed tests</string>
+    <string name="scan_restore_action">Restore</string>
+    <string name="scan_preview_add_selected_n_fmt">Add (%1$d)</string>
 
     <!-- Total Amount Received Auto-Split -->
     <string name="list_total_fmt">List total %1$s</string>

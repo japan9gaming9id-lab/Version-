@@ -95,6 +95,13 @@ import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.MedicoEmerald
 import com.example.ui.theme.str
 
+private data class PreviewAddTestTarget(
+    val proposalId: String,
+    val primaryEntryId: String,
+    val secondaryEntryId: String?,
+    val targetExistingEntryId: String?
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ScanRegisterScreen(
@@ -124,6 +131,7 @@ fun ScanRegisterScreen(
 
     var doctorPickerEntryId by remember { mutableStateOf<String?>(null) }
     var testPickerTarget by remember { mutableStateOf<Pair<String, String?>?>(null) } // (entryId, lineId or null for Add)
+    var previewAddTestTarget by remember { mutableStateOf<PreviewAddTestTarget?>(null) }
     var mergeSourceEntryId by remember { mutableStateOf<String?>(null) }
     var moveTestTarget by remember { mutableStateOf<Pair<String, String>?>(null) } // (entryId, lineId)
     var showManualMergeDialog by remember { mutableStateOf(false) }
@@ -1161,7 +1169,8 @@ fun ScanRegisterScreen(
                         onRemoveRowClick = { viewModel.removeScannedEntry(row.id) },
                         onReceivedTotalChange = { raw -> viewModel.updateScannedReceivedTotal(row.id, raw) },
                         onAllocationModeChange = { mode -> viewModel.updateScannedAllocationMode(row.id, mode) },
-                        onResetToListPrices = { viewModel.resetScannedPricesToList(row.id) }
+                        onResetToListPrices = { viewModel.resetScannedPricesToList(row.id) },
+                        onRestoreRemovedTest = { removedId -> viewModel.restoreRemovedTest(row.id, removedId) }
                     )
                 }
 
@@ -1426,10 +1435,49 @@ fun ScanRegisterScreen(
     if (scanState.isMergePreviewOpen) {
         MergePreviewDialog(
             proposals = scanState.proposedMerges,
+            droppedCardNotices = scanState.previewDroppedCardNotices,
+            previewSnackbar = scanState.previewSnackbar,
             onToggleChecked = { viewModel.toggleProposedMergeChecked(it) },
             onMarkDifferentPerson = { viewModel.markDifferentPersonFromProposal(it) },
+            onRemoveTest = { sourceEntryId, lineId ->
+                viewModel.removeTestInMergePreview(sourceEntryId, lineId)
+            },
+            onUndoRemovedTest = { sourceEntryId, removedId ->
+                viewModel.restoreRemovedTest(sourceEntryId, removedId)
+            },
+            onAddTestClick = { proposalId, primaryId, secondaryId, existingId ->
+                previewAddTestTarget = PreviewAddTestTarget(
+                    proposalId = proposalId,
+                    primaryEntryId = primaryId,
+                    secondaryEntryId = secondaryId,
+                    targetExistingEntryId = existingId
+                )
+            },
+            onAddedTestPriceChange = { sourceEntryId, lineId, pricePaise ->
+                viewModel.updateTestPriceInMergePreview(sourceEntryId, lineId, pricePaise)
+            },
+            onUndoSnackbar = { viewModel.undoPreviewSnackbar() },
+            onDismissSnackbar = { viewModel.dismissPreviewSnackbar() },
             onMergeSelected = { viewModel.applySelectedMerges() },
             onDismiss = { viewModel.closeMergePreview() }
+        )
+    }
+
+    val activePreviewAdd = previewAddTestTarget
+    if (activePreviewAdd != null) {
+        MultiSelectTestPickerDialog(
+            tests = activeTests,
+            onConfirm = { picked ->
+                previewAddTestTarget = null
+                viewModel.addTestsInMergePreview(
+                    proposalId = activePreviewAdd.proposalId,
+                    primaryEntryId = activePreviewAdd.primaryEntryId,
+                    secondaryEntryId = activePreviewAdd.secondaryEntryId,
+                    targetExistingEntryId = activePreviewAdd.targetExistingEntryId,
+                    testsToAdd = picked
+                )
+            },
+            onDismiss = { previewAddTestTarget = null }
         )
     }
 
