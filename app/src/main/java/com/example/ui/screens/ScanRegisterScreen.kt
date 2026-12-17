@@ -55,6 +55,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,6 +68,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
@@ -78,6 +80,7 @@ import com.example.domain.CommissionEngine
 import com.example.domain.DateUtils
 import com.example.domain.DoctorMatchResult
 import com.example.domain.ExistingEntryMatcher
+import com.example.domain.ExistingMatchClassification
 import com.example.domain.MergedPatientEntry
 import com.example.domain.MoneyUtils
 import com.example.domain.RegisterPageType
@@ -102,13 +105,25 @@ private data class PreviewAddTestTarget(
     val targetExistingEntryId: String?
 )
 
+private fun MergedPatientEntry.shouldAutoExpand(): Boolean {
+    if (isSkippedAction) return false
+    return hasProblem ||
+        needsCheck ||
+        sameNameCheck ||
+        existingMatch.classification == ExistingMatchClassification.UNSURE ||
+        doctorMatch is DoctorMatchResult.NotMatched ||
+        doctorMatch is DoctorMatchResult.ChooseDoctor ||
+        tests.any { !it.isMatched }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ScanRegisterScreen(
     viewModel: LabViewModel,
     onNavigateToSettings: () -> Unit,
     onOpenEntries: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenMergePreview: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -131,7 +146,6 @@ fun ScanRegisterScreen(
 
     var doctorPickerEntryId by remember { mutableStateOf<String?>(null) }
     var testPickerTarget by remember { mutableStateOf<Pair<String, String?>?>(null) } // (entryId, lineId or null for Add)
-    var previewAddTestTarget by remember { mutableStateOf<PreviewAddTestTarget?>(null) }
     var mergeSourceEntryId by remember { mutableStateOf<String?>(null) }
     var moveTestTarget by remember { mutableStateOf<Pair<String, String>?>(null) } // (entryId, lineId)
     var showManualMergeDialog by remember { mutableStateOf(false) }
@@ -142,6 +156,35 @@ fun ScanRegisterScreen(
     var viewingRawReply by remember { mutableStateOf<GeminiRawReplyInfo?>(null) }
     var croppingPhoto by remember { mutableStateOf<RegisterPagePhoto?>(null) }
     var manualColumnSetupTarget by remember { mutableStateOf<Pair<RegisterPageType, RegisterPagePhoto?>?>(null) }
+
+    var expandAllRows by remember { mutableStateOf(false) }
+    var expandedEntryId by remember { mutableStateOf<String?>(null) }
+    var userCollapsedProblemIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    LaunchedEffect(scanState.reviewEntries) {
+        val currentIds = scanState.reviewEntries.map { it.id }.toSet()
+        if (expandedEntryId != null && expandedEntryId !in currentIds) {
+            expandedEntryId = null
+        }
+        val pruned = userCollapsedProblemIds.intersect(currentIds)
+        if (pruned.size != userCollapsedProblemIds.size) {
+            userCollapsedProblemIds = pruned
+        }
+    }
+
+    LaunchedEffect(scanState.isMergePreviewOpen, onOpenMergePreview) {
+        if (scanState.isMergePreviewOpen && onOpenMergePreview != null) {
+            onOpenMergePreview()
+        }
+    }
+
+    if (scanState.isMergePreviewOpen && onOpenMergePreview == null) {
+        ScanMergePreviewRouteScreen(
+            viewModel = viewModel,
+            onClose = {}
+        )
+        return
+    }
 
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
@@ -287,19 +330,54 @@ fun ScanRegisterScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(str(R.string.scan_register_pages_title), fontWeight = FontWeight.Bold) },
+                title = {
+                    Text(
+                        text = str(R.string.scan_register_pages_title),
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = handleBack) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
                     }
                 },
                 actions = {
+                    if (scanState.reviewEntries.isNotEmpty()) {
+                        val allExpanded = expandAllRows || scanState.reviewEntries.all { row ->
+                            expandedEntryId == row.id || (row.shouldAutoExpand() && row.id !in userCollapsedProblemIds)
+                        }
+                        TextButton(
+                            onClick = {
+                                if (allExpanded) {
+                                    expandAllRows = false
+                                    expandedEntryId = null
+                                    userCollapsedProblemIds = scanState.reviewEntries
+                                        .filter { it.shouldAutoExpand() }
+                                        .map { it.id }
+                                        .toSet()
+                                } else {
+                                    expandAllRows = true
+                                    userCollapsedProblemIds = emptySet()
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier.testTag("scan_toggle_expand_all_btn")
+                        ) {
+                            Text(
+                                text = if (allExpanded) str(R.string.scan_collapse_all) else str(R.string.scan_expand_all),
+                                maxLines = 1
+                            )
+                        }
+                    }
                     if (scanState.hasPages || scanState.reviewEntries.isNotEmpty()) {
                         TextButton(
                             onClick = { viewModel.clearScanSession() },
-                            enabled = !scanState.isReading && !scanState.isSaving
+                            enabled = !scanState.isReading && !scanState.isSaving,
+                            contentPadding = PaddingValues(horizontal = 8.dp)
                         ) {
-                            Text(str(R.string.scan_clear_pages))
+                            Text(str(R.string.scan_clear_pages), maxLines = 1)
                         }
                     }
                 }
@@ -368,8 +446,8 @@ fun ScanRegisterScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .testTag("scan_register_list"),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             // Scan Mode Switch: Offline (no internet, default) / Online (Gemini)
             item {
@@ -1122,6 +1200,10 @@ fun ScanRegisterScreen(
 
                 itemsIndexed(filteredEntries, key = { _, row -> row.id }) { _, row ->
                     val originalIdx = scanState.reviewEntries.indexOfFirst { it.id == row.id }.coerceAtLeast(0)
+                    val isRowProblem = row.shouldAutoExpand()
+                    val isRowExpanded = expandAllRows ||
+                        expandedEntryId == row.id ||
+                        (isRowProblem && row.id !in userCollapsedProblemIds)
                     ScanPatientReviewCard(
                         index = originalIdx,
                         entry = row,
@@ -1134,6 +1216,17 @@ fun ScanRegisterScreen(
                             lineResults = emptyList()
                         ),
                         afterMergePreview = afterMergePreviews[row.id],
+                        isExpanded = isRowExpanded,
+                        onToggleExpand = {
+                            if (isRowExpanded) {
+                                expandAllRows = false
+                                if (expandedEntryId == row.id) expandedEntryId = null
+                                if (isRowProblem) userCollapsedProblemIds = userCollapsedProblemIds + row.id
+                            } else {
+                                expandedEntryId = row.id
+                                userCollapsedProblemIds = userCollapsedProblemIds - row.id
+                            }
+                        },
                         isSelectionMode = scanState.isManualSelectionMode,
                         isSelected = row.id in scanState.selectedMergeRowIds,
                         onLongPressRow = { viewModel.toggleManualMergeRowSelection(row.id) },
@@ -1432,55 +1525,6 @@ fun ScanRegisterScreen(
         }
     }
 
-    if (scanState.isMergePreviewOpen) {
-        MergePreviewDialog(
-            proposals = scanState.proposedMerges,
-            droppedCardNotices = scanState.previewDroppedCardNotices,
-            previewSnackbar = scanState.previewSnackbar,
-            onToggleChecked = { viewModel.toggleProposedMergeChecked(it) },
-            onMarkDifferentPerson = { viewModel.markDifferentPersonFromProposal(it) },
-            onRemoveTest = { sourceEntryId, lineId ->
-                viewModel.removeTestInMergePreview(sourceEntryId, lineId)
-            },
-            onUndoRemovedTest = { sourceEntryId, removedId ->
-                viewModel.restoreRemovedTest(sourceEntryId, removedId)
-            },
-            onAddTestClick = { proposalId, primaryId, secondaryId, existingId ->
-                previewAddTestTarget = PreviewAddTestTarget(
-                    proposalId = proposalId,
-                    primaryEntryId = primaryId,
-                    secondaryEntryId = secondaryId,
-                    targetExistingEntryId = existingId
-                )
-            },
-            onAddedTestPriceChange = { sourceEntryId, lineId, pricePaise ->
-                viewModel.updateTestPriceInMergePreview(sourceEntryId, lineId, pricePaise)
-            },
-            onUndoSnackbar = { viewModel.undoPreviewSnackbar() },
-            onDismissSnackbar = { viewModel.dismissPreviewSnackbar() },
-            onMergeSelected = { viewModel.applySelectedMerges() },
-            onDismiss = { viewModel.closeMergePreview() }
-        )
-    }
-
-    val activePreviewAdd = previewAddTestTarget
-    if (activePreviewAdd != null) {
-        MultiSelectTestPickerDialog(
-            tests = activeTests,
-            onConfirm = { picked ->
-                previewAddTestTarget = null
-                viewModel.addTestsInMergePreview(
-                    proposalId = activePreviewAdd.proposalId,
-                    primaryEntryId = activePreviewAdd.primaryEntryId,
-                    secondaryEntryId = activePreviewAdd.secondaryEntryId,
-                    targetExistingEntryId = activePreviewAdd.targetExistingEntryId,
-                    testsToAdd = picked
-                )
-            },
-            onDismiss = { previewAddTestTarget = null }
-        )
-    }
-
     if (showManualMergeDialog) {
         val selectedRows = scanState.reviewEntries.filter { it.id in scanState.selectedMergeRowIds }
         if (selectedRows.size >= 2) {
@@ -1515,5 +1559,68 @@ fun ScanRegisterScreen(
         } else {
             moveTestTarget = null
         }
+    }
+}
+
+@Composable
+fun ScanMergePreviewRouteScreen(
+    viewModel: LabViewModel,
+    onClose: () -> Unit
+) {
+    val scanState by viewModel.scanState.collectAsStateWithLifecycle()
+    val activeTests by viewModel.activeTests.collectAsStateWithLifecycle()
+    var previewAddTestTarget by remember { mutableStateOf<PreviewAddTestTarget?>(null) }
+
+    MergePreviewScreen(
+        proposals = scanState.proposedMerges,
+        droppedCardNotices = scanState.previewDroppedCardNotices,
+        previewSnackbar = scanState.previewSnackbar,
+        onToggleChecked = { viewModel.toggleProposedMergeChecked(it) },
+        onMarkDifferentPerson = { viewModel.markDifferentPersonFromProposal(it) },
+        onRemoveTest = { sourceEntryId, lineId ->
+            viewModel.removeTestInMergePreview(sourceEntryId, lineId)
+        },
+        onUndoRemovedTest = { sourceEntryId, removedId ->
+            viewModel.restoreRemovedTest(sourceEntryId, removedId)
+        },
+        onAddTestClick = { proposalId, primaryId, secondaryId, existingId ->
+            previewAddTestTarget = PreviewAddTestTarget(
+                proposalId = proposalId,
+                primaryEntryId = primaryId,
+                secondaryEntryId = secondaryId,
+                targetExistingEntryId = existingId
+            )
+        },
+        onAddedTestPriceChange = { sourceEntryId, lineId, pricePaise ->
+            viewModel.updateTestPriceInMergePreview(sourceEntryId, lineId, pricePaise)
+        },
+        onUndoSnackbar = { viewModel.undoPreviewSnackbar() },
+        onDismissSnackbar = { viewModel.dismissPreviewSnackbar() },
+        onMergeSelected = {
+            viewModel.applySelectedMerges()
+            onClose()
+        },
+        onDismiss = {
+            viewModel.closeMergePreview()
+            onClose()
+        }
+    )
+
+    val activePreviewAdd = previewAddTestTarget
+    if (activePreviewAdd != null) {
+        MultiSelectTestPickerDialog(
+            tests = activeTests,
+            onConfirm = { picked ->
+                previewAddTestTarget = null
+                viewModel.addTestsInMergePreview(
+                    proposalId = activePreviewAdd.proposalId,
+                    primaryEntryId = activePreviewAdd.primaryEntryId,
+                    secondaryEntryId = activePreviewAdd.secondaryEntryId,
+                    targetExistingEntryId = activePreviewAdd.targetExistingEntryId,
+                    testsToAdd = picked
+                )
+            },
+            onDismiss = { previewAddTestTarget = null }
+        )
     }
 }

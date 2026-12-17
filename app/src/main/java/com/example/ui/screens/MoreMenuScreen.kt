@@ -63,6 +63,7 @@ object MoreRoutes {
     const val DOCTOR_COMMISSION = "doctor_commission"
     const val ALL_DOCTORS_COMMISSION = "all_doctors_commission"
     const val SCAN_REGISTER_PAGES = "scan_register_pages"
+    const val SCAN_MERGE_PREVIEW = "scan_merge_preview"
     const val TESTS_CATALOG = "tests_catalog"
     const val SPECIAL_RATES = "special_rates"
     const val REPORTS = "reports"

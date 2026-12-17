@@ -87,16 +87,17 @@ import com.example.domain.PriceAllocator
 import com.example.ui.LabViewModel
 import com.example.ui.components.AddTestsToEntryDialog
 import com.example.ui.components.CommissionUnitToggle
+import com.example.ui.components.CompactTestLineRow
 import com.example.ui.components.DateInputField
 import com.example.ui.components.DepartmentBadge
 import com.example.ui.components.EmptyStateCard
-import com.example.ui.components.ManualCommissionBadge
 import com.example.ui.components.PriceAllocationPanel
 import com.example.ui.components.PricePreviewLine
 import com.example.ui.components.SearchableDoctorPickerDialog
 import com.example.ui.components.SearchableTestPickerDialog
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.MedicoAmberTertiary
+import com.example.ui.theme.MedicoEmerald
 import com.example.ui.theme.str
 import java.util.UUID
 
@@ -495,8 +496,8 @@ fun PatientEntryScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (isMonthLocked) {
                 item {
@@ -824,278 +825,149 @@ fun PatientEntryScreen(
                     val autoHintPaise = lineComm?.autoCommissionPaise ?: 0L
                     val isLineLocked = allocationMode == PriceAllocationMode.MANUAL_LOCK && line.draftId in lockedLineIds
 
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(
-                                            text = line.testName,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier.weight(1f, fill = false)
-                                        )
-                                        DepartmentBadge(department = line.department)
-                                        if (isManualActive) {
-                                            ManualCommissionBadge()
-                                        }
-                                        if (isLineLocked) {
-                                            Surface(
-                                                shape = RoundedCornerShape(6.dp),
-                                                color = MaterialTheme.colorScheme.primaryContainer
-                                            ) {
-                                                Text(
-                                                    text = str(R.string.price_locked_tag),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                )
-                                            }
-                                        }
+                    CompactTestLineRow(
+                        department = line.department,
+                        testName = line.testName,
+                        priceText = priceText,
+                        onPriceTextChange = { txt ->
+                            priceText = txt
+                            val parsed = MoneyUtils.parseRupeesToPaise(txt)
+                            if (parsed != null && parsed >= 0L) {
+                                if (parsedReceivedPaise != null && allocationMode == PriceAllocationMode.MANUAL_LOCK) {
+                                    val updated = selectedTests.map {
+                                        if (it.draftId == line.draftId) it.copy(entryPricePaise = parsed) else it
                                     }
-                                    val sub = buildString {
-                                        append(line.category)
-                                        if (line.department == TestDepartment.USG) {
-                                            append(" • ${line.level.name}")
-                                        }
-                                        append(" • Catalog: ${MoneyUtils.formatPaise(line.catalogPricePaise)}")
-                                        if (line.listPricePaise != line.entryPricePaise) {
-                                            append(" • List: ${MoneyUtils.formatPaise(line.listPricePaise)}")
-                                        }
-                                    }
-                                    Text(
-                                        text = sub,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    applyAllocationUpdate(
+                                        updated,
+                                        receivedTotalText,
+                                        PriceAllocationMode.MANUAL_LOCK,
+                                        lockedLineIds + line.draftId,
+                                        false
                                     )
-                                }
-                                IconButton(
-                                    onClick = {
-                                        val remaining = selectedTests.filterNot { it.draftId == line.draftId }
-                                        lineCommInputs = lineCommInputs - line.draftId
-                                        applyAllocationUpdate(
-                                            remaining,
-                                            receivedTotalText,
-                                            allocationMode,
-                                            lockedLineIds - line.draftId,
-                                            receivedTotalText.isNotBlank()
-                                        )
-                                        isDirty = true
+                                } else {
+                                    val updated = selectedTests.map {
+                                        if (it.draftId == line.draftId) {
+                                            it.copy(listPricePaise = parsed, entryPricePaise = parsed)
+                                        } else {
+                                            it.copy(entryPricePaise = it.listPricePaise.coerceAtLeast(0L))
+                                        }
                                     }
+                                    receivedTotalText = ""
+                                    lockedLineIds = emptySet()
+                                    resplitNote = null
+                                    selectedTests = updated
+                                }
+                                isDirty = true
+                            }
+                        },
+                        commText = commText,
+                        onCommTextChange = { txt ->
+                            lineCommInputs = lineCommInputs + (line.draftId to (commUnit to txt))
+                            if (txt.isBlank()) {
+                                selectedTests = selectedTests.map {
+                                    if (it.draftId == line.draftId) {
+                                        it.copy(
+                                            manualCommissionType = CommissionRateType.NONE,
+                                            manualCommissionValue = 0L
+                                        )
+                                    } else it
+                                }
+                            } else {
+                                val parsedVal = CommissionEngine.parseManualRateInput(txt, commUnit)
+                                if (parsedVal != null &&
+                                    CommissionEngine.validateLineManualCommission(line.entryPricePaise, commUnit, parsedVal) ==
+                                    CommissionEngine.LineCommissionValidation.Valid
                                 ) {
-                                    Icon(Icons.Outlined.DeleteOutline, contentDescription = "Remove test")
-                                }
-                            }
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.Top,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                OutlinedTextField(
-                                    value = priceText,
-                                    onValueChange = { txt ->
-                                        priceText = txt
-                                        val parsed = MoneyUtils.parseRupeesToPaise(txt)
-                                        if (parsed != null && parsed >= 0L) {
-                                            if (parsedReceivedPaise != null && allocationMode == PriceAllocationMode.MANUAL_LOCK) {
-                                                val updated = selectedTests.map {
-                                                    if (it.draftId == line.draftId) it.copy(entryPricePaise = parsed) else it
-                                                }
-                                                applyAllocationUpdate(
-                                                    updated,
-                                                    receivedTotalText,
-                                                    PriceAllocationMode.MANUAL_LOCK,
-                                                    lockedLineIds + line.draftId,
-                                                    false
-                                                )
-                                            } else {
-                                                val updated = selectedTests.map {
-                                                    if (it.draftId == line.draftId) {
-                                                        it.copy(listPricePaise = parsed, entryPricePaise = parsed)
-                                                    } else {
-                                                        it.copy(entryPricePaise = it.listPricePaise.coerceAtLeast(0L))
-                                                    }
-                                                }
-                                                receivedTotalText = ""
-                                                lockedLineIds = emptySet()
-                                                resplitNote = null
-                                                selectedTests = updated
-                                            }
-                                            isDirty = true
-                                        }
-                                    },
-                                    label = { Text(str(R.string.price_rs)) },
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                    singleLine = true,
-                                    modifier = Modifier
-                                        .weight(0.95f)
-                                        .testTag("entry_test_price_${line.draftId}")
-                                )
-                                OutlinedTextField(
-                                    value = if (isSelfDoctor) "" else commText,
-                                    onValueChange = { txt ->
-                                        lineCommInputs = lineCommInputs + (line.draftId to (commUnit to txt))
-                                        if (txt.isBlank()) {
-                                            selectedTests = selectedTests.map {
-                                                if (it.draftId == line.draftId) {
-                                                    it.copy(
-                                                        manualCommissionType = CommissionRateType.NONE,
-                                                        manualCommissionValue = 0L
-                                                    )
-                                                } else it
-                                            }
-                                        } else {
-                                            val parsedVal = CommissionEngine.parseManualRateInput(txt, commUnit)
-                                            if (parsedVal != null &&
-                                                CommissionEngine.validateLineManualCommission(line.entryPricePaise, commUnit, parsedVal) ==
-                                                CommissionEngine.LineCommissionValidation.Valid
-                                            ) {
-                                                selectedTests = selectedTests.map {
-                                                    if (it.draftId == line.draftId) {
-                                                        it.copy(
-                                                            manualCommissionType = commUnit,
-                                                            manualCommissionValue = parsedVal
-                                                        )
-                                                    } else it
-                                                }
-                                            }
-                                        }
-                                        isDirty = true
-                                    },
-                                    enabled = !isSelfDoctor,
-                                    isError = lineError != null,
-                                    label = {
-                                        Text(
-                                            if (commUnit == CommissionRateType.PERCENT) "${str(R.string.commission_label)} (%)"
-                                            else "${str(R.string.commission_label)} (₹)"
-                                        )
-                                    },
-                                    placeholder = {
-                                        Text(
-                                            text = if (isSelfDoctor) {
-                                                "₹0"
-                                            } else {
-                                                str(R.string.auto_commission_hint_fmt, MoneyUtils.formatPaise(autoHintPaise))
-                                            },
-                                            maxLines = 1
-                                        )
-                                    },
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                    singleLine = true,
-                                    modifier = Modifier
-                                        .weight(1.15f)
-                                        .testTag("entry_test_comm_${line.draftId}")
-                                )
-                                CommissionUnitToggle(
-                                    selectedType = commUnit,
-                                    enabled = !isSelfDoctor,
-                                    onSelectType = { newUnit ->
-                                        if (newUnit == commUnit) return@CommissionUnitToggle
-                                        if (commText.isBlank()) {
-                                            lineCommInputs = lineCommInputs + (line.draftId to (newUnit to ""))
-                                        } else {
-                                            val oldParsed = CommissionEngine.parseManualRateInput(commText, commUnit)
-                                            val currentPaise = if (oldParsed != null && oldParsed >= 0L) {
-                                                CommissionEngine.computeManualLineCommissionPaise(line.entryPricePaise, commUnit, oldParsed)
-                                            } else null
-                                            val convertedText = when {
-                                                currentPaise == null -> ""
-                                                newUnit == CommissionRateType.FIXED ->
-                                                    MoneyUtils.paiseToEditableRupees(currentPaise)
-                                                newUnit == CommissionRateType.PERCENT -> {
-                                                    if (line.entryPricePaise > 0L) {
-                                                        val bps = ((currentPaise * 10000L + line.entryPricePaise / 2L) / line.entryPricePaise).toInt()
-                                                        MoneyUtils.bpsToEditablePercent(bps)
-                                                    } else "0"
-                                                }
-                                                else -> ""
-                                            }
-                                            val nextVal = if (convertedText.isNotBlank()) {
-                                                CommissionEngine.parseManualRateInput(convertedText, newUnit) ?: 0L
-                                            } else 0L
-                                            lineCommInputs = lineCommInputs + (line.draftId to (newUnit to convertedText))
-                                            selectedTests = selectedTests.map {
-                                                if (it.draftId == line.draftId) {
-                                                    if (convertedText.isBlank()) {
-                                                        it.copy(manualCommissionType = CommissionRateType.NONE, manualCommissionValue = 0L)
-                                                    } else {
-                                                        it.copy(manualCommissionType = newUnit, manualCommissionValue = nextVal)
-                                                    }
-                                                } else it
-                                            }
-                                        }
-                                        isDirty = true
-                                    },
-                                    testTagPrefix = "entry_test_unit_${line.draftId}",
-                                    modifier = Modifier.padding(top = 8.dp)
-                                )
-                            }
-                            if (lineError != null) {
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = lineError,
-                                    color = MaterialTheme.colorScheme.error,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    modifier = Modifier.testTag("entry_test_comm_error_${line.draftId}")
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column {
-                                    Text(
-                                        text = "${str(R.string.commission_label)}: ${MoneyUtils.formatPaise(lineComm?.commissionPaise ?: 0L)}",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontFamily = JetBrainsMono,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                    Text(
-                                        text = if (isSelfDoctor) {
-                                            str(R.string.self_no_doctor)
-                                        } else {
-                                            val autoText = str(R.string.auto_commission_hint_fmt, MoneyUtils.formatPaise(autoHintPaise))
-                                            "${lineComm?.sourceRule?.name ?: ""} • $autoText"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                if (!isSelfDoctor && (commText.isNotBlank() || line.manualCommissionType != CommissionRateType.NONE)) {
-                                    TextButton(
-                                        onClick = {
-                                            lineCommInputs = lineCommInputs + (line.draftId to (commUnit to ""))
-                                            selectedTests = selectedTests.map {
-                                                if (it.draftId == line.draftId) {
-                                                    it.copy(
-                                                        manualCommissionType = CommissionRateType.NONE,
-                                                        manualCommissionValue = 0L
-                                                    )
-                                                } else it
-                                            }
-                                            isDirty = true
-                                        },
-                                        modifier = Modifier.testTag("entry_test_reset_auto_${line.draftId}")
-                                    ) {
-                                        Text(str(R.string.reset_to_auto), style = MaterialTheme.typography.labelMedium)
+                                    selectedTests = selectedTests.map {
+                                        if (it.draftId == line.draftId) {
+                                            it.copy(
+                                                manualCommissionType = commUnit,
+                                                manualCommissionValue = parsedVal
+                                            )
+                                        } else it
                                     }
                                 }
                             }
-                        }
-                    }
+                            isDirty = true
+                        },
+                        commUnit = commUnit,
+                        onCommUnitChange = { newUnit ->
+                            if (newUnit == commUnit) return@CompactTestLineRow
+                            if (commText.isBlank()) {
+                                lineCommInputs = lineCommInputs + (line.draftId to (newUnit to ""))
+                            } else {
+                                val oldParsed = CommissionEngine.parseManualRateInput(commText, commUnit)
+                                val currentPaise = if (oldParsed != null && oldParsed >= 0L) {
+                                    CommissionEngine.computeManualLineCommissionPaise(line.entryPricePaise, commUnit, oldParsed)
+                                } else null
+                                val convertedText = when {
+                                    currentPaise == null -> ""
+                                    newUnit == CommissionRateType.FIXED ->
+                                        MoneyUtils.paiseToEditableRupees(currentPaise)
+                                    newUnit == CommissionRateType.PERCENT -> {
+                                        if (line.entryPricePaise > 0L) {
+                                            val bps = ((currentPaise * 10000L + line.entryPricePaise / 2L) / line.entryPricePaise).toInt()
+                                            MoneyUtils.bpsToEditablePercent(bps)
+                                        } else "0"
+                                    }
+                                    else -> ""
+                                }
+                                val nextVal = if (convertedText.isNotBlank()) {
+                                    CommissionEngine.parseManualRateInput(convertedText, newUnit) ?: 0L
+                                } else 0L
+                                lineCommInputs = lineCommInputs + (line.draftId to (newUnit to convertedText))
+                                selectedTests = selectedTests.map {
+                                    if (it.draftId == line.draftId) {
+                                        if (convertedText.isBlank()) {
+                                            it.copy(manualCommissionType = CommissionRateType.NONE, manualCommissionValue = 0L)
+                                        } else {
+                                            it.copy(manualCommissionType = newUnit, manualCommissionValue = nextVal)
+                                        }
+                                    } else it
+                                }
+                            }
+                            isDirty = true
+                        },
+                        autoCommissionPaise = autoHintPaise,
+                        effectiveCommissionPaise = lineComm?.commissionPaise ?: 0L,
+                        isSelfDoctor = isSelfDoctor,
+                        isManualCommissionActive = isManualActive,
+                        commErrorText = lineError,
+                        onRemove = {
+                            val remaining = selectedTests.filterNot { it.draftId == line.draftId }
+                            lineCommInputs = lineCommInputs - line.draftId
+                            applyAllocationUpdate(
+                                remaining,
+                                receivedTotalText,
+                                allocationMode,
+                                lockedLineIds - line.draftId,
+                                receivedTotalText.isNotBlank()
+                            )
+                            isDirty = true
+                        },
+                        priceTestTag = "entry_test_price_${line.draftId}",
+                        commTestTag = "entry_test_comm_${line.draftId}",
+                        unitTestTag = "entry_test_unit_${line.draftId}",
+                        errorTestTag = "entry_test_comm_error_${line.draftId}",
+                        isPriceLocked = isLineLocked,
+                        listPricePaise = line.listPricePaise,
+                        entryPricePaise = line.entryPricePaise,
+                        canResetCommissionToAuto = !isSelfDoctor && (commText.isNotBlank() || line.manualCommissionType != CommissionRateType.NONE),
+                        onResetCommissionToAuto = {
+                            lineCommInputs = lineCommInputs + (line.draftId to (commUnit to ""))
+                            selectedTests = selectedTests.map {
+                                if (it.draftId == line.draftId) {
+                                    it.copy(
+                                        manualCommissionType = CommissionRateType.NONE,
+                                        manualCommissionValue = 0L
+                                    )
+                                } else it
+                            }
+                            isDirty = true
+                        },
+                        resetTestTag = "entry_test_reset_auto_${line.draftId}",
+                        containerColor = MaterialTheme.colorScheme.surface
+                    )
                 }
             }
 
@@ -1138,7 +1010,9 @@ fun PatientEntryScreen(
                                 it.copy(entryPricePaise = it.listPricePaise.coerceAtLeast(0L))
                             }
                             isDirty = true
-                        }
+                        },
+                        finalTotalPaise = liveCommission.finalCollectedPaise,
+                        extraDiscountPaise = if (allocationResult.isActive) 0L else liveCommission.discountPaise
                     )
                 }
             }
@@ -1215,36 +1089,24 @@ fun PatientEntryScreen(
                 }
             }
 
-            // Live Totals Card
-            item {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+            if (selectedTests.isEmpty()) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.25f),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        val summaryOriginalPaise = if (allocationResult.isActive) {
-                            allocationResult.listTotalPaise
-                        } else {
-                            liveCommission.totalOriginalPricePaise
-                        }
-                        val summaryDiscountPaise = if (allocationResult.isActive) {
-                            allocationResult.discountPaise
-                        } else {
-                            liveCommission.discountPaise
-                        }
-                        SummaryLine(str(R.string.original_total), MoneyUtils.formatPaise(summaryOriginalPaise))
-                        SummaryLine(str(R.string.discount_rs), "-${MoneyUtils.formatPaise(summaryDiscountPaise)}")
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                        SummaryLine(str(R.string.final_collected), MoneyUtils.formatPaise(liveCommission.finalCollectedPaise), bold = true)
-                        SummaryLine(
-                            str(R.string.total_commission),
-                            MoneyUtils.formatPaise(liveCommission.totalCommissionPaise),
-                            bold = true,
-                            highlight = true
+                        Text(
+                            text = str(
+                                R.string.total_and_comm_line_fmt,
+                                MoneyUtils.formatPaise(liveCommission.finalCollectedPaise),
+                                MoneyUtils.formatPaise(liveCommission.totalCommissionPaise)
+                            ),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontFamily = JetBrainsMono,
+                            fontWeight = FontWeight.Bold,
+                            color = MedicoEmerald,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                         )
                     }
                 }
@@ -1814,27 +1676,6 @@ fun PatientEntryScreen(
                     Text(str(R.string.keep_editing))
                 }
             }
-        )
-    }
-}
-
-@Composable
-private fun SummaryLine(label: String, value: String, bold: Boolean = false, highlight: Boolean = false) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodyMedium,
-            fontFamily = JetBrainsMono,
-            fontWeight = if (bold) FontWeight.Bold else FontWeight.Medium,
-            color = if (highlight) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
         )
     }
 }

@@ -85,6 +85,7 @@ import com.example.ui.screens.PatientEntryScreen
 import com.example.ui.screens.PaymentsScreen
 import com.example.ui.screens.RemoveDuplicatesScreen
 import com.example.ui.screens.ReportsScreen
+import com.example.ui.screens.ScanMergePreviewRouteScreen
 import com.example.ui.screens.ScanRegisterScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SpecialRatesScreen
@@ -187,6 +188,7 @@ fun MedicoRootApp(viewModel: LabViewModel) {
                     TopLevelTab(AppRoutes.TAB_MORE, R.string.nav_more, Icons.Filled.MoreHoriz, Icons.Outlined.MoreHoriz)
                 )
                 val showTopLevelChrome = tabs.any { it.route == currentRoute }
+                val isMergePreviewRoute = currentRoute == MoreRoutes.SCAN_MERGE_PREVIEW
 
                 val navigateTab: (String) -> Unit = { route ->
                     navController.navigate(route) {
@@ -223,7 +225,7 @@ fun MedicoRootApp(viewModel: LabViewModel) {
                         }
 
                         Scaffold(
-                            contentWindowInsets = WindowInsets.safeDrawing,
+                            contentWindowInsets = if (isMergePreviewRoute) WindowInsets(0, 0, 0, 0) else WindowInsets.safeDrawing,
                             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
                             topBar = {
                                 if (showTopLevelChrome) {
@@ -271,7 +273,7 @@ fun MedicoRootApp(viewModel: LabViewModel) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .padding(innerPadding)
+                                    .then(if (isMergePreviewRoute) Modifier else Modifier.padding(innerPadding))
                             ) {
                                 NavHost(
                                     navController = navController,
@@ -407,7 +409,22 @@ fun MedicoRootApp(viewModel: LabViewModel) {
                                             viewModel = viewModel,
                                             onNavigateToSettings = { navController.navigate(MoreRoutes.SETTINGS) },
                                             onOpenEntries = { navigateTab(AppRoutes.TAB_ENTRIES) },
+                                            onOpenMergePreview = {
+                                                if (navController.currentDestination?.route != MoreRoutes.SCAN_MERGE_PREVIEW) {
+                                                    navController.navigate(MoreRoutes.SCAN_MERGE_PREVIEW)
+                                                }
+                                            },
                                             onBack = { navController.popBackStack() }
+                                        )
+                                    }
+                                    composable(MoreRoutes.SCAN_MERGE_PREVIEW) {
+                                        ScanMergePreviewRouteScreen(
+                                            viewModel = viewModel,
+                                            onClose = {
+                                                if (navController.currentDestination?.route == MoreRoutes.SCAN_MERGE_PREVIEW) {
+                                                    navController.popBackStack()
+                                                }
+                                            }
                                         )
                                     }
                                     composable(MoreRoutes.TESTS_CATALOG) {

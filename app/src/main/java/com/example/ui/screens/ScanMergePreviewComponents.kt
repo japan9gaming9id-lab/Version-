@@ -2,7 +2,6 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -342,9 +341,9 @@ fun ManualMergeBar(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MergePreviewDialog(
+fun MergePreviewScreen(
     proposals: List<ProposedMergeCard>,
     droppedCardNotices: List<PreviewDroppedCardNotice> = emptyList(),
     previewSnackbar: PreviewUndoSnackbar? = null,
@@ -387,102 +386,102 @@ fun MergePreviewDialog(
         }
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
-    ) {
-        BackHandler(onBack = onDismiss)
-        Scaffold(
-            snackbarHost = {
-                SnackbarHost(
-                    hostState = snackbarHostState,
-                    modifier = Modifier.testTag("merge_preview_snackbar_host")
-                )
-            },
-            topBar = {
-                TopAppBar(
-                    title = {
-                        Text(
-                            text = "${str(R.string.scan_merge_preview_title)} (${proposals.size})",
-                            fontWeight = FontWeight.Bold
-                        )
-                    },
-                    navigationIcon = {
-                        IconButton(
-                            onClick = onDismiss,
-                            modifier = Modifier.testTag("merge_preview_close_btn")
-                        ) {
-                            Icon(Icons.Outlined.Close, contentDescription = str(R.string.cancel))
-                        }
+    BackHandler(onBack = onDismiss)
+    Scaffold(
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.testTag("merge_preview_snackbar_host")
+            )
+        },
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        text = "${str(R.string.scan_merge_preview_title)} (${proposals.size})",
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                navigationIcon = {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("merge_preview_close_btn")
+                    ) {
+                        Icon(Icons.Outlined.Close, contentDescription = str(R.string.cancel))
                     }
-                )
-            },
-            bottomBar = {
-                Surface(
-                    tonalElevation = 3.dp,
-                    shadowElevation = 6.dp,
+                }
+            )
+        },
+        bottomBar = {
+            Surface(
+                tonalElevation = 3.dp,
+                modifier = Modifier.testTag("merge_preview_bottom_bar")
+            ) {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
-                        .imePadding()
-                        .testTag("merge_preview_bottom_bar")
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Row(
+                    OutlinedButton(
+                        onClick = onDismiss,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            .weight(1f)
+                            .heightIn(min = 52.dp)
+                            .testTag("merge_preview_cancel_btn")
                     ) {
-                        OutlinedButton(
-                            onClick = onDismiss,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("merge_preview_cancel_btn")
-                        ) {
-                            Text(str(R.string.cancel))
-                        }
-                        Button(
-                            onClick = onMergeSelected,
-                            enabled = checkedCount > 0,
-                            modifier = Modifier
-                                .weight(1.4f)
-                                .heightIn(min = 48.dp)
-                                .testTag("merge_preview_apply_btn")
-                        ) {
-                            Text("${str(R.string.scan_merge_selected_btn)} ($checkedCount)", fontWeight = FontWeight.Bold)
-                        }
+                        Text(
+                            text = str(R.string.cancel),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Button(
+                        onClick = onMergeSelected,
+                        enabled = checkedCount > 0,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 52.dp)
+                            .testTag("merge_preview_apply_btn")
+                    ) {
+                        Text(
+                            text = "${str(R.string.scan_merge_selected_btn)} ($checkedCount)",
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
-        ) { innerPadding ->
-            if (proposals.isEmpty() && droppedCardNotices.isEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                        .padding(24.dp),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = str(R.string.scan_no_proposals_msg),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                        .testTag("merge_preview_list"),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 96.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
+        }
+    ) { innerPadding ->
+        if (proposals.isEmpty() && droppedCardNotices.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = str(R.string.scan_no_proposals_msg),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .testTag("merge_preview_list"),
+                contentPadding = PaddingValues(16.dp, 16.dp, 16.dp, 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                     items(droppedCardNotices, key = { "dropped:${it.proposalId}" }) { notice ->
                         MergePreviewDroppedNoticeCard(
                             notice = notice,
@@ -521,7 +520,6 @@ fun MergePreviewDialog(
                             onAddedTestPriceChange = onAddedTestPriceChange
                         )
                     }
-                }
             }
         }
     }
@@ -553,6 +551,39 @@ fun MergePreviewDialog(
             }
         )
     }
+}
+
+@Composable
+fun MergePreviewDialog(
+    proposals: List<ProposedMergeCard>,
+    droppedCardNotices: List<PreviewDroppedCardNotice> = emptyList(),
+    previewSnackbar: PreviewUndoSnackbar? = null,
+    onToggleChecked: (String) -> Unit,
+    onMarkDifferentPerson: (ProposedMergeCard) -> Unit,
+    onRemoveTest: (sourceEntryId: String, lineId: String) -> Unit = { _, _ -> },
+    onUndoRemovedTest: (sourceEntryId: String, removedId: String) -> Unit = { _, _ -> },
+    onAddTestClick: (proposalId: String, primaryEntryId: String, secondaryEntryId: String?, targetExistingEntryId: String?) -> Unit = { _, _, _, _ -> },
+    onAddedTestPriceChange: (sourceEntryId: String, lineId: String, pricePaise: Long) -> Unit = { _, _, _ -> },
+    onUndoSnackbar: () -> Unit = {},
+    onDismissSnackbar: () -> Unit = {},
+    onMergeSelected: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    MergePreviewScreen(
+        proposals = proposals,
+        droppedCardNotices = droppedCardNotices,
+        previewSnackbar = previewSnackbar,
+        onToggleChecked = onToggleChecked,
+        onMarkDifferentPerson = onMarkDifferentPerson,
+        onRemoveTest = onRemoveTest,
+        onUndoRemovedTest = onUndoRemovedTest,
+        onAddTestClick = onAddTestClick,
+        onAddedTestPriceChange = onAddedTestPriceChange,
+        onUndoSnackbar = onUndoSnackbar,
+        onDismissSnackbar = onDismissSnackbar,
+        onMergeSelected = onMergeSelected,
+        onDismiss = onDismiss
+    )
 }
 
 @Composable

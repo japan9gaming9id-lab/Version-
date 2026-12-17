@@ -638,6 +638,32 @@
     <string name="unlock_price_cd">Unlock price</string>
     <string name="price_locked_tag">Locked</string>
 
+    <!-- Compact Scan Review & Entry UI -->
+    <string name="scan_expand_all">Expand all</string>
+    <string name="scan_collapse_all">Collapse all</string>
+    <string name="scan_expand_row_cd">Expand row</string>
+    <string name="scan_collapse_row_cd">Collapse row</string>
+    <string name="scan_more_actions_cd">More actions</string>
+    <string name="scan_unnamed_patient">Unnamed</string>
+    <string name="scan_self_short">Self</string>
+    <string name="scan_no_doctor_short">No doctor</string>
+    <string name="scan_tests_count_one">1 test</string>
+    <string name="scan_tests_count_many_fmt">%1$d tests</string>
+    <string name="scan_header_comm_fmt">Comm %1$s</string>
+    <string name="scan_action_save_new_short">Save as new</string>
+    <string name="gender_male_short">M</string>
+    <string name="gender_female_short">F</string>
+    <string name="gender_other_short">O</string>
+    <string name="price_short_label">Price</string>
+    <string name="comm_short_label">Comm</string>
+    <string name="comm_unit_toggle_cd">Switch commission unit between rupees and percent</string>
+    <string name="comm_diff_auto_fmt">Comm %1$s • Auto %2$s</string>
+    <string name="list_short_fmt">List %1$s</string>
+    <string name="received_short_label">Received (₹)</string>
+    <string name="received_short_hint">Keep list</string>
+    <string name="reset_short_btn">Reset</string>
+    <string name="total_and_comm_line_fmt">Total %1$s • Commission %2$s</string>
+
     <!-- General -->
     <string name="ok">OK</string>
     <string name="confirm">Confirm</string>
